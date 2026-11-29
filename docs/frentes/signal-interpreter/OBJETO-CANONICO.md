@@ -848,3 +848,16 @@ Los siguientes PRs se conservan como procedencia de requisitos/propuestas, no co
 
 - PR #100 añadió exclusivamente el workflow de publicación estable; merge commit `f8a9d94ea74b7e719d34d08df3a8cac448e5c9e4`. Checks: Package integrity, signal-observability-audit y native-caption-host-build SUCCESS en su SHA `99dcccab83d326c03af0824884c3c9ae8826c6af`; la ejecución manual posterior de publicación se detuvo porque el Release existente ya había sido creado por `github-actions[bot]`. El read-back del Release existente es válido, con assets/digest correctos; no se sobrescribió.
 - La limpieza de PRs y ramas se registra en los comentarios de cada PR; no equivale a merge del código de las ramas cerradas.
+
+
+## 23. Candados objetivos de alcance y consistencia · 2026-11-29
+
+La PR de blindaje `sprint/anti-regression-scope-lock-20261129` introduce dos compuertas automatizadas y un manifiesto obligatorio por PR de código:
+
+1. **Scope Lock:** `.github/workflows/scope-guard.yml` ejecuta código de política obtenido desde la base confiable de la PR mediante `pull_request_target`; no ejecuta scripts del head candidato. Compara `base...head`. Todo cambio fuera de `docs/**` y `observations/**` debe incluir `.github/sprint-scope.json` dentro de esa PR y declarar `allowedPaths`; cualquier path fuera de la declaración falla. Los archivos críticos tienen clasificación fija en `tools/scope-guard.mjs`: manifiesto, content/presence/mic/background, `extension/live-caption-*`, `bridge/windows-uia/**`, instalador, prueba y comando de preparación. Cualquier modificación crítica falla salvo autorización explícita en el manifiesto con lista exacta de paths, aprobador, fecha, referencia y razón.
+2. **Version Consistency:** `.github/workflows/version-consistency.yml` comprueba en el SHA candidato que `manifest.json`, `INSTALAR.ps1`, `PROBAR.ps1`, `INSTRUCCIONES-ENTREGA.txt` y `tools/verify-release-package.mjs` declaren la misma versión; exige cobertura de esos archivos en `payload-sha256.json` y verifica cada digest del inventario. El residuo 0.10.38 de las instrucciones se corrigió a 0.10.53; la entrada de inventario se recalculó.
+3. **Bootstrap / comprobación del PR de incorporación:** `.github/workflows/package-integrity.yml` invoca los dos scripts sobre el SHA del PR y sus suites de regresión; esto permite validar los candados en la misma PR que los añade. Los workflows independientes usan el código de política de la base para todas las PRs futuras.
+
+El alcance de esta PR no autoriza ni cambia runtime: no modifica `manifest.json`, `extension/*.js`, `bridge/**`, `INSTALAR.ps1`, `PROBAR.ps1` ni `PREPARAR-Y-CARGAR.cmd`. Modifica únicamente documentación, instrucciones de entrega, digest correspondiente, herramientas de CI/tests y workflows.
+
+**Estado:** PR de blindaje pendiente de los workflows verdes y merge. Hasta la integración en `main`, estas compuertas se consideran candidatas; el Scope Lock y Version Consistency quedan activos para futuras PRs cuando se fusione esta política. La prueba de versión se ejecuta también en `package-integrity` de esta propia PR.
