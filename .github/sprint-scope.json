@@ -1,22 +1,23 @@
 {
   "schemaVersion": 1,
-  "purpose": "Introduce non-runtime CI scope-lock and version-inventory integrity checks.",
+  "purpose": "Harden Scope Lock against modifications to its own policy, workflow, tests and scope manifest.",
   "allowedPaths": [
     ".github/sprint-scope.json",
-    ".github/workflows/package-integrity.yml",
     ".github/workflows/scope-guard.yml",
-    ".github/workflows/version-consistency.yml",
-    "INSTRUCCIONES-ENTREGA.txt",
-    "payload-sha256.json",
     "tools/scope-guard.mjs",
-    "tools/tests/scope-guard-test.mjs",
-    "tools/version-consistency.mjs",
-    "tools/tests/version-consistency-test.mjs",
-    "docs/frentes/signal-interpreter/OBJETO-CANONICO.md",
-    "docs/frentes/signal-interpreter/REGISTRO-INCIDENCIAS.md"
+    "tools/tests/scope-guard-test.mjs"
   ],
   "criticalPathAuthorization": {
-    "approved": false,
-    "paths": []
+    "approved": true,
+    "paths": [
+      ".github/sprint-scope.json",
+      ".github/workflows/scope-guard.yml",
+      "tools/scope-guard.mjs",
+      "tools/tests/scope-guard-test.mjs"
+    ],
+    "approver": "1interprete1",
+    "approvedAt": "2026-11-29T15:18:00-06:00",
+    "approvalReference": "Operator-authorized Sprint blindaje and Scope Lock implementation",
+    "reason": "The operator explicitly authorized the automatic Scope Lock mechanism; this follow-up prevents PRs from weakening its trusted policy and tests."
   }
 }

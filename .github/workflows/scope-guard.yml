@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
-          critical="$(printf '%s\n' "$changed" | grep -E '^(manifest\.json|extension/(content|presence-guard|mic-guard-main|background)\.js|extension/live-caption-|bridge/windows-uia/|INSTALAR\.ps1|PROBAR\.ps1|PREPARAR-Y-CARGAR\.cmd)' || true)"
+          critical="$(printf '%s\n' "$changed" | grep -E '^(manifest\.json|extension/(content|presence-guard|mic-guard-main|background)\.js|extension/live-caption-|bridge/windows-uia/|INSTALAR\.ps1|PROBAR\.ps1|PREPARAR-Y-CARGAR\.cmd|\.github/sprint-scope\.json|\.github/workflows/(package-integrity|scope-guard|version-consistency)\.yml|tools/(scope-guard|version-consistency)\.mjs|tools/tests/(scope-guard|version-consistency)-test\.mjs)' || true)"
           if [ -n "$critical" ]; then
             labels="$(gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels" --jq '.[].name')"
             if ! grep -Fxq "critical-path-authorized" <<<"$labels"; then
