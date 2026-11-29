@@ -1,0 +1,94 @@
+name: Publish stable Signal Interpreter v0.10.53
+
+on:
+  push:
+    branches:
+      - release-trigger-v0.10.53
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: signal-interpreter-release-v0.10.53
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main for release metadata
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Validate source package run and download artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run_id=46300785534
+          expected_head=882ab71e1e8ef1c07e69fb8fa4d67f89262877a0
+          run_json="$(gh api "repos/$GH_REPO/actions/runs/$run_id")"
+          test "$(jq -r '.head_sha' <<<"$run_json")" = "$expected_head"
+          test "$(jq -r '.conclusion' <<<"$run_json")" = "success"
+          test "$(jq -r '.status' <<<"$run_json")" = "completed"
+          gh run download "$run_id" --repo "$GH_REPO" --name SignalInterpreter-extension-package --dir release-artifact
+          outer_zip="$(find release-artifact -maxdepth 2 -type f -name 'SignalInterpreter-0.10.53.zip' -print -quit)"
+          checksum_file="$(find release-artifact -maxdepth 2 -type f -name 'SignalInterpreter-0.10.53.zip.sha256' -print -quit)"
+          test -n "$outer_zip"
+          test -n "$checksum_file"
+          expected_sha="$(awk '{print $1}' "$checksum_file")"
+          test "$expected_sha" = "2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8"
+          actual_sha="$(sha256sum "$outer_zip" | awk '{print $1}')"
+          test "$actual_sha" = "$expected_sha"
+          unzip -p "$outer_zip" SignalInterpreter/manifest.json > release-manifest.json
+          test "$(jq -r '.version' release-manifest.json)" = "0.10.53"
+          mkdir -p release-assets
+          cp "$outer_zip" release-assets/SignalInterpreter-0.10.53.zip
+          cp "$checksum_file" release-assets/SignalInterpreter-0.10.53.zip.sha256
+          echo "PACKAGE_HEAD=$expected_head"
+          echo "PACKAGE_SHA256=$actual_sha"
+          echo "PACKAGE_VERSION=0.10.53"
+      
+      - name: Publish immutable GitHub Release on current main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.10.53 --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release v0.10.53 already exists; refusing to replace it."
+            exit 1
+          fi
+          main_sha="$(gh api "repos/$GH_REPO/branches/main" --jq '.commit.sha')"
+          manifest_b64="$(gh api "repos/$GH_REPO/contents/manifest.json?ref=$main_sha" --jq '.content')"
+          printf '%s' "$manifest_b64" | base64 --decode > main-manifest.json
+          test "$(jq -r '.version' main-manifest.json)" = "0.10.53"
+          gh release create v0.10.53 \
+            release-assets/SignalInterpreter-0.10.53.zip \
+            release-assets/SignalInterpreter-0.10.53.zip.sha256 \
+            --repo "$GH_REPO" \
+            --target "$main_sha" \
+            --title "Signal Interpreter v0.10.53 — Stable" \
+            --latest \
+            --notes "Stable operator-validated release. Source PR: #99. Tested source HEAD: 882ab71e1e8ef1c07e69fb8fa4d67f89262877a0. The release tag targets the main commit selected by this workflow after verifying main/manifest.json is 0.10.53. Package SHA-256: 2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8."
+          release_json="$(gh api "repos/$GH_REPO/releases/tags/v0.10.53")"
+          test "$(jq -r '.tag_name' <<<"$release_json")" = "v0.10.53"
+          test "$(jq -r '.draft' <<<"$release_json")" = "false"
+          test "$(jq -r '.prerelease' <<<"$release_json")" = "false"
+          jq -e '[.assets[].name] | index("SignalInterpreter-0.10.53.zip") != null and index("SignalInterpreter-0.10.53.zip.sha256") != null' <<<"$release_json" >/dev/null
+          tag_ref="$(gh api "repos/$GH_REPO/git/ref/tags/v0.10.53")"
+          tag_type="$(jq -r '.object.type' <<<"$tag_ref")"
+          tag_object="$(jq -r '.object.sha' <<<"$tag_ref")"
+          if [ "$tag_type" = "tag" ]; then
+            tag_object="$(gh api "repos/$GH_REPO/git/tags/$tag_object" --jq '.object.sha')"
+          fi
+          test "$tag_object" = "$main_sha"
+          echo "RELEASE_URL=$(jq -r '.html_url' <<<"$release_json")"
+          echo "RELEASE_TAG=v0.10.53"
+          echo "RELEASE_TARGET_MAIN_SHA=$main_sha"
+          echo "RELEASE_ASSETS=$(jq -c '[.assets[] | {name,size,digest,browser_download_url}]' <<<"$release_json")"
