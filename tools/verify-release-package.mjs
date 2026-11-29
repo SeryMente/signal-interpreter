@@ -10,11 +10,13 @@ const readText = (p) => readFileSync(resolve(root, p), "utf8");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex").toUpperCase();
 const manifest = JSON.parse(readText("manifest.json"));
 const installer = readText("INSTALAR.ps1");
+const probar = readText("PROBAR.ps1");
 const inventory = JSON.parse(readText("payload-sha256.json"));
 const entries = Array.isArray(inventory) ? inventory : inventory.files;
 
 assert.equal(manifest.name, "Signal Interpreter");
 assert.equal(manifest.version, expectedVersion, "manifest version is not the package version");
+assert.ok(probar.includes("$manifest.version -ne '0.10.53'"), "PROBAR.ps1 and manifest versions differ");
 assert.ok(Array.isArray(entries) && entries.length >= 50, "payload inventory is empty or unexpectedly small");
 assert.ok(installer.includes("'"+expectedVersion+"'"), "installer and manifest versions differ");
 
