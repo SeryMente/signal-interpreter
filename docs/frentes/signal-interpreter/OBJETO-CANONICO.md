@@ -2,6 +2,22 @@
 
 <!-- BEGIN_CANONICAL_CORE -->
 
+<!-- BEGIN_CORTE_VIGENTE_20261129 -->
+## Corte vigente de continuidad · 2026-11-29
+
+La retoma más reciente se conserva en [Crónica de retoma · 2026-11-29](cronica/C-SIGNAL-RETOMA-20261129.md). Se recuperó por RDC el export `ChatGPT-SI-20261129-1211.md` (456 líneas); el original permanece local y la crónica publica solo un resumen operativo con SHA-256 de procedencia.
+
+- `main` consultado: `b8ed5b0aeb9783bd8b775435cde331091d7f0e37`; `manifest.json`: 0.10.52.
+- Sprint 2 permanece sin avances registrados desde la creación de `fix/sprint-2-p0-completo-20261116` en `c0b0377c54dffc87eb0ddf177eccd291f89f8868`.
+- PR #97 continúa OPEN / DRAFT / NOT MERGED y GitHub devuelve `mergeable=false`; su HEAD 0.10.53 candidato está divergido respecto del `main` actual. No fusionar ni portar la rama completa.
+- `main` no tiene protección activa ni checks obligatorios según lectura del endpoint de ramas.
+- Ninguna de las ocho incidencias del Sprint 1 se declara cerrada. No se acredita aceptación en Chrome, audio ni llamada real.
+
+Este corte es una fotografía de continuidad documental, no una integración de producto, una aceptación ni una autorización para usar SHAs obsoletos como base de una nueva rama. Para continuar, releer `refs/heads/main` inmediatamente antes de crear la rama de integración.
+
+<!-- END_CORTE_VIGENTE_20261129 -->
+
+
 <!-- SPRINT 1 · MAPA VIVO Y SISTEMA ANTIRREGRESIÓN -->
 ## Instrumentos de orden y trazabilidad · Sprint 1
 
