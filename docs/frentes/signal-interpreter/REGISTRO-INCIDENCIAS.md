@@ -201,3 +201,19 @@ Ninguna incidencia P0 puede declararse cerrada por ausencia de eventos, por tene
 - Version Consistency comprueba versión única coincidente en manifest/instalador/PROBAR/instrucciones/verificador y verifica SHA-256 de todas las entradas de `payload-sha256.json`, incluida la cobertura obligatoria de esos archivos. `INSTRUCCIONES-ENTREGA.txt` se alineó de 0.10.38 a 0.10.53 y el hash de su entrada del inventario se regeneró.
 - `.github/workflows/package-integrity.yml` ejecuta ambos controles y sus pruebas de regresión sobre el SHA del PR de incorporación; los dos workflows dedicados quedan habilitados para las PRs posteriores tras su merge. Sus checks se deben leer de vuelta como SUCCESS; un fallo no se interpreta como aviso.
 - Estos controles no cambian lógica de llamada; esta PR no modifica manifiesto, JS de la extensión, bridge ni scripts del camino de instalación. El `main` de base no se modifica hasta el merge aprobado.
+
+## INC-006 — Desacoplamiento del plano de datos `observations` · corte 2026-11-29
+
+**Decisión operativa:** `main` queda reservado a código y documentación revisados por Pull Request. Los artefactos dinámicos de observabilidad pasan a la rama de datos `observations`; no se abrirá una PR por batch ni se concederán bypass de rama a identidades de relay o Actions.
+
+- Los endpoints Vercel `api/batch` y `api/screenshot` resuelven el destino mediante `OBSERVATIONS_BRANCH`, cuyo valor por defecto es `observations`. La configuración rechaza `main` y nombres de rama inválidos.
+- `observability-build.yml` obtiene el código confiable de `main`, lee el árbol `observations/` desde la rama de datos y publica el paquete derivado únicamente con `HEAD:observations`. El barrido programado conserva el procesamiento sin depender de commits de datos en `main`.
+- `observability-freshness.yml` conserva el código de auditoría en `main`, pero lee `observations/health/github-build.json` desde la rama de datos.
+- `observability-model-context-access.mjs` consulta y escribe el marcador de acceso sobre la misma rama configurada; no utiliza `ref=main` ni `branch=main`.
+- La copia histórica de `observations/` que permanece en `main` no se elimina ni se reescribe durante esta migración. Después del corte, la fuente canónica viva es la rama `observations`.
+- La auditoría de scripts y workflows no encontró otros escritores GitHub activos de este plano fuera de los dos endpoints, el pipeline de Actions y el script de marcador de acceso. Las herramientas de auditoría/derivación que aceptan una ruta local consumen el directorio de datos montado por sus workflows.
+
+**Compuerta de cierre:** INC-006 solo puede marcarse CERRADO después de comprobar en producción que `GET https://signal-interpreter-observability-re.vercel.app/api/batch` devuelve `branch: "observations"`, que las nuevas escrituras persisten en esa rama y que no hay nuevas escrituras del relay a `main`. La consulta previa al corte devolvió `branch: "main"`. El proyecto Vercel no es visible en la integración Vercel conectada en esta sesión, por lo que no se atribuye autodeploy sin leer el endpoint después del merge. Si no se despliega automáticamente, el propietario debe redeplegar la última versión de producción desde `main`; `OBSERVATIONS_BRANCH` es opcional porque el código cae por defecto en `observations` y rechaza `main`.
+
+La protección administrativa estricta de `main` permanece desactivada hasta superar esa compuerta. No se concede bypass a `1interprete1` ni a `github-actions[bot]`. El Release permanente `v0.10.53` no forma parte del cambio.
+

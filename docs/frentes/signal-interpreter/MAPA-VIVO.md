@@ -132,3 +132,35 @@ El análisis detallado de archivos, conflictos de contenido y orden mínimo de p
 - **PRs históricas en proceso de cierre:** #97 supersedida por #99; #84/#94 Groq dual y #70/#75 ASR/lector permanecen propuestas no ratificadas; #72/#73/#74/#80/#81/#82 Auto-Answer/micrófono y #76 indicador quedan como propuestas no integradas. Requisitos y límites se preservan en §22 del OCP. #98 queda sustituida por documentación canónica integrada en #99; su procedencia export original se conserva como documento separado cuando aplique.
 - **Límite técnico actual:** el runtime 0.10.53 permanece native-text-only para captions; no habilitar Groq, captura de audio remoto ni cambios de llamadas a partir de estas PRs cerradas. Toda nueva modificación de camino crítico requiere rama desde main, autorización declarada, candados de alcance/versión, CI completo en el mismo SHA y aceptación explícita.
 - **Protección de main:** consulta del corte devolvió `protected=false`, checks obligatorios vacíos. INC-006 permanece P0 abierto hasta read-back de branch protection/ruleset y resolución segura del canal de observaciones.
+
+## Plano de datos aislado · corte 2026-11-29
+
+`main` es el plano de control: código y documentación llegan por PR con Scope Lock y CI. La rama `observations` es el plano de datos de telemetría, screenshots, inbox, batches, índices, salud, checkpoints y reportes. El árbol histórico `observations/` que quedó en `main` se conserva como snapshot; no se usa como destino vivo después del cambio.
+
+**Flujo de escritura y procesamiento:**
+
+```text
+Extension
+  ├─ batch / lifecycle ──> Vercel /api/batch ───────┐
+  └─ screenshot ─────────> Vercel /api/screenshot ──┤
+                                                    v
+                                  GitHub branch: observations
+                                                    |
+                                  Actions (cada 5 min)
+                                  ├─ código confiable desde main
+                                  ├─ carga observations/ desde data branch
+                                  ├─ deriva / audita paquete
+                                  └─ push HEAD:observations
+                                                    |
+                                  freshness (cada 2 min)
+                                  └─ lee health desde observations
+```
+
+- Los dos handlers Vercel comparten `getObservationsBranch()`: usan `OBSERVATIONS_BRANCH` o el valor por defecto `observations`; rechazan `main`.
+- `observability-build.yml` ya no se dispara por commits a `main` ni hace push allí. El barrido programado y `workflow_dispatch` procesan el inbox de la rama de datos. El código de procesamiento se obtiene de `main`.
+- `observability-freshness.yml` obtiene su código de `main` y copia el health de la rama `observations` antes de ejecutar la auditoría.
+- `observability-model-context-access.mjs` lee y escribe el marcador en la rama de datos.
+- No hay una PR por lote de eventos; el relay conserva persistencia directa, pero queda confinada a la rama de datos sin bypass sobre `main`.
+
+**INC-006 — condición de cierre:** el endpoint de producción debe confirmar `branch: "observations"` después de publicar la modificación. El valor observado antes del corte era `main`; si Vercel no autodespliega el merge de `main`, el propietario debe redeplegar producción. No se declara autodeploy ni cierre hasta el read-back vivo. Solo entonces es seguro activar `Protect main - PR + CI` sin bypass, con los checks obligatorios. Release `v0.10.53` permanece externo e intacto.
+

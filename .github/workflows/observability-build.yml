@@ -1,17 +1,12 @@
 name: signal-observability-build
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "observations/inbox/**"
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
 concurrency:
-  group: signal-observability-build-main
+  group: signal-observability-build-observations
   # A run rebuilds the full inbox; superseded runs can be safely coalesced.
   cancel-in-progress: true
 
@@ -22,10 +17,27 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout trusted code from main
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
+
+      - name: Checkout persisted observations data branch
+        uses: actions/checkout@v4
+        with:
+          ref: observations
+          path: .observations-data
+          fetch-depth: 0
+
+      - name: Load observations data into the code workspace
+        shell: bash
+        run: |
+          rm -rf observations
+          mkdir -p observations
+          if [ -d .observations-data/observations ]; then
+            cp -a .observations-data/observations/. observations/
+          fi
 
       - name: Detect pending inbox
         id: pending
@@ -63,16 +75,20 @@ jobs:
         if: steps.pending.outputs.has_pending == 'true'
         run: node tools/observability-github-pipeline-test.mjs
 
-      - name: Commit derived observability package
+      - name: Commit derived observability package to the data branch only
         if: steps.pending.outputs.has_pending == 'true'
         shell: bash
         run: |
-          git config user.name "Signal Interpreter Observability"
-          git config user.email "observability@users.noreply.github.com"
-          git add observations
-          if git diff --cached --quiet; then
+          set -euo pipefail
+          rm -rf .observations-data/observations
+          mkdir -p .observations-data/observations
+          cp -a observations/. .observations-data/observations/
+          git -C .observations-data config user.name "Signal Interpreter Observability"
+          git -C .observations-data config user.email "observability@users.noreply.github.com"
+          git -C .observations-data add observations
+          if git -C .observations-data diff --cached --quiet; then
             echo "OBSERVABILITY_PACKAGE_NO_CHANGES"
             exit 0
           fi
-          git commit -m "diagnostic: rebuild observability package"
-          git push origin HEAD:main
+          git -C .observations-data commit -m "diagnostic: rebuild observability package"
+          git -C .observations-data push origin HEAD:observations
