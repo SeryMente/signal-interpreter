@@ -37,7 +37,7 @@ La credencial debe tener permiso suficiente para crear contenido en `SeryMente/s
 
 ## Operación
 
-El relay limita el payload a 1.5 MB y 200 eventos por batch. También expone en GET la última publicación automática, la última publicación manual y la última marca de acceso del constructor al paquete.
+El handler versionado `tools/observability-relay/api/batch.js` limita el cuerpo completo del batch a 4,200,000 bytes, cada screenshot a 2,500,000 bytes y el arreglo `events` a un máximo de 200 elementos. Son límites distintos: el máximo de imagen forma parte del límite del cuerpo total. Esta es la especificación del código fuente; no acredita por sí sola que un deployment activo de Vercel esté ejecutando ese mismo SHA. También expone en GET la última publicación automática, la última publicación manual y la última marca de acceso del constructor al paquete.
 
 La extensión muestra esos tres tiempos en la sección Desarrollo. Los dos primeros proceden de `observations/health/github-build.json` y el tercero de `observations/health/model-context-access.json`.
 
