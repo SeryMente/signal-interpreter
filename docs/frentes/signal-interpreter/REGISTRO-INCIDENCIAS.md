@@ -40,12 +40,12 @@ Este registro se reconstruyó desde el estado de **main** fijado en **8a09641010
 ## INC-001 — Guard de micrófono: wrappers MAIN-world, enrutamiento parcial y liberación tras hotload/desinstalación
 
 - **Severidad:** P0 — seguridad y disponibilidad del canal de voz.
-- **Estado:** EN VALIDACIÓN SPRINT 2A · fix portado selectivamente a PR #99, basado en main fresco; Chrome/llamada controlada PENDIENTE DEL OPERADOR.
+- **Estado:** CERRADO PARA LA CANDIDATA 0.10.53 POR ACEPTACIÓN REPORTADA DEL OPERADOR · PR #99 integrada; no implica garantía universal para todo hardware, perfil o escenario.
 - **Versiones / SHAs afectados:**
   - main en la base de Sprint 1: versión 0.10.52; manifest blob 87b67f7f35b13c9403ecf5f7a3039f642e4245e7.
   - extension/background.js blob 04025393a947f5537f8c744297ee4a3dfeb89c79.
   - extension/mic-guard-main.js blob de61d78afab7b6f8fe99d5fe02b260ae0f686e37.
-  - Candidata de corrección: PR #97, HEAD fc4114792551d175a2208405ad01dbd36bbd4590, manifiesto 0.10.53.
+  - Candidata de origen PR #97 HEAD fc4114792551d175a2208405ad01dbd36bbd4590; port selectivo validado en PR #99 HEAD 882ab71e1e8ef1c07e69fb8fa4d67f89262877a0, manifest 0.10.53; merge commit 144f46852dc5b58ccc451c5c92d7e823cd70ce2e.
 - **Causa raíz — HECHOS VERIFICADOS:**
   - El flujo de órdenes de micrófono en el background.js de la base selecciona frameIds:[0] para inyectar/dirigir la orden MAIN-world; el manifiesto declara mic-guard-main.js con all_frames:true, pero ese alcance del manifiesto no convierte automáticamente una orden posterior dirigida al frame 0 en una orden a todos los frames.
   - El guard de main conserva wrappers en métodos WebRTC y estado versión 1.0. La prueba nueva de PR #97 reproduce explícitamente wrappers históricos 0.10.52 con marca __signalMicWrapped, sin puntero al método original y con una variable de mute cerrada sobre un estado antiguo.
@@ -58,10 +58,12 @@ Este registro se reconstruyó desde el estado de **main** fijado en **8a09641010
 - **Candado automatizado — SPRINT 2A:**
   - Integrados en el workflow de paquete: `tools/microphone-guard-test.mjs`, `tools/microphone-frame-routing-test.mjs`, `tools/microphone-legacy-hotload-test.mjs` y `tools/signal-interpreter-longitudinal-regression-test.mjs`.
   - Regresiones existentes mantenidas en el workflow audit: `tools/autoanswer-runtime-guard-test.mjs`, `tools/call-caption-runtime-test.mjs` y `tools/live-reader-native-caption-regression-test.mjs`.
-  - La cobertura automatizada del guard, all-frames, migración legacy y seguridad longitudinal está integrada en la rama Sprint 2A. El resultado oficial solo se declara PASS cuando los checks finalicen sobre el mismo SHA de PR #99.
+  - La cobertura automatizada del guard, all-frames, migración legacy y seguridad longitudinal quedó integrada en PR #99. Los cuatro workflows oficiales concluyeron SUCCESS sobre el mismo HEAD 882ab71e1e8ef1c07e69fb8fa4d67f89262877a0: package run 46300785534; package-integrity run 46300785526; audit run 46300785559; compile-and-protocol-smoke-test run 46300785569.
 
-- **Verificación en entorno real:** **PENDIENTE**. Requiere portar selectivamente el fix a un main fresco, probar llamadas/frames con pista previa y tardía en Windows/Chrome y probar la secuencia de recuperación/desinstalación + reload bajo control del operador. Este Sprint 1 no abrió Chrome ni usó llamadas.
+- **Verificación en entorno real:** **ACEPTACIÓN DEL OPERADOR REPORTADA**. El operador confirmó expresamente que la versión 0.10.53 (PR #99) funcionó en Chrome tras su carga manual. El asistente no manipuló llamadas reales ni operó Chrome. Esta aceptación aplica a la prueba comunicada y no se extrapola a todos los entornos/periféricos. El ZIP estable y su SHA están publicados en https://github.com/SeryMente/signal-interpreter/releases/tag/v0.10.53.
 
+
+- **Trazabilidad de release:** tag v0.10.53 -> 370e262b7f97a45fbf842756fceb123eec41f20c; asset ZIP SHA-256 2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8; sidecar .sha256 publicado y releído en GitHub Releases.
 ## INC-002 — Observabilidad sin recibo confiable y con versión de runtime divergente
 
 - **Severidad:** P0 — integridad de evidencia y decisiones de aceptación.
@@ -183,3 +185,10 @@ Este registro se reconstruyó desde el estado de **main** fijado en **8a09641010
 ## Criterio global de liberación
 
 Ninguna incidencia P0 puede declararse cerrada por ausencia de eventos, por tener paquetes en disco, por CI de un SHA anterior ni por un reporte de llamada complete. Para cambios de micrófono, release y aceptación requieren: tests de guard y frames, migración hotload, compilación/protocolo nativo cuando aplique, inventario SHA-256, CI verde en el SHA final y prueba controlada del operador. Para observabilidad, el recibo, versión y frescura deben ser válidos antes de usar sus datos como evidencia. Toda falta se mantiene como **PENDIENTE / NO VERIFICADA**.
+
+
+## Actualización de control CI y aceptación 0.10.53 · 2026-11-29
+
+- La aceptación de INC-001 se limita a la versión 0.10.53 y a la prueba Chrome confirmada expresamente por el operador. El control automatizado aporta tests de guard/frames/hotload/regresión longitudinal, inventario SHA y Native Messaging; por separado, el operador confirma funcionamiento en Chrome. Ninguna de estas evidencias debe convertirse en garantía absoluta de ausencia de regresiones futuras.
+- Release estable permanente: https://github.com/SeryMente/signal-interpreter/releases/tag/v0.10.53. ZIP SHA-256 `2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8`.
+- Los candados Scope Lock y consistencia de versión/inventario se implementan en una fase posterior por PR separada; hasta que esa PR se fusione y sus checks se lean de vuelta, su estado es PROPUESTO / NO ACTIVO.
