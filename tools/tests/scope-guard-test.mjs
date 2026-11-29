@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { evaluateScope, isCriticalPath, matchesAllowedPath } from "../scope-guard.mjs";
+import { evaluateScope, isCriticalPath, isPolicyCriticalPath, matchesAllowedPath } from "../scope-guard.mjs";
 
 const baseScope = (overrides = {}) => ({
   schemaVersion: 1,
@@ -111,4 +111,46 @@ test("allowed glob patterns are path-segment aware", () => {
   assert.equal(matchesAllowedPath("tools/a/b.mjs", "tools/*.mjs"), false);
   assert.equal(matchesAllowedPath("extension/background.js", "extension/**"), true);
   assert.equal(matchesAllowedPath("../manifest.json", "**"), false);
+});
+
+test("scope policy, workflow and manifest files are themselves critical", () => {
+  for (const path of [
+    ".github/sprint-scope.json",
+    ".github/workflows/scope-guard.yml",
+    ".github/workflows/version-consistency.yml",
+    ".github/workflows/package-integrity.yml",
+    "tools/scope-guard.mjs",
+    "tools/version-consistency.mjs",
+    "tools/tests/scope-guard-test.mjs",
+    "tools/tests/version-consistency-test.mjs",
+  ]) {
+    assert.equal(isPolicyCriticalPath(path), true, path);
+    assert.equal(isCriticalPath(path), true, path);
+  }
+});
+
+test("scope-manifest-only change cannot bypass policy authorization", () => {
+  const result = evaluateScope({
+    changedPaths: [".github/sprint-scope.json"],
+    scopeManifestChanged: true,
+    scopeManifest: baseScope(),
+  });
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some(error => error.includes("explicit criticalPathAuthorization")));
+});
+
+test("policy engine change requires explicit manifest authorization", () => {
+  const result = evaluateScope({
+    changedPaths: [".github/sprint-scope.json", "tools/scope-guard.mjs"],
+    scopeManifestChanged: true,
+    scopeManifest: baseScope({
+      allowedPaths: [".github/sprint-scope.json", "tools/scope-guard.mjs"],
+      criticalPathAuthorization: {
+        approved: false,
+        paths: [],
+      },
+    }),
+  });
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some(error => error.includes("explicit criticalPathAuthorization")));
 });
