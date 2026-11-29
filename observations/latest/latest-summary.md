@@ -1,13 +1,13 @@
 # Signal Interpreter · latest observation
 
-- Batch: batch-98bd9370-8c1e-49ab-a72b-123d1f45d75e
-- Creado: 2026-11-29T20:38:02.852Z
-- Trigger: alarm
+- Batch: batch-3555ca55-cde8-400a-b3c5-c27624fff840
+- Creado: 2026-11-29T20:39:02.028Z
+- Trigger: event-window
 - Extensión: 0.10.53
-- Eventos: 3
+- Eventos: 4
 - Errores: 0
 - Warnings: 0
-- Secuencia: 4096 → 4098
+- Secuencia: 4099 → 4102
 - Identidades de plataforma: 14
 - Snapshots de plataforma: 2350
 - Deltas de plataforma: 2329
@@ -15,6 +15,7 @@
 ## Categorías
 
 {
+  "PORTAL": 1,
   "RUNTIME": 2,
   "CAPTION": 1
 }
@@ -22,6 +23,7 @@
 ## Acciones
 
 {
+  "NETWORK_ACTIVITY_WINDOW": 1,
   "AUTO_ANSWER_READINESS": 1,
   "LIVE_CAPTION_OVERLAY_HEALTH": 1,
   "PERFORMANCE_HEARTBEAT": 1
