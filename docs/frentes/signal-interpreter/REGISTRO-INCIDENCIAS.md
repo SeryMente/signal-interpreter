@@ -192,3 +192,12 @@ Ninguna incidencia P0 puede declararse cerrada por ausencia de eventos, por tene
 - La aceptación de INC-001 se limita a la versión 0.10.53 y a la prueba Chrome confirmada expresamente por el operador. El control automatizado aporta tests de guard/frames/hotload/regresión longitudinal, inventario SHA y Native Messaging; por separado, el operador confirma funcionamiento en Chrome. Ninguna de estas evidencias debe convertirse en garantía absoluta de ausencia de regresiones futuras.
 - Release estable permanente: https://github.com/SeryMente/signal-interpreter/releases/tag/v0.10.53. ZIP SHA-256 `2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8`.
 - Los candados Scope Lock y consistencia de versión/inventario se implementan en una fase posterior por PR separada; hasta que esa PR se fusione y sus checks se lean de vuelta, su estado es PROPUESTO / NO ACTIVO.
+
+
+## Candados CI de alcance y consistencia · 2026-11-29
+
+- La PR de blindaje añade `.github/workflows/scope-guard.yml` y `.github/workflows/version-consistency.yml`. La primera usa `pull_request_target`, lee la política desde el SHA base confiable y rechaza cambios de código sin `.github/sprint-scope.json`, fuera de `allowedPaths`, o sobre el Camino Crítico sin autorización explícita y enumeración exacta.
+- Camino Crítico cubierto: `manifest.json`, `extension/content.js`, `extension/presence-guard.js`, `extension/mic-guard-main.js`, `extension/background.js`, `extension/live-caption-*`, `bridge/windows-uia/**`, `INSTALAR.ps1`, `PROBAR.ps1`, `PREPARAR-Y-CARGAR.cmd`.
+- Version Consistency comprueba versión única coincidente en manifest/instalador/PROBAR/instrucciones/verificador y verifica SHA-256 de todas las entradas de `payload-sha256.json`, incluida la cobertura obligatoria de esos archivos. `INSTRUCCIONES-ENTREGA.txt` se alineó de 0.10.38 a 0.10.53 y el hash de su entrada del inventario se regeneró.
+- `.github/workflows/package-integrity.yml` ejecuta ambos controles y sus pruebas de regresión sobre el SHA del PR de incorporación; los dos workflows dedicados quedan habilitados para las PRs posteriores tras su merge. Sus checks se deben leer de vuelta como SUCCESS; un fallo no se interpreta como aviso.
+- Estos controles no cambian lógica de llamada; esta PR no modifica manifiesto, JS de la extensión, bridge ni scripts del camino de instalación. El `main` de base no se modifica hasta el merge aprobado.
