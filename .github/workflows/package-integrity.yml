@@ -13,10 +13,24 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Enforce Scope Lock on this pull request
+        if: github.event_name == 'pull_request'
+        env:
+          SCOPE_GUARD_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SCOPE_GUARD_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node tools/scope-guard.mjs --repo-root .
+      - name: Enforce exact version and full SHA-256 inventory consistency
+        run: node tools/version-consistency.mjs --repo-root .
+      - name: Test Scope Lock policy regressions
+        run: node tools/tests/scope-guard-test.mjs
+      - name: Test version/inventory consistency regressions
+        run: node tools/tests/version-consistency-test.mjs
       - name: Report payload digest values for integrity inventory
         if: always()
         run: |
