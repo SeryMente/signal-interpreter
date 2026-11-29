@@ -1,43 +1,43 @@
 {
   "schema": "signal-interpreter-incoming-call-window/v1",
-  "generatedAt": "2026-11-29T20:49:42.422Z",
-  "windowStartAt": "2026-11-29T20:39:42.422Z",
-  "windowEndAt": "2026-11-29T20:49:42.422Z",
+  "generatedAt": "2026-11-29T21:06:37.491Z",
+  "windowStartAt": "2026-11-29T20:56:37.491Z",
+  "windowEndAt": "2026-11-29T21:06:37.491Z",
   "windowMinutes": 10,
   "timeBasis": {
-    "client-clock-unverified": 188
+    "client-clock-unverified": 400
   },
-  "sourceBatchCount": 26,
+  "sourceBatchCount": 49,
   "receiptVerifiedBatchCount": 0,
-  "receiptUnverifiedBatchCount": 30419,
+  "receiptUnverifiedBatchCount": 30505,
   "medianClientClockSkewMs": null,
-  "eventCount": 188,
+  "eventCount": 400,
   "summary": {
-    "attempts": 1,
+    "attempts": 2,
     "answered": 0,
     "missed": 1,
     "connectFailedNoRoute": 0,
-    "ringUnmatched": 0,
-    "unresolved": 0,
+    "ringUnmatched": 1,
+    "unresolved": 1,
     "ringSignals": 1,
     "dialogsDetected": 1,
     "buttonsFound": 1,
     "buttonsNotFound": 0,
-    "readinessSamples": 135,
+    "readinessSamples": 314,
     "blocked": 1,
     "clicks": 0
   },
   "attempts": [
     {
-      "attemptId": "462dc3b6-ec7a-4847-bc49-e4e[PHONE]",
+      "attemptId": "8c0e9923-de7c-4d55-a689-016f88382a64",
       "status": "missed",
       "modality": "OPI",
       "tabId": 396052238,
-      "detectedAt": "2026-11-29T20:44:03.678Z",
-      "closedAt": "2026-11-29T20:44:05.710Z",
+      "detectedAt": "2026-11-29T20:57:26.257Z",
+      "closedAt": "2026-11-29T20:57:27.653Z",
       "clickedAt": null,
       "answeredAt": null,
-      "missedAt": "2026-11-29T20:44:11.946Z",
+      "missedAt": "2026-11-29T20:58:52.912Z",
       "outcomeReason": "dialog_closed_without_connect",
       "button": {
         "found": true,
@@ -45,7 +45,7 @@
         "disabled": false
       },
       "readiness": {
-        "samples": 5,
+        "samples": 3,
         "last": {
           "blockedReasons": [
             "SESSION_ENDED_CONFIRM_AGAIN"
@@ -57,14 +57,14 @@
           "labSafetyLock": false,
           "presenceArmed": false,
           "presenceReason": "session-ended-confirm-again",
-          "presenceGeneration": 8,
+          "presenceGeneration": 12,
           "reason": "availability",
           "reasonCode": "availability"
         }
       },
       "blockedEvents": [
         {
-          "at": "2026-11-29T20:44:03.679Z",
+          "at": "2026-11-29T20:57:26.258Z",
           "action": "AUTO_ANSWER_BLOCKED",
           "reasonCode": null,
           "blockedReasons": [
@@ -72,15 +72,15 @@
           ]
         }
       ],
-      "ringSignalCount": 1,
+      "ringSignalCount": 0,
       "clickToAnswerLatencyMs": null,
       "detectionToAnswerLatencyMs": null,
       "callRefs": [],
       "missingSignals": [],
-      "eventCount": 18,
+      "eventCount": 13,
       "timeline": [
         {
-          "at": "2026-11-29T20:44:03.678Z",
+          "at": "2026-11-29T20:57:26.257Z",
           "action": "INCOMING_DIALOG_DETECTED",
           "level": "info",
           "reasonCode": null,
@@ -89,22 +89,22 @@
             "connectFound": true,
             "connectDisabled": false
           },
-          "eventId": "066aeada-7ec5-47ac-93a4-3559b0715655",
-          "sequence": 4187
+          "eventId": "edb0974c-3123-4556-98ee-9ad4077d337b",
+          "sequence": 5254
         },
         {
-          "at": "2026-11-29T20:44:03.678Z",
+          "at": "2026-11-29T20:57:26.258Z",
           "action": "CONNECT_BUTTON_FOUND",
           "level": "info",
           "reasonCode": null,
           "details": {
             "modality": "OPI"
           },
-          "eventId": "e3df40f5-41f3-4ac3-9b66-6650f7b01fca",
-          "sequence": 4188
+          "eventId": "c1b72918-8b57-4c78-bdff-0fdfc3ed7db6",
+          "sequence": 5255
         },
         {
-          "at": "2026-11-29T20:44:03.679Z",
+          "at": "2026-11-29T20:57:26.258Z",
           "action": "AUTO_ANSWER_BLOCKED",
           "level": "warn",
           "reasonCode": null,
@@ -116,43 +116,11 @@
             "buttonFound": true,
             "buttonDisabled": false
           },
-          "eventId": "ef71b5ff-ff88-4413-8d36-3cfee10847c9",
-          "sequence": 4189
+          "eventId": "f29ce5fa-3a5e-4752-9fdc-8372f9255bd0",
+          "sequence": 5256
         },
         {
-          "at": "2026-11-29T20:44:03.959Z",
-          "action": "PLATFORM_SURFACE_SNAPSHOT",
-          "level": "info",
-          "reasonCode": null,
-          "details": {},
-          "eventId": "e20d4df0-d89d-4b75-bf3f-2bb243f2e425",
-          "sequence": 4194
-        },
-        {
-          "at": "2026-11-29T20:44:03.960Z",
-          "action": "AUTO_ANSWER_READINESS",
-          "level": "info",
-          "reasonCode": "heartbeat",
-          "details": {
-            "blockedReasons": [
-              "SESSION_ENDED_CONFIRM_AGAIN"
-            ],
-            "ready": false,
-            "availability": "online",
-            "authorizedProfile": true,
-            "configEnabled": true,
-            "labSafetyLock": false,
-            "presenceArmed": false,
-            "presenceReason": "session-ended-confirm-again",
-            "presenceGeneration": 8,
-            "reason": "heartbeat",
-            "reasonCode": "heartbeat"
-          },
-          "eventId": "6dec35fa-45c0-4d48-8ce0-3bd1b8fe37a8",
-          "sequence": 4195
-        },
-        {
-          "at": "2026-11-29T20:44:03.963Z",
+          "at": "2026-11-29T20:57:26.422Z",
           "action": "AUTO_ANSWER_READINESS",
           "level": "info",
           "reasonCode": "availability",
@@ -167,60 +135,15 @@
             "labSafetyLock": false,
             "presenceArmed": false,
             "presenceReason": "session-ended-confirm-again",
-            "presenceGeneration": 8,
+            "presenceGeneration": 12,
             "reason": "availability",
             "reasonCode": "availability"
           },
-          "eventId": "878707dd-e226-4344-97e6-09f227a5a25d",
-          "sequence": 4197
+          "eventId": "99bd4c62-44dd-47a1-baae-bb6936d1d269",
+          "sequence": 5259
         },
         {
-          "at": "2026-11-29T20:44:03.982Z",
-          "action": "AUTO_ANSWER_BOOTSTRAP_REQUESTED",
-          "level": "info",
-          "reasonCode": null,
-          "details": {
-            "trigger": "ring.mp3-start"
-          },
-          "eventId": "c259bf1a-4c7a-4024-9366-b1d847d1e81d",
-          "sequence": 4185
-        },
-        {
-          "at": "2026-11-29T20:44:04.100Z",
-          "action": "AUTO_ANSWER_READINESS",
-          "level": "info",
-          "reasonCode": "heartbeat",
-          "details": {
-            "blockedReasons": [
-              "SESSION_ENDED_CONFIRM_AGAIN"
-            ],
-            "ready": false,
-            "availability": "online",
-            "authorizedProfile": true,
-            "configEnabled": true,
-            "labSafetyLock": false,
-            "presenceArmed": false,
-            "presenceReason": "session-ended-confirm-again",
-            "presenceGeneration": 8,
-            "reason": "heartbeat",
-            "reasonCode": "heartbeat"
-          },
-          "eventId": "62f666c1-0b69-488a-b78d-23e6d444e577",
-          "sequence": 4198
-        },
-        {
-          "at": "2026-11-29T20:44:05.500Z",
-          "action": "AUTO_ANSWER_BOOTSTRAP_INJECTED",
-          "level": "info",
-          "reasonCode": null,
-          "details": {
-            "trigger": "ring.mp3-start"
-          },
-          "eventId": "bfd00791-99e7-412f-b92a-64122e5b6ca4",
-          "sequence": 4191
-        },
-        {
-          "at": "2026-11-29T20:44:05.534Z",
+          "at": "2026-11-29T20:57:27.463Z",
           "action": "AUTO_ANSWER_READINESS",
           "level": "info",
           "reasonCode": "availability",
@@ -235,15 +158,15 @@
             "labSafetyLock": false,
             "presenceArmed": false,
             "presenceReason": "session-ended-confirm-again",
-            "presenceGeneration": 8,
+            "presenceGeneration": 12,
             "reason": "availability",
             "reasonCode": "availability"
           },
-          "eventId": "d5b7c1fc-dc13-4458-a65f-e1e37612f3ae",
-          "sequence": 4199
+          "eventId": "f039a4ca-33d6-4885-8a42-2093b7d14f5d",
+          "sequence": 5262
         },
         {
-          "at": "2026-11-29T20:44:05.709Z",
+          "at": "2026-11-29T20:57:27.652Z",
           "action": "AUTO_ANSWER_READINESS",
           "level": "info",
           "reasonCode": "availability",
@@ -258,15 +181,15 @@
             "labSafetyLock": false,
             "presenceArmed": false,
             "presenceReason": "session-ended-confirm-again",
-            "presenceGeneration": 8,
+            "presenceGeneration": 12,
             "reason": "availability",
             "reasonCode": "availability"
           },
-          "eventId": "5577a9d2-55b8-4f8d-addb-dc13d79705f5",
-          "sequence": 4201
+          "eventId": "56028584-e785-4a20-8e41-775273ae6482",
+          "sequence": 5264
         },
         {
-          "at": "2026-11-29T20:44:05.710Z",
+          "at": "2026-11-29T20:57:27.653Z",
           "action": "INCOMING_DIALOG_CLOSED",
           "level": "info",
           "reasonCode": "dialog-removed",
@@ -274,42 +197,38 @@
             "reason": "dialog-removed",
             "reasonCode": "dialog-removed"
           },
-          "eventId": "6975b67b-229e-4d79-929c-c9bdf49dde68",
-          "sequence": 4202
+          "eventId": "dc9f4547-1e59-4caf-b9e5-628935a2eede",
+          "sequence": 5265
         },
         {
-          "at": "2026-11-29T20:44:05.718Z",
+          "at": "2026-11-29T20:57:27.656Z",
           "action": "PAGE_VISIBILITY_CHANGED",
           "level": "info",
           "reasonCode": null,
           "details": {},
-          "eventId": "f612d356-e5cb-4ae7-b9ae-9702ebf9dca2",
-          "sequence": 4204
+          "eventId": "b7351c23-c7f4-450a-942d-8572862dabbc",
+          "sequence": 5267
         },
         {
-          "at": "2026-11-29T20:44:05.726Z",
+          "at": "2026-11-29T20:57:27.665Z",
           "action": "PAGE_LIFECYCLE",
           "level": "info",
           "reasonCode": null,
           "details": {},
-          "eventId": "3d42d516-54e1-4ab9-bfa0-2933bd021ab1",
-          "sequence": 4205
+          "eventId": "e3277abb-f971-4820-8ec8-17bc89fd0e03",
+          "sequence": 5268
         },
         {
-          "at": "2026-11-29T20:44:05.775Z",
-          "action": "INCOMING_RING_SIGNAL",
+          "at": "2026-11-29T20:57:29.457Z",
+          "action": "PAGE_LIFECYCLE",
           "level": "info",
           "reasonCode": null,
-          "details": {
-            "signal": "ring.mp3",
-            "statusCode": 206,
-            "durationMs": 133
-          },
-          "eventId": "9fd389c5-2ee3-4f80-8f13-fc29a0c31ea7",
-          "sequence": 4192
+          "details": {},
+          "eventId": "3449137d-ee27-4c3f-920c-248f02471804",
+          "sequence": 5276
         },
         {
-          "at": "2026-11-29T20:44:06.097Z",
+          "at": "2026-11-29T20:58:47.676Z",
           "action": "INCOMING_ATTEMPT_REGISTERED",
           "level": "info",
           "reasonCode": null,
@@ -318,11 +237,11 @@
             "connectFound": true,
             "connectDisabled": false
           },
-          "eventId": "bb4d8d62-30d6-47eb-a258-58e6a492e2dd",
-          "sequence": 4193
+          "eventId": "e02c8c3f-0ff2-42d6-907a-191f7ec994cc",
+          "sequence": 5258
         },
         {
-          "at": "2026-11-29T20:44:09.442Z",
+          "at": "2026-11-29T20:58:50.290Z",
           "action": "INCOMING_DIALOG_CLOSED_OBSERVED",
           "level": "info",
           "reasonCode": "dialog-removed",
@@ -330,11 +249,11 @@
             "reason": "dialog-removed",
             "reasonCode": "dialog-removed"
           },
-          "eventId": "5ecf9027-b5ae-4074-a44b-4d79d5fcd12c",
-          "sequence": 4206
+          "eventId": "4c2b2431-69c2-4b84-981c-e6f9775ae49b",
+          "sequence": 5269
         },
         {
-          "at": "2026-11-29T20:44:11.946Z",
+          "at": "2026-11-29T20:58:52.912Z",
           "action": "MISSED_CALL_CLASSIFIED",
           "level": "warn",
           "reasonCode": "dialog_closed_without_connect",
@@ -346,8 +265,89 @@
             "status": "missed",
             "reasonCode": "dialog_closed_without_connect"
           },
-          "eventId": "de12fc79-1348-48f0-bbbc-e2e64513d178",
-          "sequence": 4215
+          "eventId": "ac65454a-6978-4f85-947e-6a38aa1fa47f",
+          "sequence": 5280
+        }
+      ]
+    },
+    {
+      "attemptId": "ring-bf2a23defcd2b572024ef21d",
+      "status": "ring_unmatched",
+      "modality": null,
+      "tabId": 396052238,
+      "detectedAt": "2026-11-29T20:58:48.160Z",
+      "closedAt": null,
+      "clickedAt": null,
+      "answeredAt": null,
+      "missedAt": null,
+      "outcomeReason": null,
+      "button": {
+        "found": false,
+        "notFound": false,
+        "disabled": false
+      },
+      "readiness": {
+        "samples": 0,
+        "last": null
+      },
+      "blockedEvents": [],
+      "ringSignalCount": 1,
+      "clickToAnswerLatencyMs": null,
+      "detectionToAnswerLatencyMs": null,
+      "callRefs": [],
+      "missingSignals": [
+        "INCOMING_DIALOG_DETECTED",
+        "TERMINAL_CALL_OUTCOME"
+      ],
+      "eventCount": 4,
+      "timeline": [
+        {
+          "at": "2026-11-29T20:58:43.724Z",
+          "action": "PLATFORM_SCREENSHOT_UPLOAD_ERROR",
+          "level": "error",
+          "reasonCode": "tab-loaded",
+          "details": {
+            "reason": "tab-loaded",
+            "reasonCode": "tab-loaded",
+            "error": "Error: Relay HTTP 409"
+          },
+          "eventId": "8fa34351-de0c-42a7-9803-26b89a2407de",
+          "sequence": 5242
+        },
+        {
+          "at": "2026-11-29T20:58:46.219Z",
+          "action": "AUTO_ANSWER_BOOTSTRAP_REQUESTED",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "trigger": "ring.mp3-start"
+          },
+          "eventId": "99da011a-ed1f-40b4-a160-8b1474e12adb",
+          "sequence": 5252
+        },
+        {
+          "at": "2026-11-29T20:58:48.160Z",
+          "action": "INCOMING_RING_SIGNAL",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "signal": "ring.mp3",
+            "statusCode": 206,
+            "durationMs": 215
+          },
+          "eventId": "00e5dafb-e51c-4e95-8dd2-d86bdfd01062",
+          "sequence": 5260
+        },
+        {
+          "at": "2026-11-29T20:58:48.400Z",
+          "action": "AUTO_ANSWER_BOOTSTRAP_INJECTED",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "trigger": "ring.mp3-start"
+          },
+          "eventId": "a038a227-bd50-43a0-9f94-b28a167ac2d3",
+          "sequence": 5261
         }
       ]
     }
