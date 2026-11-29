@@ -1,10 +1,10 @@
 # Signal Interpreter — llamadas entrantes, últimos diez minutos
 
-- Ventana UTC: 2026-11-29T21:15:12.038Z → 2026-11-29T21:25:12.038Z
-- Generado: 2026-11-29T21:25:12.038Z
-- Eventos: 647 · lotes fuente: 29
+- Ventana UTC: 2026-11-29T22:57:31.406Z → 2026-11-29T23:07:31.406Z
+- Generado: 2026-11-29T23:07:31.406Z
+- Eventos: 137 · lotes fuente: 16
 - Reloj cliente corregido con recibo relay: 0
-- Reloj cliente sin verificación de recibo: 647
+- Reloj cliente sin verificación de recibo: 137
 
 ## Resumen
 - Intentos observados: 0

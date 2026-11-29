@@ -1,38 +1,26 @@
 # Signal Interpreter · latest observation
 
-- Batch: batch-b8c27740-8b85-449e-bf0e-e32043a9bf25
-- Creado: 2026-11-29T21:24:32.870Z
-- Trigger: alarm
+- Batch: batch-c295b303-d558-4eae-bd98-6d681030eba6
+- Creado: 2026-11-29T23:07:07.345Z
+- Trigger: event-window
 - Extensión: 0.10.53
-- Eventos: 22
+- Eventos: 3
 - Errores: 0
 - Warnings: 0
-- Secuencia: 8586 → 8607
+- Secuencia: 193 → 195
 - Identidades de plataforma: 14
-- Snapshots de plataforma: 2400
-- Deltas de plataforma: 2379
+- Snapshots de plataforma: 2405
+- Deltas de plataforma: 2384
 
 ## Categorías
 
 {
-  "CAPTION": 4,
-  "RUNTIME": 10,
-  "PORTAL": 7,
-  "SESSION": 1
+  "RUNTIME": 3
 }
 
 ## Acciones
 
 {
-  "LIVE_CAPTION_OVERLAY_HEALTH": 4,
-  "PLATFORM_OFFICIAL_HOURLY_SYNC_STARTED": 1,
-  "PLATFORM_OFFICIAL_SYNC_REQUESTED": 2,
-  "PLATFORM_OFFICIAL_SYNC_COMPLETED": 2,
-  "PLATFORM_OFFICIAL_HOURLY_SYNC_COMPLETED": 1,
-  "NETWORK_ACTIVITY_WINDOW": 3,
-  "AUTO_ANSWER_READINESS": 3,
-  "PERFORMANCE_HEARTBEAT": 3,
-  "CALL_OBSERVABILITY_EXPORT_COMPLETED": 1,
-  "PLATFORM_EARNINGS_RANGE_REQUESTED": 1,
-  "PLATFORM_EARNINGS_RANGE_COMPLETED": 1
+  "PERFORMANCE_HEARTBEAT": 2,
+  "AUTO_ANSWER_READINESS": 1
 }
