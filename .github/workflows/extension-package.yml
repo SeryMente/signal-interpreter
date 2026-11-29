@@ -16,6 +16,11 @@ on:
       - "tools/microphone-legacy-hotload-test.mjs"
       - "tools/signal-interpreter-longitudinal-regression-test.mjs"
       - ".github/workflows/extension-package.yml"
+      - "tools/observability-relay/api/**"
+      - "tools/observability-model-context-access.mjs"
+      - "tools/observability-relay-batch-test.mjs"
+      - "tools/observability-screenshot-relay-test.mjs"
+      - "tools/observability-branch-config-test.mjs"
   push:
     branches: [main]
     paths:
@@ -38,6 +43,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Test observability data-branch fail-closed policy
+        run: node tools/observability-branch-config-test.mjs
       - name: Verify installer inventory and package identity
         run: node tools/verify-release-package.mjs
       - name: Test local microphone preflight lifecycle
