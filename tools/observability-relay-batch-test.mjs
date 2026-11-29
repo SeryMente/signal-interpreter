@@ -4,13 +4,19 @@ import handler from "./observability-relay/api/batch.js";
 const originalFetch=globalThis.fetch;
 const originalToken=process.env.GITHUB_TOKEN;
 let written=null,writeCalls=0;
+const readRefs=[];
+const writeBranches=[];
 process.env.GITHUB_TOKEN="fixture-token";
 globalThis.fetch=async function(url,init){
   const method=String(init&&init.method||"GET").toUpperCase();
-  if(method==="GET")return{ok:false,status:404,text:async()=>'{"message":"Not Found"}'};
+  if(method==="GET"){
+    readRefs.push(String(url));
+    return{ok:false,status:404,text:async()=>'{ "message":"Not Found" }'};
+  }
   if(method==="PUT"){
     writeCalls++;
     const payload=JSON.parse(init.body);
+    writeBranches.push(payload.branch);
     written=JSON.parse(Buffer.from(payload.content,"base64").toString("utf8").trim());
     return{ok:true,status:201,text:async()=>JSON.stringify({content:{sha:"blob-fixture"},commit:{sha:"commit-fixture"}})};
   }
@@ -42,6 +48,8 @@ try{
   assert.ok(written&&written.relayReceivedAt===responseBody.relayReceivedAt,"persisted batch must include the trusted ingress time");
   assert.equal(written.batchId,batch.batchId);
   assert.equal(writeCalls,1);
+  assert.ok(readRefs.length>0&&readRefs.every(url=>url.includes("?ref=observations")),"relay reads must target the dedicated data branch");
+  assert.deepEqual(writeBranches,["observations"],"relay writes must target only the observations branch");
   console.log("OBSERVABILITY_RELAY_BATCH_TEST=PASS",responseBody.relayReceivedAt);
 }finally{
   globalThis.fetch=originalFetch;

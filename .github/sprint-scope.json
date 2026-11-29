@@ -1,23 +1,30 @@
 {
   "schemaVersion": 1,
-  "purpose": "Harden Scope Lock against modifications to its own policy, workflow, tests and scope manifest.",
+  "purpose": "Decouple observability ingestion and derived artifacts onto the observations data branch while keeping main PR-only for reviewed code and documentation.",
   "allowedPaths": [
     ".github/sprint-scope.json",
-    ".github/workflows/scope-guard.yml",
-    "tools/scope-guard.mjs",
-    "tools/tests/scope-guard-test.mjs"
+    ".github/workflows/observability-audit.yml",
+    ".github/workflows/observability-build.yml",
+    ".github/workflows/observability-freshness.yml",
+    "docs/frentes/signal-interpreter/MAPA-VIVO.md",
+    "docs/frentes/signal-interpreter/REGISTRO-INCIDENCIAS.md",
+    "tools/observability-branch-config-test.mjs",
+    "tools/observability-model-context-access.mjs",
+    "tools/observability-relay-batch-test.mjs",
+    "tools/observability-screenshot-relay-test.mjs",
+    "tools/observability-static-audit.mjs",
+    "tools/observability-relay/api/batch.js",
+    "tools/observability-relay/api/branch-config.mjs",
+    "tools/observability-relay/api/screenshot.js"
   ],
   "criticalPathAuthorization": {
     "approved": true,
     "paths": [
-      ".github/sprint-scope.json",
-      ".github/workflows/scope-guard.yml",
-      "tools/scope-guard.mjs",
-      "tools/tests/scope-guard-test.mjs"
+      ".github/sprint-scope.json"
     ],
     "approver": "1interprete1",
-    "approvedAt": "2026-11-29T15:18:00-06:00",
-    "approvalReference": "Operator-authorized Sprint blindaje and Scope Lock implementation",
-    "reason": "The operator explicitly authorized the automatic Scope Lock mechanism; this follow-up prevents PRs from weakening its trusted policy and tests."
+    "approvedAt": "2026-11-29T23:09:51.212Z",
+    "approvalReference": "Explicit operator authorization for INC-006 migration to a dedicated observations data branch with PR-only main.",
+    "reason": "The operator authorized completing the main protection prerequisite; this declaration authorizes only this PR's scope manifest and does not alter Scope Lock policy enforcement."
   }
 }

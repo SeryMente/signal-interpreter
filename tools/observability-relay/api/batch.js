@@ -1,5 +1,7 @@
+import {getObservationsBranch} from "./branch-config.mjs";
+
 const REPOSITORY = "SeryMente/signal-interpreter";
-const BRANCH = "main";
+const BRANCH = getObservationsBranch();
 const API_VERSION = "2022-11-28";
 const MAX_BODY_BYTES = 4200000;
 const MAX_SCREENSHOT_BYTES = 2500000;

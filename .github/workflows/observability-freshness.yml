@@ -1,10 +1,5 @@
 name: signal-observability-freshness
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "observations/health/github-build.json"
   schedule:
     - cron: "*/2 * * * *"
   workflow_dispatch:
@@ -14,9 +9,28 @@ jobs:
   freshness:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout trusted audit code from main
+        uses: actions/checkout@v4
         with:
-          node-version: 22
+          ref: main
+
+      - name: Checkout persisted observations data branch
+        uses: actions/checkout@v4
+        with:
+          ref: observations
+          path: .observations-data
+
+      - name: Load live health receipt from the data branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          health=".observations-data/observations/health/github-build.json"
+          if [ ! -f "$health" ]; then
+            echo "OBSERVABILITY_HEALTH_RECEIPT_MISSING"
+            exit 1
+          fi
+          mkdir -p observations/health
+          cp "$health" observations/health/github-build.json
+
       - name: Audit live relay receipt and processing freshness
         run: node tools/observability-freshness-audit.mjs observations/health/github-build.json
