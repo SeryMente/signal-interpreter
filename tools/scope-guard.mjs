@@ -14,9 +14,28 @@ const CRITICAL_EXACT = new Set([
   "PREPARAR-Y-CARGAR.cmd",
 ]);
 
+// The enforcement mechanism is itself a protected asset: a PR must not be
+// able to widen its own scope declaration or weaken the trusted CI policy.
+const POLICY_CRITICAL_EXACT = new Set([
+  ".github/sprint-scope.json",
+  ".github/workflows/package-integrity.yml",
+  ".github/workflows/scope-guard.yml",
+  ".github/workflows/version-consistency.yml",
+  "tools/scope-guard.mjs",
+  "tools/version-consistency.mjs",
+  "tools/tests/scope-guard-test.mjs",
+  "tools/tests/version-consistency-test.mjs",
+]);
+
+export function isPolicyCriticalPath(path) {
+  const p = String(path).replaceAll("\\", "/").replace(/^\.\//, "");
+  return POLICY_CRITICAL_EXACT.has(p);
+}
+
 export function isCriticalPath(path) {
   const p = String(path).replaceAll("\\", "/").replace(/^\.\//, "");
   return CRITICAL_EXACT.has(p)
+    || isPolicyCriticalPath(p)
     || p.startsWith("extension/live-caption-")
     || p === "bridge/windows-uia"
     || p.startsWith("bridge/windows-uia/");
@@ -53,9 +72,12 @@ export function evaluateScope({ changedPaths, scopeManifestChanged, scopeManifes
   const errors = [];
   const normalized = [...new Set((changedPaths || []).map(p => String(p).replaceAll("\\", "/").replace(/^\.\//, "")))].sort();
   const codePaths = normalized.filter(p => !isPolicyExempt(p) && p !== SCOPE_MANIFEST);
-  const criticalPaths = codePaths.filter(isCriticalPath);
+  const criticalPaths = [...new Set([
+    ...codePaths.filter(isCriticalPath),
+    ...normalized.filter(isPolicyCriticalPath),
+  ])].sort();
 
-  if (codePaths.length === 0) {
+  if (codePaths.length === 0 && criticalPaths.length === 0) {
     return { ok: true, errors, codePaths, criticalPaths, exemptOnly: true };
   }
 
