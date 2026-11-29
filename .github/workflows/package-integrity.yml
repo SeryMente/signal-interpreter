@@ -1,14 +1,58 @@
 name: Package integrity
+
 on:
   push:
     branches:
       - fix/global-overlay-toggle-installer-20261028
   pull_request:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
+  scope-guard:
+    name: scope-guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Enforce declared PR scope and critical-path authorization
+        env:
+          SCOPE_GUARD_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          SCOPE_GUARD_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node tools/scope-guard.mjs --repo-root .
+      - name: Test Scope Lock policy regressions
+        run: node tools/tests/scope-guard-test.mjs
+
+  version-consistency:
+    name: version-consistency
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Enforce exact version identity and complete SHA-256 inventory
+        env:
+          VERSION_CONSISTENCY_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node tools/version-consistency.mjs --repo-root .
+      - name: Test version/inventory consistency regressions
+        run: node tools/tests/version-consistency-test.mjs
+
   package-integrity:
+    name: package-integrity
+    needs: [scope-guard, version-consistency]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
