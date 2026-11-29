@@ -34,7 +34,16 @@ test("declared, in-scope code changes pass", () => {
   const result = evaluateScope({
     changedPaths: [".github/sprint-scope.json", "tools/new-check.mjs", "docs/change.md"],
     scopeManifestChanged: true,
-    scopeManifest: baseScope(),
+    scopeManifest: baseScope({
+      criticalPathAuthorization: {
+        approved: true,
+        paths: [".github/sprint-scope.json"],
+        approver: "1interprete1",
+        approvedAt: "2026-11-29T15:18:00-06:00",
+        approvalReference: "Unit test authorization for the changed scope manifest",
+        reason: "Explicitly authorize this policy declaration fixture so the positive path verifies exact-path accounting.",
+      },
+    }),
   });
   assert.equal(result.ok, true, result.errors.join("; "));
 });
@@ -88,7 +97,7 @@ test("critical path can pass only with complete explicit authorization", () => {
       allowedPaths: ["extension/background.js"],
       criticalPathAuthorization: {
         approved: true,
-        paths,
+        paths: [".github/sprint-scope.json", ...paths],
         approver: "1interprete1",
         approvedAt: "2026-11-29T12:00:00-06:00",
         approvalReference: "Operator authorization record OPR-2026-11-29-01",
