@@ -54,3 +54,8 @@ La conversación preservada es texto aportado por el operador, no una exportaci�
 - [Tareas provisionales Groq dual, §7](TAREAS-PROVISIONALES-GROQ-DUAL-G14.md) · backlog reconciliado.
 
 PR #84 permanece OPEN/DRAFT/NOT MERGED; head `9301dade6cde46a181a7260397223d2d45ea0478`, base `5f80297e1b08bcca4736e549363f47187748df11`, 36 archivos; `observations/` fuera del diff. El CI de ese SHA no tenía ejecuciones/checks observables en el último read-back. No confundir validación local ni CI de otros SHA con aceptación. Chrome/Groq/ZDR/audio real y benchmark acústico siguen pendientes.
+
+## Retoma más reciente · 2026-11-29 · 17:32
+
+- [Crónica de retoma G15 · export 17:32](cronica/C-SIGNAL-RETOMA-20261129-1732-G15.md) y [recibo de custodia](evidencias/RECIBO-EXPORT-CHATGPT-SI-20261129-1732.json).
+- [OCP único](OBJETO-CANONICO.md) · §24: estado de 0.10.53, revalidación de INC-006 y siguiente compuerta.
