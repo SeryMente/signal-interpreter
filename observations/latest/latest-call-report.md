@@ -1,13 +1,13 @@
 # Signal Interpreter — informe de cierre de llamada
 
 - Estado de recolección: **complete**
-- Referencia opaca: dfa874927e930187bd109f7f
-- Versión runtime: 0.10.50
+- Referencia opaca: 60f9c24069b711a62b163f5f
+- Versión runtime: 0.10.53
 - Modalidad/estado: OPI / completed
-- Inicio: 2026-11-14T18:57:38.642Z
-- Fin: 2026-11-14T18:57:59.207Z
-- Duración observada / plataforma / facturable asumida (s): 20.565 / 19 / 19
-- Ingreso estimado: 0.0633 USD
+- Inicio: 2026-11-29T20:20:03.063Z
+- Fin: 2026-11-29T20:29:08.362Z
+- Duración observada / plataforma / facturable asumida (s): 545.299 / 543 / 543
+- Ingreso estimado: 1.81 USD
 - Fin por: rating-route
 
 ## Confirmación de calificación
@@ -21,25 +21,25 @@
 
 ## Entrega automática
 - Checkpoint recibido: true
-- Disparador del lote: call-ended
+- Disparador del lote: critical
 - Envío automático: true
-- Publicación del lote: 2026-11-14T18:58:40.068Z
+- Publicación del lote: 2026-11-29T20:31:57.441Z
 
 ## Diagnóstico de subtítulos
-- Máximo de filas observado: 0
-- Fragmentos nativos encaminados: 0
-- Texto nativo fresco observado: false
+- Máximo de filas observado: 63
+- Fragmentos nativos encaminados: 328
+- Texto nativo fresco observado: true
 - Preview de audio histórico (no permitido en 0.10.36): false
 - Resultados de preview / con texto: 0 / 0
-- Motivos registrados: ["spa-call-route-observed","target-changed","native-connected","native-text-not-exposed"]
+- Motivos registrados: ["spa-call-route-observed","target-changed","native-connected","native-text-not-exposed","native-caption-stale","native-caption"]
 - Montaje visible o ausencia de errores no prueban reconocimiento de voz.
 
 ## Cobertura y señales
 
-- Eventos correlacionados: 157
-- Warnings / errores / eventos fallidos-bloqueados: 2 / 0 / 1
-- Muestras de rendimiento / media: 2 / 24
-- Conteo por grupos: {"answerFlow":70,"overlayActivation":14,"platformAndUi":12,"mediaAndCapture":25,"transcriptionAndCaptions":6,"other":13,"performanceAndNetwork":2,"microphoneAndSafety":4,"ratingAndClose":6,"billingAndEarnings":1,"observabilityPipeline":3,"runtimeAndRecovery":1}
+- Eventos correlacionados: 3394
+- Warnings / errores / eventos fallidos-bloqueados: 3 / 2 / 1
+- Muestras de rendimiento / media: 19 / 547
+- Conteo por grupos: {"answerFlow":1880,"overlayActivation":49,"platformAndUi":64,"mediaAndCapture":548,"transcriptionAndCaptions":713,"other":60,"microphoneAndSafety":30,"performanceAndNetwork":19,"ratingAndClose":6,"billingAndEarnings":1,"observabilityPipeline":3,"runtimeAndRecovery":21}
 
 ## Señales ausentes o incompletas
 
@@ -48,8 +48,11 @@
 
 | Momento | Acción | Nivel | Categoría | Motivo |
 |---|---|---|---|---|
-| 2026-11-14T18:57:39.410Z | LIVE_CAPTION_OVERLAY_LOCAL_ROUTE_FALLBACK | warn | CAPTION | spa-call-route-observed |
-| 2026-11-14T18:57:41.677Z | EARNINGS_OVERLAY_CHART_SYNC_ERROR | warn | RUNTIME |  |
+| 2026-11-29T20:20:03.126Z | LIVE_CAPTION_OVERLAY_LOCAL_ROUTE_FALLBACK | warn | CAPTION | spa-call-route-observed |
+| 2026-11-29T20:20:07.197Z | EARNINGS_OVERLAY_CHART_SYNC_ERROR | warn | RUNTIME |  |
+| 2026-11-29T20:21:00.954Z | CALL_OBSERVABILITY_EXPORT_PENDING | warn | SESSION | pending-retry |
+| 2026-11-29T20:31:55.851Z | CALL_ENDED_MICROPHONE_POLICY_APPLIED | error | SESSION |  |
+| 2026-11-29T20:31:56.048Z | CALL_ENDED_MICROPHONE_POLICY_NOT_VERIFIED | error | SESSION |  |
 
 ## Privacidad
 
