@@ -1,16 +1,16 @@
 # Signal Interpreter · latest observation
 
-- Batch: batch-4c355531-5356-4a8d-a742-69d5b42b7d21
-- Creado: 2026-11-29T20:40:02.845Z
+- Batch: batch-e4ca3a40-4b02-4757-892c-d7f98c6f4785
+- Creado: 2026-11-29T20:43:02.861Z
 - Trigger: alarm
 - Extensión: 0.10.53
 - Eventos: 3
 - Errores: 0
 - Warnings: 0
-- Secuencia: 4103 → 4105
+- Secuencia: 4178 → 4180
 - Identidades de plataforma: 14
-- Snapshots de plataforma: 2350
-- Deltas de plataforma: 2329
+- Snapshots de plataforma: 2352
+- Deltas de plataforma: 2331
 
 ## Categorías
 
@@ -23,6 +23,6 @@
 
 {
   "AUTO_ANSWER_READINESS": 1,
-  "LIVE_CAPTION_OVERLAY_HEALTH": 1,
-  "PERFORMANCE_HEARTBEAT": 1
+  "PERFORMANCE_HEARTBEAT": 1,
+  "LIVE_CAPTION_OVERLAY_HEALTH": 1
 }
