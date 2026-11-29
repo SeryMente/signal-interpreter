@@ -2,6 +2,37 @@
 
 <!-- BEGIN_CANONICAL_CORE -->
 
+<!-- BEGIN_CORTE_VIGENTE_20261129 -->
+## Corte vigente de continuidad · Sprint 2A · 2026-11-29
+
+La entrega funcional P0 se prepara en [Crónica Sprint 2A](cronica/C-SIGNAL-SPRINT-2A-20261129.md), mediante [PR #99](https://github.com/SeryMente/signal-interpreter/pull/99) y rama `fix/sprint-2a-entrega-0-10-53`.
+
+- Base fresca de `main` leída inmediatamente antes de ramificar: `2f8cc81e902be1244ecfcece2fc6be143ff29c9b`; producción declaraba 0.10.52.
+- Producto candidato: 0.10.53; guard MAIN-world con estado compartido, enrutamiento de comandos all-frames, migración de wrappers legacy y emergencia Ctrl+Alt+Shift+M.
+- Invariante de salida: el unmute solo se acepta en llamada activa con al menos una pista WebRTC saliente viva y verificada. Fallo o falta de evidencia = permanecer silenciado.
+- Auto-Answer OPI/guard de presencia y `native-text-only` se mantienen sin modificación funcional. No se agregó Groq, captura de audio ni código C#.
+- Sprint 1 documental integrado en la rama: Registro de Incidencias, Mapa Vivo, análisis de portabilidad y este OCP.
+- `PROBAR.ps1` alineado a 0.10.53; inventario actualizado a 64 entradas; workflow construye ZIP de raíz operativa con los archivos necesarios para `PREPARAR-Y-CARGAR.cmd`.
+- INC-002, INC-006 e INC-007 quedan diferidas a Sprint 2B. INC-005 queda reconciliada a nivel de código fuente; despliegue activo Vercel no verificado.
+- PR #99 permanece sin merge. Los checks obligatorios deben terminar en success sobre un único SHA final; carga/aceptación Chrome y llamada controlada son responsabilidad del operador.
+- No se hizo merge, deploy, release, llamada real ni manipulación de Chrome.
+
+La carpeta que se carga es la raíz extraída con `manifest.json`, no el subdirectorio `extension/`. La prueba real del operador sigue pendiente. El `main` de producción conserva 0.10.52 hasta la aprobación y eventual integración explícita.
+
+<!-- END_CORTE_VIGENTE_20261129 -->
+
+
+<!-- SPRINT 1 · MAPA VIVO Y SISTEMA ANTIRREGRESIÓN -->
+## Instrumentos de orden y trazabilidad · Sprint 1
+
+- [Registro de incidencias y candados antirregresión](REGISTRO-INCIDENCIAS.md) — filosofía: **Un error no debe tenerse dos veces**. Contiene causa raíz, invariante, cobertura automatizada y aceptación pendiente.
+- [Mapa Vivo del Repositorio](MAPA-VIVO.md) — arquitectura comprobada contra un SHA fijo de main, runtime activo, funciones apagadas y documentación histórica.
+- [Análisis de portabilidad de PR #97 para Sprint 2](ANALISIS-PORTABILIDAD-PR97.md) — inventario exacto de archivos, cotejo de blobs/observations y secuencia mínima segura; no autoriza portar ni fusionar.
+
+Estos documentos son instrumentos subordinados de consulta y trazabilidad. No sustituyen este núcleo canónico ni convierten una candidata de PR, una observación o un test sintético en aceptación de producto.
+
+
+
 <!-- BEGIN_CORTE_VIGENTE_20261115 -->
 
 ## Corte vigente de continuidad · 2026-11-15
