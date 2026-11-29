@@ -1,6 +1,6 @@
 # Mapa Vivo del Repositorio — Signal Interpreter
 
-> **Corte Sprint 2A · candidata 0.10.53:** rama `fix/sprint-2a-entrega-0-10-53` (PR #99), basada en `main` SHA `2f8cc81e902be1244ecfcece2fc6be143ff29c9c`. El `main` de producción continúa en 0.10.52 hasta una eventual aprobación y merge. El contenido de esta sección describe la candidata en revisión; no declara aceptación en Chrome ni uso en llamadas reales.
+> **Corte Sprint 2A · candidata 0.10.53:** rama `fix/sprint-2a-entrega-0-10-53` (PR #99), basada en `main` SHA `2f8cc81e902be1244ecfcece2fc6be143ff29c9b`. El `main` de producción continúa en 0.10.52 hasta una eventual aprobación y merge. El contenido de esta sección describe la candidata en revisión; no declara aceptación en Chrome ni uso en llamadas reales.
 
 ### Estado funcional P0 de la candidata
 
