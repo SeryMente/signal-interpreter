@@ -3,20 +3,21 @@
 <!-- BEGIN_CANONICAL_CORE -->
 
 <!-- BEGIN_CORTE_VIGENTE_20261129 -->
-## Corte vigente de continuidad · 2026-11-29 · retoma G15
+## Corte vigente de continuidad · Sprint 2A · 2026-11-29
 
-La retoma vigente está en [Crónica de retoma · 2026-11-29](cronica/C-SIGNAL-RETOMA-20261129.md), addendum de diagnóstico del export `ChatGPT-SI-20261129-1242.md`. El export original permanece en Downloads de PC14; SHA-256 `ADDCBADD8611561748F6F38BB49761041AAFBB83DC91AC261D7AB04B359A6F3A`. El transcript completo no se publica.
+La entrega funcional P0 se prepara en [Crónica Sprint 2A](cronica/C-SIGNAL-SPRINT-2A-20261129.md), mediante [PR #99](https://github.com/SeryMente/signal-interpreter/pull/99) y rama `fix/sprint-2a-entrega-0-10-53`.
 
-- Control en `main`: G15 ACTIVO / agente único; G14 SUSTITUIDO. Alias G15 `chatgpt-signal-interpreter-01a228a2-baa0-7935-bac5-4b1755dca232`; control blob `c3116d1224b9f748a830aa6bf17c01da8d76d396`. FOL1 PREPARADA, NO ACTIVA; folio PENDIENTE / NO ASIGNADO.
-- `main` actual: `2f8cc81e902be1244ecfcece2fc6be143ff29c9b`; `manifest.json` `0.10.52`. El delta posterior al corte anterior modifica el control, no archivos de producto.
-- Sprint 2 antigua: `fix/sprint-2-p0-completo-20261116` sigue en `c0b0377c54dffc87eb0ddf177eccd291f89f8868`, idéntica a su base; 0 commits adelante/atrás y sin archivos propios.
-- PR #97: OPEN / DRAFT / NOT MERGED; HEAD `fc4114792551d175a2208405ad01dbd36bbd4590`, base histórica `22470b66c86b68dad2757783eccc5aa0e2a3bb1c`; lectura actual `mergeable=false`. No fusionar ni portar a ciegas.
-- `main` sigue sin protección ni checks obligatorios.
-- Health de GitHub conserva `receipt-unavailable`, relay sin recibo, `receiptVerified=false`, versión runtime `0.10.51` frente a `0.10.52`, 2,309 errores de screenshots; generado el 20 de noviembre. No es evidencia fresca.
-- La reparación P0 de micrófono no está integrada ni validada en Chrome/llamada controlada. **No usar en llamadas reales de trabajo.** Pruebas aisladas no críticas únicamente.
-- Esta actualización persiste solo en la rama documental `docs/retoma-contexto-signal-interpreter-20261129`; no altera `main`, código, Chrome ni host nativo.
+- Base fresca de `main` leída inmediatamente antes de ramificar: `2f8cc81e902be1244ecfcece2fc6be143ff29c9b`; producción declaraba 0.10.52.
+- Producto candidato: 0.10.53; guard MAIN-world con estado compartido, enrutamiento de comandos all-frames, migración de wrappers legacy y emergencia Ctrl+Alt+Shift+M.
+- Invariante de salida: el unmute solo se acepta en llamada activa con al menos una pista WebRTC saliente viva y verificada. Fallo o falta de evidencia = permanecer silenciado.
+- Auto-Answer OPI/guard de presencia y `native-text-only` se mantienen sin modificación funcional. No se agregó Groq, captura de audio ni código C#.
+- Sprint 1 documental integrado en la rama: Registro de Incidencias, Mapa Vivo, análisis de portabilidad y este OCP.
+- `PROBAR.ps1` alineado a 0.10.53; inventario actualizado a 64 entradas; workflow construye ZIP de raíz operativa con los archivos necesarios para `PREPARAR-Y-CARGAR.cmd`.
+- INC-002, INC-006 e INC-007 quedan diferidas a Sprint 2B. INC-005 queda reconciliada a nivel de código fuente; despliegue activo Vercel no verificado.
+- PR #99 permanece sin merge. Los checks obligatorios deben terminar en success sobre un único SHA final; carga/aceptación Chrome y llamada controlada son responsabilidad del operador.
+- No se hizo merge, deploy, release, llamada real ni manipulación de Chrome.
 
-El diagnóstico de 12:38 reportó 6,629 commits de avance de `main` frente a la antigua Sprint 2 y 6,512 rutas diferentes, todas bajo `observations/`. Desde ese corte, `main` avanzó dos commits y el delta identificado modificó únicamente `CONTROL-RESPONSABILIDAD.json`. Esta fotografía no autoriza a reutilizar SHAs antiguos: releer `main` inmediatamente antes de iniciar integración.
+La carpeta que se carga es la raíz extraída con `manifest.json`, no el subdirectorio `extension/`. La prueba real del operador sigue pendiente. El `main` de producción conserva 0.10.52 hasta la aprobación y eventual integración explícita.
 
 <!-- END_CORTE_VIGENTE_20261129 -->
 
@@ -813,3 +814,92 @@ Siguiente paso: verificar workflows del HEAD `96a960f...` y mantener PR #95 en d
 - PR #95: OPEN / DRAFT / NOT MERGED; `mergeable=true`; HEAD `e8add360...`; 37 commits / 29 archivos modificados.
 - La consulta de workflows del HEAD `e8add360...` no devolvió ejecuciones. CI de este SHA: NO REPORTADA / NO VERIFICADA. Los PASS previos no se atribuyen a este commit; la integración disponible no expone despacho manual de workflows.
 - Mantener la PR en draft y obtener CI sobre este SHA antes de reconsiderar cualquier compuerta. Sin merge, deploy, release, Chrome ni audio real.
+
+
+## 22. Corte de consolidación, Release estable 0.10.53 y depuración de PR · 2026-11-29
+
+### 22.1 Estado ejecutado y evidencia
+
+- PR #99 ([merge](https://github.com/SeryMente/signal-interpreter/pull/99)) quedó fusionada. HEAD validado: `882ab71e1e8ef1c07e69fb8fa4d67f89262877a0`; merge commit: `144f46852dc5b58ccc451c5c92d7e823cd70ce2e`. Los cuatro workflows oficiales sobre ese HEAD concluyeron SUCCESS: package run `46300785534`, package-integrity `46300785526`, audit `46300785559`, compile-and-protocol-smoke-test `46300785569`.
+- El operador comunicó expresamente que 0.10.53 funcionó en Chrome tras su carga manual. Este asiento registra esa aceptación reportada para la candidata consolidada; no la extrapola a todos los equipos, perfiles, periféricos ni escenarios posibles.
+- Release estable y permanente: [v0.10.53](https://github.com/SeryMente/signal-interpreter/releases/tag/v0.10.53). Tag commit: `370e262b7f97a45fbf842756fceb123eec41f20c`. El `manifest.json` del tag declara `0.10.53`; el `main` leído durante el corte también declara `0.10.53`.
+- Assets publicados y releídos en GitHub Releases: `SignalInterpreter-0.10.53.zip` (968,578 bytes; SHA-256 `2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8`) y `SignalInterpreter-0.10.53.zip.sha256` (101 bytes). Digest reportado por GitHub para el ZIP coincide con el SHA-256 del artefacto validado en CI.
+- El tag antecede a la punta actual de `main`; el compare del corte mostró cinco commits y 28 rutas posteriores, todas bajo `observations/`. No se observó modificación posterior al Release de código runtime, manifiesto o bridge en ese delta.
+
+### 22.2 Criterio de integridad del camino de llamadas
+
+La línea base estable de llamadas queda en 0.10.53. No reintroducir ramas candidatas antiguas como merges directos ni mezclar código de los PRs históricos enumerados abajo. Cualquier evolución del camino crítico parte de la punta fresca de `main`, documenta su alcance y demuestra CI completo en un SHA único antes de merge. Los tests sintéticos no sustituyen la aceptación de Chrome/llamada comunicada por el operador ni garantizan ausencia universal de regresiones.
+
+### 22.3 Preservación de propuestas de PRs abiertas y disposición prevista
+
+Los siguientes PRs se conservan como procedencia de requisitos/propuestas, no como código aprobado ni como autorización de activar funciones. La limpieza de PRs los cierra con trazabilidad como obsoletos, divergentes o sustituidos; sus requisitos no aceptados permanecen en esta sección:
+
+- **#97 — reparación P0 del micrófono:** su port selectivo está integrado en #99/0.10.53. Requisitos preservados: estado de mute compartido MAIN-world y hotload/migración legacy; wrappers no apilables; routing de mute/probe/unmute all-frames; solo verificar unmute con llamada activa y sender WebRTC saliente real; emergencia Ctrl+Alt+Shift+M; pruebas de frames, hotload, migración y regresión longitudinal. #97 no se fusiona de forma independiente.
+- **#84 y #94 — Groq dual-source:** propuestas no aceptadas y fuera del runtime 0.10.53. Requisitos preservados: fuente remota de pestaña y micrófono del intérprete capturadas/transcritas por separado; reproducción local de la llamada intacta; ningún downmix que altere el audio original; etiqueta del remoto como hablante no verificado salvo metadata demostrable; fuente del intérprete etiquetada; no inferir identidad por voz/idioma/acento; whisper-large-v3 sin fallback silencioso; flags de activación y confirmación ZDR false por defecto; detener/liberar pistas al terminar, revocar permiso o fallar; audio, transcript gold, manifests e informes privados fuera de Git/telemetría. Aceptación bloqueada hasta revisar consentimiento, credencial aislada, ZDR efectivo/cuotas, identificación inequívoca de pestaña, corpus autorizado, anotación/adjudicación humana y benchmarks WER/CER, términos críticos, turnos, overlap, cronología y latencia. Umbrales propuestos en #84 son NO RATIFICADOS; nunca abrir el split test sin ratificación previa.
+- **#70 y #75 — requisitos longitudinales / intérprete ASR y lector LIVE:** preservados como backlog, no integrados por esta limpieza. Permanecen los invariantes de mute por defecto/espera, unmute solo en llamada activa verificada, remute al terminar antes de limpiar referencias, errores fail-closed, separación speaker/source/language, texto temporal no persistido y no enviar texto/audio sensible a observabilidad. ASR Groq sigue apagado en main.
+- **#80, #81 y #82 — Auto-Answer/micrófono late-track/fast path:** se conservan como propuestas no integradas. Requisitos: recuperación de pistas tardías con gate de llamada activa; guard de micrófono fail-closed; una sola activación normal de Connect; presence sample reciente y explícito, cacheado sin saltar verificación de frescura/generación; caducidad/lease one-use; no click cuando presencia/identidad/perfil/frame/readiness están desconocidos, inactivos o expirados; fin de llamada remute obligatorio.
+- **#72, #73 y #74 — presencia/Auto-Answer:** se conserva la distinción entre idle, locked y consulta unavailable; errores transitorios no pueden convertirse en permiso afirmativo; al restaurar MV3 se revalidan presencia explícita, lock, perfil, configuración y umbral; normalización solo de barra/trailing path del perfil exacto sin admitir subpaths, origins ajenos ni subframes; autorización de Auto-Answer se revoca en condiciones confirmadas de inactividad/bloqueo o fin de sesión.
+- **#76 — indicador contextual:** se preserva el significado del azul externo como indicador derivado exclusivamente del estado global verde de Cloud Interpreter; no otorga permiso de contestar. El estado verde requiere Auto-Answer habilitado, presencia armada, readiness fresca y Online confirmado.
+- **#98 — retoma documental G15:** los documentos recuperados en #99 son la continuidad canónica para este corte. La crónica de procedencia original de la exportación se preservó literalmente desde la rama #98 en `docs/frentes/signal-interpreter/cronica/C-SIGNAL-RETOMA-20261129-1242-G15.md` (blob `951a8e7b498bf3664627ce05c2e36bc8b43976c9`). No se fusiona una segunda copia documental divergente.
+
+**Regla de aceptación:** cerrar PRs no fusiona ni ratifica sus funciones. Los elementos propuestos que se enumeran arriba continúan como backlog sujeto a autorización y validación independientes. No activar Groq, captura remota ni nuevas conductas Auto-Answer por esta tarea.
+
+### 22.4 Registro de operaciones de housekeeping
+
+- PR #100 añadió exclusivamente el workflow de publicación estable; merge commit `f8a9d94ea74b7e719d34d08df3a8cac448e5c9e4`. Checks: Package integrity, signal-observability-audit y native-caption-host-build SUCCESS en su SHA `99dcccab83d326c03af0824884c3c9ae8826c6af`; la ejecución manual posterior de publicación se detuvo porque el Release existente ya había sido creado por `github-actions[bot]`. El read-back del Release existente es válido, con assets/digest correctos; no se sobrescribió.
+- La limpieza de PRs y ramas se registra en los comentarios de cada PR; no equivale a merge del código de las ramas cerradas.
+
+
+## 23. Candados objetivos de alcance y consistencia · 2026-11-29
+
+La PR de blindaje `sprint/anti-regression-scope-lock-20261129` introduce dos compuertas automatizadas y un manifiesto obligatorio por PR de código:
+
+1. **Scope Lock:** `.github/workflows/scope-guard.yml` ejecuta código de política obtenido desde la base confiable de la PR mediante `pull_request_target`; no ejecuta scripts del head candidato. Compara `base...head`. Todo cambio fuera de `docs/**` y `observations/**` debe incluir `.github/sprint-scope.json` dentro de esa PR y declarar `allowedPaths`; cualquier path fuera de la declaración falla. Los archivos críticos tienen clasificación fija en `tools/scope-guard.mjs`: manifiesto, content/presence/mic/background, `extension/live-caption-*`, `bridge/windows-uia/**`, instalador, prueba y comando de preparación. Cualquier modificación crítica falla salvo autorización explícita en el manifiesto con lista exacta de paths, aprobador, fecha, referencia y razón.
+2. **Version Consistency:** `.github/workflows/version-consistency.yml` comprueba en el SHA candidato que `manifest.json`, `INSTALAR.ps1`, `PROBAR.ps1`, `INSTRUCCIONES-ENTREGA.txt` y `tools/verify-release-package.mjs` declaren la misma versión; exige cobertura de esos archivos en `payload-sha256.json` y verifica cada digest del inventario. El residuo 0.10.38 de las instrucciones se corrigió a 0.10.53; la entrada de inventario se recalculó.
+3. **Bootstrap / comprobación del PR de incorporación:** `.github/workflows/package-integrity.yml` invoca los dos scripts sobre el SHA del PR y sus suites de regresión; esto permite validar los candados en la misma PR que los añade. Los workflows independientes usan el código de política de la base para todas las PRs futuras.
+
+El alcance de esta PR no autoriza ni cambia runtime: no modifica `manifest.json`, `extension/*.js`, `bridge/**`, `INSTALAR.ps1`, `PROBAR.ps1` ni `PREPARAR-Y-CARGAR.cmd`. Modifica únicamente documentación, instrucciones de entrega, digest correspondiente, herramientas de CI/tests y workflows.
+
+**Estado:** PR de blindaje pendiente de los workflows verdes y merge. Hasta la integración en `main`, estas compuertas se consideran candidatas; el Scope Lock y Version Consistency quedan activos para futuras PRs cuando se fusione esta política. La prueba de versión se ejecuta también en `package-integrity` de esta propia PR.
+
+## 24. Retoma del export ChatGPT-SI-20261129-1732 · 2026-11-29
+
+Este corte sustituye el estado operativo anterior de la retoma de las 12:42; conserva las crónicas previas como antecedentes. La fuente y su integridad están registradas en [recibo de custodia](evidencias/RECIBO-EXPORT-CHATGPT-SI-20261129-1732.json), y la secuencia de recuperación en [crónica G15 · 17:32](cronica/C-SIGNAL-RETOMA-20261129-1732-G15.md).
+
+### 24.1 Fuente y custodia
+
+- Archivo localizado por RDC en PC-14 / Downloads: `ChatGPT-SI-20261129-1732.md`.
+- 79,089 bytes; 1,503 líneas; exportado el 29-11-2026 a las 17:32:40, hora local.
+- SHA-256 verificado: `C23B617656219FAE56014CBD4822FACA0E751603431A942BEA3B12BC7E527285`.
+- El original permanece intacto en Downloads. No se publicó en el repositorio público, de acuerdo con la política de este frente. No se copiaron los enlaces firmados sensibles contenidos en el export.
+
+### 24.2 Línea estable y resultado de restauración
+
+- La versión estable continúa siendo `0.10.53`; Release oficial [v0.10.53](https://github.com/SeryMente/signal-interpreter/releases/tag/v0.10.53), ZIP SHA-256 `2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8`.
+- El export informa que PC-14 restauró `C:\\Users\\PC 13\\Desktop\\SignalInterpreter-0.10.53` con `HASHES=PASS` y `NATIVE_MESSAGING_PROTOCOL=PASS`. Esta retoma no repitió esos controles.
+- La carpeta no se cargó en Chrome en la sesión exportada y no se realizó prueba real de llamada en esta retoma. La aceptación de carga/operación debe distinguirse de los PASS de integridad y protocolo.
+
+### 24.3 INC-006 — comprobación vigente
+
+- PR #104 integrada según el export; merge commit `6eb333c8b5f91ba536875c68d00ea07e197c1ad7`. Seis checks reportados SUCCESS en el SHA evaluado: scope-guard, version-consistency, package, package-integrity, audit y compile-and-protocol-smoke-test.
+- Read-back actual de `main`: `c311509977741767cb52163376dac184f00bad4f`. Read-back de `observations`: `88a362ea2aa9b4519f0f41de0029eb38a6a8304e`.
+- GET del endpoint productivo `https://signal-interpreter-observability-re.vercel.app/api/batch`: HTTP 200; devuelve `branch: "main"`. Último batch automático informado: `batch-c295b303-d558-4eae-bd98-6d681030eba6`, publicado `2026-11-29T23:07:07.345Z`.
+- Compare `observations...main`: `diverged`; el resultado quedó limitado a 200 entradas y mostró 200 commits del lado main y 4 del lado observations. No es un inventario exhaustivo de todo el delta.
+- La rama temporal `sprint/inc-006-observations-branch-20261129` aún existe. GitHub devolvió cero PR abiertas.
+- Esta retoma no redeplegó Vercel, no escribió batches, no concilió ramas ni modificó protección. INC-006 permanece **ABIERTO**.
+
+**Secuencia obligatoria de cierre:** (1) redeploy de producción en Vercel del build correcto de main; (2) GET de confirmación `branch: "observations"`; (3) batch de prueba no sensible y read-back en observations; (4) conciliación incremental y completa del delta, preservando datos; (5) ejecución/lectura de workflows de build y freshness; (6) limpieza de la rama temporal; (7) solo entonces evaluar protección de main sin bypass inseguro. Si existe `OBSERVATIONS_BRANCH`, su valor debe ser `observations`; el código usa ese destino por defecto y rechaza `main`.
+
+No proteger main ni declarar cerrada INC-006 mientras el endpoint vivo siga apuntando a main. No iniciar otra migración o cambios de runtime antes de superar esta compuerta.
+
+### 24.4 Gobierno y alcance de esta reanudación
+
+- El control leído en main conserva G15 ACTIVO / agente único; G14 SUSTITUIDO. FOL1 PREPARADA / NO ACTIVA; folio PENDIENTE / NO ASIGNADO. No se modificó el control ni se creó una generación nueva.
+- Esta operación se limita a recuperación documental del export, lectura de estado y persistencia de crónica/recibo/OCP/índice en la rama documental existente. No autoriza implementación de Sprint 2 ni cambios al runtime.
+- DUG heredado de la crónica G15 anterior: Samantha v400 · NX-400m, con residuo v395 · NX-395m; consistencia global de versión/firma NO VERIFICADA. No se modificó DUG ni Metodología.
+- El read-back de GitHub mostró cero PR abiertas; la disposición actual del antiguo cambio de Scope Lock descrito en §23 requiere revalidación antes de considerarlo activo o pendiente. No inferir su integración solo desde ese texto histórico.
+
+### 24.5 Límite de persistencia
+
+La crónica, el recibo y este OCP se actualizan en `docs/retoma-contexto-signal-interpreter-20261129`. No se modificó `main`; la rama documental no se fusionó. El export íntegro permanece en PC-14 / Downloads y no está publicado.
+
