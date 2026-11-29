@@ -3,17 +3,20 @@
 <!-- BEGIN_CANONICAL_CORE -->
 
 <!-- BEGIN_CORTE_VIGENTE_20261129 -->
-## Corte vigente de continuidad · 2026-11-29
+## Corte vigente de continuidad · 2026-11-29 · retoma G15
 
-La retoma más reciente se conserva en [Crónica de retoma · 2026-11-29](cronica/C-SIGNAL-RETOMA-20261129.md). Se recuperó por RDC el export `ChatGPT-SI-20261129-1211.md` (456 líneas); el original permanece local y la crónica publica solo un resumen operativo con SHA-256 de procedencia.
+La retoma vigente está en [Crónica de retoma · 2026-11-29](cronica/C-SIGNAL-RETOMA-20261129.md), addendum de diagnóstico del export `ChatGPT-SI-20261129-1242.md`. El export original permanece en Downloads de PC14; SHA-256 `ADDCBADD8611561748F6F38BB49761041AAFBB83DC91AC261D7AB04B359A6F3A`. El transcript completo no se publica.
 
-- `main` consultado: `b8ed5b0aeb9783bd8b775435cde331091d7f0e37`; `manifest.json`: 0.10.52.
-- Sprint 2 permanece sin avances registrados desde la creación de `fix/sprint-2-p0-completo-20261116` en `c0b0377c54dffc87eb0ddf177eccd291f89f8868`.
-- PR #97 continúa OPEN / DRAFT / NOT MERGED y GitHub devuelve `mergeable=false`; su HEAD 0.10.53 candidato está divergido respecto del `main` actual. No fusionar ni portar la rama completa.
-- `main` no tiene protección activa ni checks obligatorios según lectura del endpoint de ramas.
-- Ninguna de las ocho incidencias del Sprint 1 se declara cerrada. No se acredita aceptación en Chrome, audio ni llamada real.
+- Control en `main`: G15 ACTIVO / agente único; G14 SUSTITUIDO. Alias G15 `chatgpt-signal-interpreter-01a228a2-baa0-7935-bac5-4b1755dca232`; control blob `c3116d1224b9f748a830aa6bf17c01da8d76d396`. FOL1 PREPARADA, NO ACTIVA; folio PENDIENTE / NO ASIGNADO.
+- `main` actual: `2f8cc81e902be1244ecfcece2fc6be143ff29c9b`; `manifest.json` `0.10.52`. El delta posterior al corte anterior modifica el control, no archivos de producto.
+- Sprint 2 antigua: `fix/sprint-2-p0-completo-20261116` sigue en `c0b0377c54dffc87eb0ddf177eccd291f89f8868`, idéntica a su base; 0 commits adelante/atrás y sin archivos propios.
+- PR #97: OPEN / DRAFT / NOT MERGED; HEAD `fc4114792551d175a2208405ad01dbd36bbd4590`, base histórica `22470b66c86b68dad2757783eccc5aa0e2a3bb1c`; lectura actual `mergeable=false`. No fusionar ni portar a ciegas.
+- `main` sigue sin protección ni checks obligatorios.
+- Health de GitHub conserva `receipt-unavailable`, relay sin recibo, `receiptVerified=false`, versión runtime `0.10.51` frente a `0.10.52`, 2,309 errores de screenshots; generado el 20 de noviembre. No es evidencia fresca.
+- La reparación P0 de micrófono no está integrada ni validada en Chrome/llamada controlada. **No usar en llamadas reales de trabajo.** Pruebas aisladas no críticas únicamente.
+- Esta actualización persiste solo en la rama documental `docs/retoma-contexto-signal-interpreter-20261129`; no altera `main`, código, Chrome ni host nativo.
 
-Este corte es una fotografía de continuidad documental, no una integración de producto, una aceptación ni una autorización para usar SHAs obsoletos como base de una nueva rama. Para continuar, releer `refs/heads/main` inmediatamente antes de crear la rama de integración.
+El diagnóstico de 12:38 reportó 6,629 commits de avance de `main` frente a la antigua Sprint 2 y 6,512 rutas diferentes, todas bajo `observations/`. Desde ese corte, `main` avanzó dos commits y el delta identificado modificó únicamente `CONTROL-RESPONSABILIDAD.json`. Esta fotografía no autoriza a reutilizar SHAs antiguos: releer `main` inmediatamente antes de iniciar integración.
 
 <!-- END_CORTE_VIGENTE_20261129 -->
 
