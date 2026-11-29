@@ -1,16 +1,16 @@
 # Signal Interpreter · latest observation
 
-- Batch: batch-e4ca3a40-4b02-4757-892c-d7f98c6f4785
-- Creado: 2026-11-29T20:43:02.861Z
+- Batch: batch-1cd7db60-4671-4cfe-b1ae-26912b608584
+- Creado: 2026-11-29T20:46:02.845Z
 - Trigger: alarm
 - Extensión: 0.10.53
 - Eventos: 3
 - Errores: 0
 - Warnings: 0
-- Secuencia: 4178 → 4180
+- Secuencia: 4268 → 4270
 - Identidades de plataforma: 14
-- Snapshots de plataforma: 2352
-- Deltas de plataforma: 2331
+- Snapshots de plataforma: 2354
+- Deltas de plataforma: 2333
 
 ## Categorías
 

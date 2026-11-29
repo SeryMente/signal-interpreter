@@ -1,33 +1,357 @@
 {
   "schema": "signal-interpreter-incoming-call-window/v1",
-  "generatedAt": "2026-11-29T20:43:35.989Z",
-  "windowStartAt": "2026-11-29T20:33:35.989Z",
-  "windowEndAt": "2026-11-29T20:43:35.989Z",
+  "generatedAt": "2026-11-29T20:46:33.014Z",
+  "windowStartAt": "2026-11-29T20:36:33.014Z",
+  "windowEndAt": "2026-11-29T20:46:33.014Z",
   "windowMinutes": 10,
   "timeBasis": {
-    "client-clock-unverified": 120
+    "client-clock-unverified": 147
   },
-  "sourceBatchCount": 16,
+  "sourceBatchCount": 24,
   "receiptVerifiedBatchCount": 0,
-  "receiptUnverifiedBatchCount": 30402,
+  "receiptUnverifiedBatchCount": 30414,
   "medianClientClockSkewMs": null,
-  "eventCount": 120,
+  "eventCount": 147,
   "summary": {
-    "attempts": 0,
+    "attempts": 1,
     "answered": 0,
-    "missed": 0,
+    "missed": 1,
     "connectFailedNoRoute": 0,
     "ringUnmatched": 0,
     "unresolved": 0,
-    "ringSignals": 0,
-    "dialogsDetected": 0,
-    "buttonsFound": 0,
+    "ringSignals": 1,
+    "dialogsDetected": 1,
+    "buttonsFound": 1,
     "buttonsNotFound": 0,
-    "readinessSamples": 86,
-    "blocked": 0,
+    "readinessSamples": 101,
+    "blocked": 1,
     "clicks": 0
   },
-  "attempts": [],
+  "attempts": [
+    {
+      "attemptId": "462dc3b6-ec7a-4847-bc49-e4e[PHONE]",
+      "status": "missed",
+      "modality": "OPI",
+      "tabId": 396052238,
+      "detectedAt": "2026-11-29T20:44:03.678Z",
+      "closedAt": "2026-11-29T20:44:05.710Z",
+      "clickedAt": null,
+      "answeredAt": null,
+      "missedAt": "2026-11-29T20:44:11.946Z",
+      "outcomeReason": "dialog_closed_without_connect",
+      "button": {
+        "found": true,
+        "notFound": false,
+        "disabled": false
+      },
+      "readiness": {
+        "samples": 5,
+        "last": {
+          "blockedReasons": [
+            "SESSION_ENDED_CONFIRM_AGAIN"
+          ],
+          "ready": false,
+          "availability": "online",
+          "authorizedProfile": true,
+          "configEnabled": true,
+          "labSafetyLock": false,
+          "presenceArmed": false,
+          "presenceReason": "session-ended-confirm-again",
+          "presenceGeneration": 8,
+          "reason": "availability",
+          "reasonCode": "availability"
+        }
+      },
+      "blockedEvents": [
+        {
+          "at": "2026-11-29T20:44:03.679Z",
+          "action": "AUTO_ANSWER_BLOCKED",
+          "reasonCode": null,
+          "blockedReasons": [
+            "SESSION_ENDED_CONFIRM_AGAIN"
+          ]
+        }
+      ],
+      "ringSignalCount": 1,
+      "clickToAnswerLatencyMs": null,
+      "detectionToAnswerLatencyMs": null,
+      "callRefs": [],
+      "missingSignals": [],
+      "eventCount": 18,
+      "timeline": [
+        {
+          "at": "2026-11-29T20:44:03.678Z",
+          "action": "INCOMING_DIALOG_DETECTED",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "modality": "OPI",
+            "connectFound": true,
+            "connectDisabled": false
+          },
+          "eventId": "066aeada-7ec5-47ac-93a4-3559b0715655",
+          "sequence": 4187
+        },
+        {
+          "at": "2026-11-29T20:44:03.678Z",
+          "action": "CONNECT_BUTTON_FOUND",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "modality": "OPI"
+          },
+          "eventId": "e3df40f5-41f3-4ac3-9b66-6650f7b01fca",
+          "sequence": 4188
+        },
+        {
+          "at": "2026-11-29T20:44:03.679Z",
+          "action": "AUTO_ANSWER_BLOCKED",
+          "level": "warn",
+          "reasonCode": null,
+          "details": {
+            "modality": "OPI",
+            "blockedReasons": [
+              "SESSION_ENDED_CONFIRM_AGAIN"
+            ],
+            "buttonFound": true,
+            "buttonDisabled": false
+          },
+          "eventId": "ef71b5ff-ff88-4413-8d36-3cfee10847c9",
+          "sequence": 4189
+        },
+        {
+          "at": "2026-11-29T20:44:03.959Z",
+          "action": "PLATFORM_SURFACE_SNAPSHOT",
+          "level": "info",
+          "reasonCode": null,
+          "details": {},
+          "eventId": "e20d4df0-d89d-4b75-bf3f-2bb243f2e425",
+          "sequence": 4194
+        },
+        {
+          "at": "2026-11-29T20:44:03.960Z",
+          "action": "AUTO_ANSWER_READINESS",
+          "level": "info",
+          "reasonCode": "heartbeat",
+          "details": {
+            "blockedReasons": [
+              "SESSION_ENDED_CONFIRM_AGAIN"
+            ],
+            "ready": false,
+            "availability": "online",
+            "authorizedProfile": true,
+            "configEnabled": true,
+            "labSafetyLock": false,
+            "presenceArmed": false,
+            "presenceReason": "session-ended-confirm-again",
+            "presenceGeneration": 8,
+            "reason": "heartbeat",
+            "reasonCode": "heartbeat"
+          },
+          "eventId": "6dec35fa-45c0-4d48-8ce0-3bd1b8fe37a8",
+          "sequence": 4195
+        },
+        {
+          "at": "2026-11-29T20:44:03.963Z",
+          "action": "AUTO_ANSWER_READINESS",
+          "level": "info",
+          "reasonCode": "availability",
+          "details": {
+            "blockedReasons": [
+              "SESSION_ENDED_CONFIRM_AGAIN"
+            ],
+            "ready": false,
+            "availability": "online",
+            "authorizedProfile": true,
+            "configEnabled": true,
+            "labSafetyLock": false,
+            "presenceArmed": false,
+            "presenceReason": "session-ended-confirm-again",
+            "presenceGeneration": 8,
+            "reason": "availability",
+            "reasonCode": "availability"
+          },
+          "eventId": "878707dd-e226-4344-97e6-09f227a5a25d",
+          "sequence": 4197
+        },
+        {
+          "at": "2026-11-29T20:44:03.982Z",
+          "action": "AUTO_ANSWER_BOOTSTRAP_REQUESTED",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "trigger": "ring.mp3-start"
+          },
+          "eventId": "c259bf1a-4c7a-4024-9366-b1d847d1e81d",
+          "sequence": 4185
+        },
+        {
+          "at": "2026-11-29T20:44:04.100Z",
+          "action": "AUTO_ANSWER_READINESS",
+          "level": "info",
+          "reasonCode": "heartbeat",
+          "details": {
+            "blockedReasons": [
+              "SESSION_ENDED_CONFIRM_AGAIN"
+            ],
+            "ready": false,
+            "availability": "online",
+            "authorizedProfile": true,
+            "configEnabled": true,
+            "labSafetyLock": false,
+            "presenceArmed": false,
+            "presenceReason": "session-ended-confirm-again",
+            "presenceGeneration": 8,
+            "reason": "heartbeat",
+            "reasonCode": "heartbeat"
+          },
+          "eventId": "62f666c1-0b69-488a-b78d-23e6d444e577",
+          "sequence": 4198
+        },
+        {
+          "at": "2026-11-29T20:44:05.500Z",
+          "action": "AUTO_ANSWER_BOOTSTRAP_INJECTED",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "trigger": "ring.mp3-start"
+          },
+          "eventId": "bfd00791-99e7-412f-b92a-64122e5b6ca4",
+          "sequence": 4191
+        },
+        {
+          "at": "2026-11-29T20:44:05.534Z",
+          "action": "AUTO_ANSWER_READINESS",
+          "level": "info",
+          "reasonCode": "availability",
+          "details": {
+            "blockedReasons": [
+              "SESSION_ENDED_CONFIRM_AGAIN"
+            ],
+            "ready": false,
+            "availability": "online",
+            "authorizedProfile": true,
+            "configEnabled": true,
+            "labSafetyLock": false,
+            "presenceArmed": false,
+            "presenceReason": "session-ended-confirm-again",
+            "presenceGeneration": 8,
+            "reason": "availability",
+            "reasonCode": "availability"
+          },
+          "eventId": "d5b7c1fc-dc13-4458-a65f-e1e37612f3ae",
+          "sequence": 4199
+        },
+        {
+          "at": "2026-11-29T20:44:05.709Z",
+          "action": "AUTO_ANSWER_READINESS",
+          "level": "info",
+          "reasonCode": "availability",
+          "details": {
+            "blockedReasons": [
+              "SESSION_ENDED_CONFIRM_AGAIN"
+            ],
+            "ready": false,
+            "availability": "online",
+            "authorizedProfile": true,
+            "configEnabled": true,
+            "labSafetyLock": false,
+            "presenceArmed": false,
+            "presenceReason": "session-ended-confirm-again",
+            "presenceGeneration": 8,
+            "reason": "availability",
+            "reasonCode": "availability"
+          },
+          "eventId": "5577a9d2-55b8-4f8d-addb-dc13d79705f5",
+          "sequence": 4201
+        },
+        {
+          "at": "2026-11-29T20:44:05.710Z",
+          "action": "INCOMING_DIALOG_CLOSED",
+          "level": "info",
+          "reasonCode": "dialog-removed",
+          "details": {
+            "reason": "dialog-removed",
+            "reasonCode": "dialog-removed"
+          },
+          "eventId": "6975b67b-229e-4d79-929c-c9bdf49dde68",
+          "sequence": 4202
+        },
+        {
+          "at": "2026-11-29T20:44:05.718Z",
+          "action": "PAGE_VISIBILITY_CHANGED",
+          "level": "info",
+          "reasonCode": null,
+          "details": {},
+          "eventId": "f612d356-e5cb-4ae7-b9ae-9702ebf9dca2",
+          "sequence": 4204
+        },
+        {
+          "at": "2026-11-29T20:44:05.726Z",
+          "action": "PAGE_LIFECYCLE",
+          "level": "info",
+          "reasonCode": null,
+          "details": {},
+          "eventId": "3d42d516-54e1-4ab9-bfa0-2933bd021ab1",
+          "sequence": 4205
+        },
+        {
+          "at": "2026-11-29T20:44:05.775Z",
+          "action": "INCOMING_RING_SIGNAL",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "signal": "ring.mp3",
+            "statusCode": 206,
+            "durationMs": 133
+          },
+          "eventId": "9fd389c5-2ee3-4f80-8f13-fc29a0c31ea7",
+          "sequence": 4192
+        },
+        {
+          "at": "2026-11-29T20:44:06.097Z",
+          "action": "INCOMING_ATTEMPT_REGISTERED",
+          "level": "info",
+          "reasonCode": null,
+          "details": {
+            "modality": "OPI",
+            "connectFound": true,
+            "connectDisabled": false
+          },
+          "eventId": "bb4d8d62-30d6-47eb-a258-58e6a492e2dd",
+          "sequence": 4193
+        },
+        {
+          "at": "2026-11-29T20:44:09.442Z",
+          "action": "INCOMING_DIALOG_CLOSED_OBSERVED",
+          "level": "info",
+          "reasonCode": "dialog-removed",
+          "details": {
+            "reason": "dialog-removed",
+            "reasonCode": "dialog-removed"
+          },
+          "eventId": "5ecf9027-b5ae-4074-a44b-4d79d5fcd12c",
+          "sequence": 4206
+        },
+        {
+          "at": "2026-11-29T20:44:11.946Z",
+          "action": "MISSED_CALL_CLASSIFIED",
+          "level": "warn",
+          "reasonCode": "dialog_closed_without_connect",
+          "details": {
+            "modality": "OPI",
+            "connectFound": true,
+            "connectDisabled": false,
+            "reason": "dialog_closed_without_connect",
+            "status": "missed",
+            "reasonCode": "dialog_closed_without_connect"
+          },
+          "eventId": "de12fc79-1348-48f0-bbbc-e2e64513d178",
+          "sequence": 4215
+        }
+      ]
+    }
+  ],
   "privacy": {
     "rawTranscriptIncluded": false,
     "rawAudioIncluded": false,
