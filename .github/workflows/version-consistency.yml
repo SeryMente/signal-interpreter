@@ -1,0 +1,48 @@
+name: Version Consistency
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      head_sha:
+        description: Candidate PR SHA to inspect
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: version-consistency-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  version-consistency:
+    name: version-consistency
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted policy revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Resolve candidate ref
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+        run: |
+          set -euo pipefail
+          test -n "$HEAD_SHA"
+          git fetch --no-tags "https://github.com/$HEAD_REPO.git" "$HEAD_SHA"
+          git cat-file -e "$HEAD_SHA^{commit}"
+          echo "VERSION_CONSISTENCY_HEAD=$HEAD_SHA"
+
+      - name: Enforce exact version identity and complete SHA-256 inventory
+        env:
+          VERSION_CONSISTENCY_REF: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+        run: node tools/version-consistency.mjs --repo-root .
