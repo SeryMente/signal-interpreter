@@ -122,3 +122,13 @@ El término **activo** aquí significa que está declarado, importado o conectad
 El análisis detallado de archivos, conflictos de contenido y orden mínimo de portabilidad de PR #97 para Sprint 2 está en [ANALISIS-PORTABILIDAD-PR97.md](ANALISIS-PORTABILIDAD-PR97.md).
 
 **Regla de precedencia documental:** para hechos actuales, el SHA y los archivos del repositorio prevalecen sobre prosa histórica. Para estados de acceptance, el read-back del operador prevalece sobre el paquete construido. Los antecedentes explican por qué existe una decisión, pero no reviven una autorización ni sustituyen evidencia actual.
+
+
+## 5) Corte vivo posterior a Release estable 0.10.53 · 2026-11-29
+
+- **Versión canónica en main:** `manifest.json=0.10.53`. PR #99 integrada en merge commit `144f46852dc5b58ccc451c5c92d7e823cd70ce2e`; operador confirmó que 0.10.53 funcionó en Chrome tras la carga manual.
+- **Release estable permanente:** [v0.10.53](https://github.com/SeryMente/signal-interpreter/releases/tag/v0.10.53), tag `370e262b7f97a45fbf842756fceb123eec41f20c`; ZIP asset `SignalInterpreter-0.10.53.zip` con SHA-256 `2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8` y sidecar `.sha256` adjuntos y leídos de vuelta.
+- **Delta posterior del tag:** 28 paths en `observations/`, 0 fuera de ese árbol en el compare consultado. La automatización de observaciones sigue escribiendo directamente a main; la identidad/tipo de token que autoriza esos pushes aún requiere determinación inequívoca antes de diseñar bypass.
+- **PRs históricas en proceso de cierre:** #97 supersedida por #99; #84/#94 Groq dual y #70/#75 ASR/lector permanecen propuestas no ratificadas; #72/#73/#74/#80/#81/#82 Auto-Answer/micrófono y #76 indicador quedan como propuestas no integradas. Requisitos y límites se preservan en §22 del OCP. #98 queda sustituida por documentación canónica integrada en #99; su procedencia export original se conserva como documento separado cuando aplique.
+- **Límite técnico actual:** el runtime 0.10.53 permanece native-text-only para captions; no habilitar Groq, captura de audio remoto ni cambios de llamadas a partir de estas PRs cerradas. Toda nueva modificación de camino crítico requiere rama desde main, autorización declarada, candados de alcance/versión, CI completo en el mismo SHA y aceptación explícita.
+- **Protección de main:** consulta del corte devolvió `protected=false`, checks obligatorios vacíos. INC-006 permanece P0 abierto hasta read-back de branch protection/ruleset y resolución segura del canal de observaciones.
