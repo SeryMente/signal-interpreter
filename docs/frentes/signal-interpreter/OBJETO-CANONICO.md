@@ -2,6 +2,49 @@
 
 <!-- BEGIN_CANONICAL_CORE -->
 
+<!-- BEGIN_CORTE_VIGENTE_20261129_G15_1242 -->
+## Corte de continuidad y diagnóstico · 2026-11-29 · G15
+
+La exportación `ChatGPT-SI-20261129-1242.md` fue leída por RDC desde PC-14: 15,527 bytes, 334 líneas, SHA-256 `ADDCBADD8611561748F6F38BB49761041AAFBB83DC91AC261D7AB04B359A6F3A`. El original permanece local e intacto. Véase [Crónica de retoma G15 · 12:42](cronica/C-SIGNAL-RETOMA-20261129-1242-G15.md).
+
+- Control de responsabilidad en main: G15 ACTIVO / agente único; G14 sustituido; UUIDv7 local `01a228a2-baa0-7935-bac5-4b1755dca232`; evento `SIGNAL-INTERPRETER-TRANSFER-20261129-G15-01A228A2`. FOL1 no activa; folio PENDIENTE/NO ASIGNADO.
+- `main` en la base de esta rama documental: `2f8cc81e902be1244ecfcece2fc6be143ff29c9b`. `manifest.json` mantiene `0.10.52`.
+- PR #97 sigue OPEN / DRAFT / NOT MERGED, con base histórica y estado de mergeabilidad discrepante entre lecturas. No integrar ni portar en bloque.
+- Sprint 2 no registra port de producto desde `c0b0377c54dffc87eb0ddf177eccd291f89f8868`. Las ocho incidencias de Sprint 1 permanecen pendientes.
+- El último snapshot de salud localizado es del 20-11-2026 y presenta `receipt-unavailable`, desajuste `0.10.51/0.10.52` y ausencia de recibo verificado; no acredita el runtime del 29-11.
+- No hay aceptación de Chrome/micrófono/llamada real. Esta retoma no modificó código, no ejecutó pruebas y no operó Chrome.
+
+**Criterio:** no usar la extensión en llamadas de trabajo hasta integrar la reparación P0 sobre una base actual, validar pruebas/CI en un mismo SHA y completar la aceptación manual controlada del operador. La rama de esta retoma es documental y su PR permanecerá en borrador, sin merge.
+
+<!-- END_CORTE_VIGENTE_20261129_G15_1242 -->
+
+<!-- BEGIN_CORTE_VIGENTE_20261129 -->
+## Corte vigente de continuidad · 2026-11-29
+
+La retoma más reciente se conserva en [Crónica de retoma · 2026-11-29](cronica/C-SIGNAL-RETOMA-20261129.md). Se recuperó por RDC el export `ChatGPT-SI-20261129-1211.md` (456 líneas); el original permanece local y la crónica publica solo un resumen operativo con SHA-256 de procedencia.
+
+- `main` consultado: `b8ed5b0aeb9783bd8b775435cde331091d7f0e37`; `manifest.json`: 0.10.52.
+- Sprint 2 permanece sin avances registrados desde la creación de `fix/sprint-2-p0-completo-20261116` en `c0b0377c54dffc87eb0ddf177eccd291f89f8868`.
+- PR #97 continúa OPEN / DRAFT / NOT MERGED y GitHub devuelve `mergeable=false`; su HEAD 0.10.53 candidato está divergido respecto del `main` actual. No fusionar ni portar la rama completa.
+- `main` no tiene protección activa ni checks obligatorios según lectura del endpoint de ramas.
+- Ninguna de las ocho incidencias del Sprint 1 se declara cerrada. No se acredita aceptación en Chrome, audio ni llamada real.
+
+Este corte es una fotografía de continuidad documental, no una integración de producto, una aceptación ni una autorización para usar SHAs obsoletos como base de una nueva rama. Para continuar, releer `refs/heads/main` inmediatamente antes de crear la rama de integración.
+
+<!-- END_CORTE_VIGENTE_20261129 -->
+
+
+<!-- SPRINT 1 · MAPA VIVO Y SISTEMA ANTIRREGRESIÓN -->
+## Instrumentos de orden y trazabilidad · Sprint 1
+
+- [Registro de incidencias y candados antirregresión](REGISTRO-INCIDENCIAS.md) — filosofía: **Un error no debe tenerse dos veces**. Contiene causa raíz, invariante, cobertura automatizada y aceptación pendiente.
+- [Mapa Vivo del Repositorio](MAPA-VIVO.md) — arquitectura comprobada contra un SHA fijo de main, runtime activo, funciones apagadas y documentación histórica.
+- [Análisis de portabilidad de PR #97 para Sprint 2](ANALISIS-PORTABILIDAD-PR97.md) — inventario exacto de archivos, cotejo de blobs/observations y secuencia mínima segura; no autoriza portar ni fusionar.
+
+Estos documentos son instrumentos subordinados de consulta y trazabilidad. No sustituyen este núcleo canónico ni convierten una candidata de PR, una observación o un test sintético en aceptación de producto.
+
+
+
 <!-- BEGIN_CORTE_VIGENTE_20261115 -->
 
 ## Corte vigente de continuidad · 2026-11-15
