@@ -5,16 +5,18 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const expectedVersion = "0.10.52";
+const expectedVersion = "0.10.53";
 const readText = (p) => readFileSync(resolve(root, p), "utf8");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex").toUpperCase();
 const manifest = JSON.parse(readText("manifest.json"));
 const installer = readText("INSTALAR.ps1");
+const probar = readText("PROBAR.ps1");
 const inventory = JSON.parse(readText("payload-sha256.json"));
 const entries = Array.isArray(inventory) ? inventory : inventory.files;
 
 assert.equal(manifest.name, "Signal Interpreter");
 assert.equal(manifest.version, expectedVersion, "manifest version is not the package version");
+assert.ok(probar.includes("$manifest.version -ne '0.10.53'"), "PROBAR.ps1 and manifest versions differ");
 assert.ok(Array.isArray(entries) && entries.length >= 50, "payload inventory is empty or unexpectedly small");
 assert.ok(installer.includes("'"+expectedVersion+"'"), "installer and manifest versions differ");
 
@@ -95,7 +97,17 @@ assert.ok(popupJs.includes("},12000);"), "popup toggle watchdog is missing");
 assert.ok(background.includes("signalPlatformAvailability"), "last verified platform availability must drive post-call microphone state");
 assert.ok(background.includes("availabilityMicrophoneMuted(platformAvailability)"), "ONLINE/OFFLINE post-call microphone policy is missing");
 assert.ok(background.includes("restoreMuted===false"), "OFFLINE must explicitly restore the microphone ON after a call");
-assert.ok(micGuard.includes("var muted=old?!!old.muted:true;"), "main-world microphone default is not muted");
+assert.ok(micGuard.includes("var state = old || {"), "main-world shared guard state is missing");
+assert.ok(micGuard.includes("function isMuted() { return state.muted === true; }"), "main-world wrappers do not read shared mute state");
+assert.ok(micGuard.includes("function emergencyRelease(reason)"), "independent emergency microphone release is missing");
+assert.ok(micGuard.includes("restorePatches()"), "emergency release does not restore WebRTC prototype patches");
+assert.ok(micGuard.includes('event.code !== EMERGENCY_KEY'), "emergency keyboard release chord is missing");
+assert.ok(background.includes("async function ensureMainMicrophoneGuards(tabId)"), "all-frame guard discovery is missing");
+assert.ok(background.includes("target: { tabId: targetTabId, allFrames: true }"), "microphone commands do not target all frames");
+assert.ok(background.includes("No se encontró ninguna pista WebRTC saliente"), "active-call unmute does not require an outgoing track");
+assert.ok(existsSync(resolve(root, "tools/microphone-guard-test.mjs")), "main microphone guard regression test is missing");
+assert.ok(existsSync(resolve(root, "tools/microphone-frame-routing-test.mjs")), "all-frame microphone regression test is missing");
+assert.ok(existsSync(resolve(root, "tools/microphone-legacy-hotload-test.mjs")), "legacy microphone hotload regression test is missing");
 assert.ok(presenceGuard.includes("signalPresenceGuardSession") && presenceGuard.includes("Promise.all(["), "presence continuity/parallel authorization is missing");
 assert.ok(contentRuntime.includes("postAuthorizationRevalidationFailureCodes") && contentRuntime.includes("revalidationFailureCodes.length > 0"), "pre-click authorization revalidation is missing");
 assert.ok(background.includes("live-console-sender-required") && background.includes("captionHistory:captionHistory"), "protected native caption history hydration is missing");

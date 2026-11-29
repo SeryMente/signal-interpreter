@@ -11,6 +11,10 @@ on:
       - "tools/microphone-local-preflight-guard-test.mjs"
       - "tools/tab-audio-preflight-test.mjs"
       - "tools/microphone-global-toggle-test.mjs"
+      - "tools/microphone-guard-test.mjs"
+      - "tools/microphone-frame-routing-test.mjs"
+      - "tools/microphone-legacy-hotload-test.mjs"
+      - "tools/signal-interpreter-longitudinal-regression-test.mjs"
       - ".github/workflows/extension-package.yml"
   push:
     branches: [main]
@@ -21,6 +25,7 @@ on:
       - "extension/**"
       - "tools/verify-release-package.mjs"
       - "tools/microphone-preflight-test.mjs"
+      - "tools/microphone-legacy-hotload-test.mjs"
       - "tools/tab-audio-preflight-test.mjs"
       - ".github/workflows/extension-package.yml"
 permissions:
@@ -43,13 +48,46 @@ jobs:
         run: node tools/tab-audio-preflight-test.mjs
       - name: Test global microphone toggle and safe call lifecycle
         run: node tools/microphone-global-toggle-test.mjs
-      - name: Build installable unpacked-extension ZIP
+      - name: Test MAIN microphone guard, hotload and emergency release
+        run: node tools/microphone-guard-test.mjs
+      - name: Test all-frame microphone routing
+        run: node tools/microphone-frame-routing-test.mjs
+      - name: Test legacy microphone guard hotload migration
+        run: node tools/microphone-legacy-hotload-test.mjs
+      - name: Test longitudinal call and microphone safety contract
+        run: node tools/signal-interpreter-longitudinal-regression-test.mjs
+      - name: Build complete operator-root ZIP
         shell: bash
         run: |
           VERSION="$(node -p "JSON.parse(require('fs').readFileSync('manifest.json','utf8')).version")"
           mkdir -p "dist/SignalInterpreter"
-          cp manifest.json "dist/SignalInterpreter/manifest.json"
-          cp -R extension "dist/SignalInterpreter/extension"
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const dest = 'dist/SignalInterpreter';
+          const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+          if (manifest.version !== '0.10.53') throw new Error('Unexpected package version');
+          const inventory = JSON.parse(fs.readFileSync('payload-sha256.json', 'utf8'));
+          const entries = inventory.files || inventory;
+          if (!Array.isArray(entries) || entries.length !== 64) throw new Error('Expected 64 inventoried payload files');
+          fs.cpSync('extension', path.join(dest, 'extension'), { recursive: true });
+          for (const entry of entries) {
+            if (!entry || typeof entry.path !== 'string' || !fs.existsSync(entry.path)) {
+              throw new Error('Missing inventory payload: ' + (entry?.path || '(invalid entry)'));
+            }
+            const target = path.join(dest, entry.path);
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.copyFileSync(entry.path, target);
+          }
+          for (const file of ['README.md', 'payload-sha256.json']) {
+            fs.copyFileSync(file, path.join(dest, file));
+          }
+          for (const file of ['manifest.json', 'PREPARAR-Y-CARGAR.cmd', 'INSTALAR.ps1', 'PROBAR.ps1', 'payload-sha256.json', 'extension/background.js', 'extension/mic-guard-main.js']) {
+            if (!fs.existsSync(path.join(dest, file))) throw new Error('Operator ZIP missing required path: ' + file);
+          }
+          if (fs.existsSync(path.join(dest, 'extension/manifest.json'))) throw new Error('Do not create a nested extension manifest');
+          console.log('OPERATOR_ROOT_PACKAGE=PASS; inventoried files=' + entries.length);
+          NODE
           (cd dist && zip -qr "SignalInterpreter-${VERSION}.zip" SignalInterpreter)
           sha256sum "dist/SignalInterpreter-${VERSION}.zip" | tee "dist/SignalInterpreter-${VERSION}.zip.sha256"
       - name: Upload installable extension package
