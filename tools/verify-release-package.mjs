@@ -5,7 +5,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const expectedVersion = "0.10.53";
+const expectedVersion = "0.10.54";
 const readText = (p) => readFileSync(resolve(root, p), "utf8");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex").toUpperCase();
 const manifest = JSON.parse(readText("manifest.json"));
@@ -16,7 +16,8 @@ const entries = Array.isArray(inventory) ? inventory : inventory.files;
 
 assert.equal(manifest.name, "Signal Interpreter");
 assert.equal(manifest.version, expectedVersion, "manifest version is not the package version");
-assert.ok(probar.includes("$manifest.version -ne '0.10.53'"), "PROBAR.ps1 and manifest versions differ");
+assert.ok(!manifest.permissions.includes("contentSettings"), "notification gate must not request contentSettings");
+assert.ok(probar.includes("$manifest.version -ne '0.10.54'"), "PROBAR.ps1 and manifest versions differ");
 assert.ok(Array.isArray(entries) && entries.length >= 50, "payload inventory is empty or unexpectedly small");
 assert.ok(installer.includes("'"+expectedVersion+"'"), "installer and manifest versions differ");
 
@@ -110,6 +111,10 @@ assert.ok(existsSync(resolve(root, "tools/microphone-frame-routing-test.mjs")), 
 assert.ok(existsSync(resolve(root, "tools/microphone-legacy-hotload-test.mjs")), "legacy microphone hotload regression test is missing");
 assert.ok(presenceGuard.includes("signalPresenceGuardSession") && presenceGuard.includes("Promise.all(["), "presence continuity/parallel authorization is missing");
 assert.ok(contentRuntime.includes("postAuthorizationRevalidationFailureCodes") && contentRuntime.includes("revalidationFailureCodes.length > 0"), "pre-click authorization revalidation is missing");
+assert.ok(contentRuntime.includes("takeHotGrantForAttempt") && contentRuntime.includes("SIGNAL_PRESENCE_HOT_GRANT_CONSUME"), "synchronous hot-grant path is missing");
+assert.ok(contentRuntime.includes("NotificationApi.requestPermission") && contentRuntime.includes("Activar notificaciones"), "mandatory notification gate is missing");
+assert.ok(presenceGuard.includes("SIGNAL_PRESENCE_PREPARE_HOT_GRANT") && presenceGuard.includes("SIGNAL_PRESENCE_HOT_GRANT_CONSUME"), "worker-owned hot-grant lifecycle is missing");
+assert.ok(contentRuntime.includes("AUTO-ANSWER DESARMADO"), "visible disarm warning is missing");
 assert.ok(background.includes("live-console-sender-required") && background.includes("captionHistory:captionHistory"), "protected native caption history hydration is missing");
 assert.ok(background.includes('chrome.tabs.create({url:targetUrl,active:true})'), "live reader is not opened in a normal reusable tab");
 assert.ok(liveReader.includes("reader-fullwidth") && liveReader.includes("captionHistory"), "full-width caption reader hydration is missing");

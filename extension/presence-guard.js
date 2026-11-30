@@ -6,6 +6,8 @@
   var consumed = new Set(), busy = false, activeLease = null;
   var sessionWriteQueue = Promise.resolve(), startupReady = Promise.resolve();
   var lastPresenceCheck = { state: "unknown", trigger: "startup", checkedAt: null, error: null };
+  var NOTIFICATION_SESSION_KEY = "signalNotificationPermission";
+  var notificationPermissionState = { permission: "unknown", verifiedAt: 0, tabId: null };
   var RESTORE_RETRY_ALARM = "signal-presence-restore-retry";
   var restoreRetryPending = false;
   var PROFILE = "https://app.cloudinterpreter.com/profile/cmu2wuz1v0uwr07adbzb9djfz";
@@ -107,6 +109,7 @@
   }
   async function arm(seconds) {
     await startupReady;
+    if (!notificationGateReady()) return { ok:false,error:"notifications-permission-required",state:snapshot() };
     disarm("checking-presence");
     if (!allowedSeconds.includes(seconds)) return { ok: false, error: "choose-idle-limit", state: snapshot() };
     var epoch = generation;
@@ -170,6 +173,55 @@
     return allowedPage(sender.url) && allowedPage(sender.tab.url) &&
       normalizedPage(sender.url) === normalizedPage(sender.tab.url);
   }
+
+  function notificationSender(sender) {
+    if (!sender || sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab || !Number.isInteger(sender.tab.id)) return false;
+    try { return new URL(String(sender.url || "")).origin === "https://app.cloudinterpreter.com" &&
+      new URL(String(sender.tab.url || "")).origin === "https://app.cloudinterpreter.com"; } catch (_) { return false; }
+  }
+  function activeCallPage(raw) {
+    try { var u=new URL(String(raw||"")); return u.origin==="https://app.cloudinterpreter.com" && u.pathname.indexOf("/call/")===0; } catch (_) { return false; }
+  }
+  function notificationGateReady() {
+    return notificationPermissionState.permission==="granted" && Number.isFinite(Number(notificationPermissionState.verifiedAt)) &&
+      Date.now()-Number(notificationPermissionState.verifiedAt)<=120000;
+  }
+  async function updateNotificationPermission(message,sender) {
+    if(!notificationSender(sender))return{ok:false,error:"sender-not-authorized"};
+    var permission=String(message&&message.permission||"unknown");
+    if(!["default","denied","granted"].includes(permission))permission="unknown";
+    var previous=notificationPermissionState.permission;
+    notificationPermissionState={permission:permission,verifiedAt:Date.now(),tabId:Number(sender.tab.id)};
+    try{await chrome.storage.session.set({[NOTIFICATION_SESSION_KEY]:notificationPermissionState});}catch(_){}
+    if(permission!=="granted"){
+      if(armed||activeLease)disarm("notifications-"+permission+"-confirm-again");
+      else{reason="notifications-"+permission+"-confirm-again";await publish();}
+    }else if(previous!=="granted")await publish();
+    return{ok:true,permission:permission,state:snapshot()};
+  }
+  function invalidateHotGrant(reasonCode) {
+    if(activeLease&&activeLease.hotGrant===true){activeLease=null;return{ok:true,invalidated:true,reason:reasonCode||"invalidated"};}
+    return{ok:true,invalidated:false,reason:reasonCode||"no-hot-grant"};
+  }
+  async function refreshCallState() {
+    if(!chrome.tabs||typeof chrome.tabs.query!=="function")return{ok:false,error:"tabs-api-unavailable"};
+    var tabs=await chrome.tabs.query({url:"https://app.cloudinterpreter.com/*"});
+    var calls=(tabs||[]).filter(function(tab){return activeCallPage(tab&&tab.url);});
+    if(calls.length)invalidateHotGrant("active-call-tab");
+    (tabs||[]).filter(function(tab){return isAuthorizedProfileUrl(tab&&tab.url);}).forEach(function(tab){
+      try{var p=chrome.tabs.sendMessage(tab.id,{type:"SIGNAL_PRESENCE_ACTIVE_CALL_STATE",activeCallCount:calls.length});if(p&&p.catch)p.catch(function(){});}catch(_){}
+    });
+    return{ok:true,activeCallCount:calls.length};
+  }
+  async function consumeHotGrant(message,sender) {
+    await startupReady;continuity();
+    if(!releaseSender(sender))return{ok:false,error:"sender-not-authorized"};
+    var id=String(message&&message.requestId||"");
+    if(!id||!activeLease||activeLease.hotGrant!==true||activeLease.requestId!==id||activeLease.tabId!==sender.tab.id)return{ok:false,error:"hot-grant-mismatch"};
+    if(Date.now()>=activeLease.expiresAt||!notificationGateReady()||!armed){activeLease=null;return{ok:false,error:"hot-grant-expired-or-revoked"};}
+    activeLease.hotGrant=false;activeLease.expiresAt=Date.now()+15000;
+    return{ok:true,consumed:true,generation:activeLease.generation};
+  }
   async function releaseAuthorization(message, sender) {
     await startupReady;
     continuity();
@@ -188,13 +240,11 @@
   async function authorize(message, sender) {
     await startupReady;
     continuity();
-    if (!armed && reason === "presence-verification-pending") {
-      startupReady = restorePresenceSession();
-      await startupReady;
-    }
-    if (!armed) return { ok: false, error: "presence-disarmed", state: snapshot() };
-    if (busy) return { ok: false, error: "authorization-busy", state: snapshot() };
-    if (!profile(sender)) return { ok: false, error: "sender-not-authorized", state: snapshot() };
+    if (!armed && reason === "presence-verification-pending") { startupReady = restorePresenceSession(); await startupReady; }
+    if (!profile(sender)) return { ok:false,error:"sender-not-authorized",state:snapshot() };
+    if (!notificationGateReady()) { if(armed||activeLease)disarm("notifications-permission-required-confirm-again"); return{ok:false,error:"notifications-permission-required",state:snapshot()}; }
+    if (!armed) return { ok:false,error:"presence-disarmed",state:snapshot() };
+    if (busy) return { ok:false,error:"authorization-busy",state:snapshot() };
     if (message.modality !== "OPI") return { ok: false, error: "modality-not-eligible", state: snapshot() };
     var requestId = String(message.requestId || "");
     if (!requestId) return { ok: false, error: "request-id-required", state: snapshot() };
@@ -213,6 +263,7 @@
       ]);
       var values = checks[0], presence = checks[1], activeCalls = checks[2], tab = checks[3];
       await recordPresenceCheck(presence, "authorization");
+      if(!notificationGateReady()){if(armed||activeLease)disarm("notifications-permission-required-confirm-again");return{ok:false,error:"notifications-permission-required",state:snapshot()};}
       if (values.signalLabLock === true || !values.effectifConfig || values.effectifConfig.autoAnswerEnabled !== true) return { ok: false, error: "disabled-or-lab" };
       if (presence.state === "idle") { disarm("idle-confirm-again"); return { ok: false, error: reason, state: snapshot() }; }
       if (presence.state === "locked") { disarm("locked-confirm-again"); return { ok: false, error: reason, state: snapshot() }; }
@@ -223,11 +274,9 @@
       if (consumed.has(key) || !armed || epoch !== generation || Date.now() - started > 1000) return { ok: false, error: "stale-or-used" };
       consumed.add(key);
       if (consumed.size > 1000) { disarm("confirmation-required"); return { ok: false, error: reason }; }
-      activeLease = {
-        requestId: requestId, tabId: sender.tab.id, generation: generation,
-        expiresAt: Date.now() + 15000
-      };
-      return { ok: true, generation: generation, expiresAt: Date.now() + 500, verificationMs: Date.now() - started, state: snapshot() };
+      var hotGrant=message.hotGrant===true;
+      activeLease={requestId:requestId,tabId:sender.tab.id,generation:generation,expiresAt:Date.now()+(hotGrant?2500:15000),hotGrant:hotGrant};
+      return{ok:true,hotGrant:hotGrant,requestId:requestId,generation:generation,expiresAt:hotGrant?activeLease.expiresAt:Date.now()+500,verificationMs:Date.now()-started,state:snapshot()};
     } catch (_) {
       // An unavailable browser/storage API rejects this attempt, not the explicit session authorization.
       recordPresenceCheck({ state: "unavailable", error: "authorization-api-error" }, "authorization-exception").catch(function () {});
@@ -247,6 +296,7 @@
   async function restorePresenceSession() {
     var epoch = generation;
     try {
+      if(chrome.storage.session&&chrome.storage.session.get){var perm=await chrome.storage.session.get([NOTIFICATION_SESSION_KEY]);if(perm&&perm[NOTIFICATION_SESSION_KEY])notificationPermissionState=Object.assign({},notificationPermissionState,perm[NOTIFICATION_SESSION_KEY]);}
       if (!chrome.storage.session || !chrome.storage.session.get) {
         await publish();
         return;
@@ -258,10 +308,8 @@
         return;
       }
       var seconds = Number(saved.idleSeconds);
-      if (saved.version !== 1 || saved.extensionId !== chrome.runtime.id || !allowedSeconds.includes(seconds)) {
-        disarm("session-state-invalid-confirm-again");
-        return;
-      }
+      if (saved.version !== 1 || saved.extensionId !== chrome.runtime.id || !allowedSeconds.includes(seconds)) { disarm("session-state-invalid-confirm-again"); return; }
+      if(!notificationGateReady()){disarm("notifications-permission-required-confirm-again");return;}
       var current = await chrome.storage.local.get(["signalLabLock", "effectifConfig"]);
       if (current.signalLabLock === true || !current.effectifConfig ||
           current.effectifConfig.autoAnswerEnabled !== true) {
@@ -298,7 +346,7 @@
       scheduleRestoreRetry();
     }
   }
-  root.SignalPresenceGuard = { snapshot: snapshot, disarm: disarm, arm: arm, authorize: authorize, releaseAuthorization: releaseAuthorization, toggleFromKeyboard: toggleFromKeyboard };
+  root.SignalPresenceGuard = { snapshot:snapshot,disarm:disarm,arm:arm,authorize:authorize,releaseAuthorization:releaseAuthorization,toggleFromKeyboard:toggleFromKeyboard,invalidateHotGrant:invalidateHotGrant,refreshCallState:refreshCallState,notificationGateReady:notificationGateReady };
   startupReady = restorePresenceSession();
   if (chrome.alarms && chrome.alarms.onAlarm) chrome.alarms.onAlarm.addListener(function (alarm) {
     if (!alarm || alarm.name !== RESTORE_RETRY_ALARM) return;
@@ -338,6 +386,11 @@
   chrome.runtime.onMessage.addListener(function (message, sender, respond) {
     if (!message || !/^SIGNAL_PRESENCE_/.test(message.type || "")) return false;
     var work = startupReady.then(function () {
+      if(message.type==="SIGNAL_PRESENCE_NOTIFICATION_PERMISSION")return updateNotificationPermission(message,sender);
+      if(message.type==="SIGNAL_PRESENCE_PREPARE_HOT_GRANT")return authorize({modality:"OPI",requestId:message.requestId,hotGrant:true},sender);
+      if(message.type==="SIGNAL_PRESENCE_HOT_GRANT_CONSUME")return consumeHotGrant(message,sender);
+      if(message.type==="SIGNAL_PRESENCE_HOT_GRANT_INVALIDATE"){if(!releaseSender(sender))return{ok:false,error:"sender-not-authorized"};return invalidateHotGrant(String(message.reason||"content-invalidated"));}
+      if(message.type==="SIGNAL_PRESENCE_CALL_ACTIVE"){if(!releaseSender(sender))return{ok:false,error:"sender-not-authorized"};if(message.active===true)invalidateHotGrant("active-call-tab");return refreshCallState();}
       if (message.type === "SIGNAL_PRESENCE_RELEASE") return releaseAuthorization(message, sender);
       if (message.type === "SIGNAL_PRESENCE_AUTHORIZE") return authorize(message, sender);
       if (message.type === "SIGNAL_PRESENCE_END" && profile(sender)) return { ok: true, state: disarm("session-ended-confirm-again") };

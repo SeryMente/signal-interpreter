@@ -82,9 +82,11 @@ jobs:
           node --check tools/presence-guard-test.mjs
           node --check tools/presence-connect-test.mjs
           node --check tools/autoanswer-runtime-guard-test.mjs
+          node --check tools/autoanswer-sprint3-test.mjs
           node tools/presence-guard-test.mjs
           node tools/presence-connect-test.mjs
           node tools/autoanswer-runtime-guard-test.mjs
+          node tools/autoanswer-sprint3-test.mjs
           node tools/caption-language-spans-test.mjs
       - name: Platform availability microphone policy regression
         run: node tools/availability-microphone-policy-test.mjs
