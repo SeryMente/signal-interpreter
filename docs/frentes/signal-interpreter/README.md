@@ -59,3 +59,7 @@ PR #84 permanece OPEN/DRAFT/NOT MERGED; head `9301dade6cde46a181a7260397223d2d45
 
 - [Crónica de retoma G15 · export 17:32](cronica/C-SIGNAL-RETOMA-20261129-1732-G15.md) y [recibo de custodia](evidencias/RECIBO-EXPORT-CHATGPT-SI-20261129-1732.json).
 - [OCP único](OBJETO-CANONICO.md) · §24: estado de 0.10.53, revalidación de INC-006 y siguiente compuerta.
+
+## Corte de cierre INC-006 · 2026-11-29
+
+- [OCP §25](OBJETO-CANONICO.md) registra el intento de cierre autónomo, la rama #104 aún existente, las 119 referencias activas, el estado de acceso Vercel y el endpoint que continúa respondiendo `branch: main`.
