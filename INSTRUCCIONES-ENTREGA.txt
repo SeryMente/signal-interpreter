@@ -1,15 +1,15 @@
-SIGNAL INTERPRETER — CANDIDATA 0.10.54 (NO PUBLICADA; PENDIENTE DE CI Y PRUEBA CONTROLADA)
-Paquete candidato: Signal Interpreter 0.10.54
-Estado: candidata en PR; el ZIP se obtiene únicamente del artefacto CI cuando package termina correctamente.
-SHA-256 del ZIP candidato: pendiente de cotejo con el artefacto CI; no reutilizar el SHA del release estable anterior.
+SIGNAL INTERPRETER — CANDIDATA LOCAL 0.10.56 (NO PUBLICADA; CAMBIO LOCAL)
+Paquete candidato: Signal Interpreter 0.10.56
+Estado: candidata local aislada en PC14; no se ha creado PR, commit, ZIP CI ni Release.
+SHA-256 del ZIP candidato: NO APLICA; este ciclo modifica directamente la carpeta local y no genera un artefacto ZIP.
 
 INSTALACIÓN LIMPIA
-1. Descarga el ZIP desde los artefactos de la ejecución CI de esta PR; todavía no existe un Release oficial.
+1. Para este ciclo de desarrollo, utiliza directamente la carpeta candidata local 0.10.56 de PC14; no existe un artefacto CI ni Release asociado.
 2. Calcula y coteja el SHA-256 del artefacto CI antes de extraerlo. Usa una carpeta nueva y separada; nunca reemplaces una instalación estable.
 3. Ejecuta INSTALAR.ps1 desde esa raíz, con el mismo usuario de Windows que utiliza Chrome. El instalador comprueba el inventario SHA-256 y el protocolo Native Messaging; no prueba por sí solo que Chrome haya cargado la extensión ni que una llamada real funcione.
 4. En Chrome, abre manualmente chrome://extensions y activa el modo de desarrollador.
 5. Selecciona “Cargar descomprimida” y elige la carpeta raíz que contiene directamente manifest.json, INSTALAR.ps1, PROBAR.ps1, PREPARAR-Y-CARGAR.cmd y extension\.
-6. NO selecciones la subcarpeta extension\. Comprueba en Chrome que el nombre sea Signal Interpreter, la versión sea 0.10.54 y el ID sea ldpbjhobnfgmhdoehehdmnbhhjckebmj.
+6. NO selecciones la subcarpeta extension\. Comprueba en Chrome que el nombre sea Signal Interpreter, la versión sea 0.10.56 y el ID sea ldpbjhobnfgmhdoehehdmnbhhjckebmj.
 
 CONTROLES DE OVERLAYS
 - “Mostrar ambos overlays” es un interruptor global persistente para el resumen de ganancias y el panel de subtítulos.
@@ -21,3 +21,21 @@ VERIFICACIÓN Y ACEPTACIÓN
 - El instalador verifica el inventario del paquete y el protocolo Native Messaging. La prueba PROBAR.ps1 requiere que el operador cargue manualmente la carpeta raíz en Chrome y ejecuta una comprobación separada sin intervenir en una llamada.
 - El operador comunicó que la versión 0.10.54 funcionó en Chrome. Esa aceptación reportada no implica garantía universal para todos los equipos, perfiles, periféricos o escenarios.
 - No utilices una llamada de trabajo para validar una instalación. Toda prueba de micrófono o llamada debe ser controlada, autorizada y realizada por el operador; nunca se debe habilitar unmute sin llamada activa y pista WebRTC saliente verificada.
+
+AUTORRECARGA LOCAL — DESARROLLO 0.10.56
+- extension/local-version-watcher.js consulta manifest.json cada 3 segundos con cache no-store y compara version, version_name, huella SHA-256 y cabeceras de modificación disponibles.
+- El aviso visible se muestra durante 1.5 segundos antes de pedir la recarga.
+- La compuerta del service worker comprueba effectifState, llamadas pendientes y todas las pestañas abiertas. Ante una llamada activa, un estado no disponible o una ruta /call/, la recarga se pospone (fail-closed).
+- Tras chrome.runtime.reload(), el worker nuevo vuelve a comprobar el estado global antes de refrescar la pestaña de origen.
+- La prueba automática valida contratos y código local; no equivale a probar el ciclo real dentro de Chrome.
+- En PC14, el perfil Chrome activo continúa apuntando a la carpeta estable 0.10.53. No cambiar esa asociación ni sobrescribir la estable para probar esta candidata; la autorrecarga real queda pendiente de cargar 0.10.56 en un perfil de prueba separado.
+
+- Por seguridad Manifest V3, manifest.json es Web Accessible Resource únicamente para https://app.cloudinterpreter.com/*; no se expone a otros orígenes.
+
+
+CANDIDATA LOCAL 0.10.56 — OVERLAY DISCRETO DE AUTO-ANSWER
+- Widget exclusivo de /profile/:id, /profile/:id/appointments y /profile/:id/logs.
+- Se elimina ante /call/* o cualquier estado de llamada activa en pestañas/estado persistido; la compuerta falla cerrada si no puede comprobar llamadas.
+- El switch usa la misma compuerta de presencia del popup; el límite de inactividad conserva los valores autorizados de 1, 3, 5 y 10 minutos.
+- El popup incluye la preferencia «Mostrar widget rápido en plataforma».
+- No se declara validación real en Chrome hasta probar el runtime de 0.10.56 en un perfil aislado.

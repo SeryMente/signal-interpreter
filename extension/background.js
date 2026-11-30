@@ -3120,6 +3120,244 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     }).catch(function () {});
   });
 
+  var LOCAL_VERSION_WATCHER_LOCK_KEY = "signalLocalVersionWatcherLock";
+  var LOCAL_VERSION_WATCHER_INTENT_KEY = "signalLocalVersionWatcherReloadIntent";
+  var LOCAL_VERSION_WATCHER_ALARM = "signal-local-version-watcher-retry";
+  var localVersionWatcherResumeBusy = false;
+
+  function isLocalVersionWatcherCallUrl(raw) {
+    try {
+      var parsed = new URL(String(raw || ""));
+      return parsed.origin === AUTHORIZED_ORIGIN && /^\/call\/[^/?#]+\/?$/.test(parsed.pathname);
+    } catch (_) { return false; }
+  }
+
+  function isLocalVersionWatcherSenderAllowed(sender) {
+    if (!sender || sender.id !== chrome.runtime.id || !sender.tab ||
+        !Number.isInteger(Number(sender.tab.id)) || Number(sender.frameId || 0) !== 0) return false;
+    var senderUrl = String(sender.url || sender.tab.url || "");
+    var tabUrl = String(sender.tab.url || senderUrl);
+    return isAuthorizedCloudUrl(senderUrl) && isAuthorizedCloudUrl(tabUrl);
+  }
+
+  async function getLocalVersionWatcherCallStatus() {
+    try {
+      var stored = await chrome.storage.local.get(["effectifState"]);
+      var state = normalizeStateShape(Object.assign(baseState(), stored.effectifState || {}));
+      var lease = state.hotLoadLease || {};
+      if (String(state.callId || "").trim() || hasActiveCall(state) ||
+          state.pendingCall || state.pendingCallEnd ||
+          lease.phase === "active-call" || String(lease.callId || "").trim() ||
+          state.transcriptionActive === true) {
+        return { active: true, reason: "durable-call-state" };
+      }
+      var tabs = await chrome.tabs.query({});
+      for (var i = 0; i < (tabs || []).length; i++) {
+        var tab = tabs[i];
+        if (!tab) continue;
+        if (isLocalVersionWatcherCallUrl(tab.url) || isLocalVersionWatcherCallUrl(tab.pendingUrl)) {
+          return { active: true, reason: "call-route-in-another-tab", tabId: Number(tab.id) };
+        }
+      }
+      return { active: false, reason: "no-active-call-observed" };
+    } catch (error) {
+      return { active: true, reason: "call-status-unavailable" };
+    }
+  }
+
+  async function releaseLocalVersionWatcherLock() {
+    try { await chrome.storage.session.remove(LOCAL_VERSION_WATCHER_LOCK_KEY); } catch (_) {}
+  }
+
+  async function handleLocalVersionWatcherCheck(message, sender) {
+    if (!isLocalVersionWatcherSenderAllowed(sender)) return { ok: false, reason: "sender-not-authorized" };
+    var version = String(message && message.diskVersion || "");
+    if (!/^\d+\.\d+\.\d+$/.test(version)) return { ok: false, reason: "invalid-disk-version" };
+
+    var status = await getLocalVersionWatcherCallStatus();
+    if (status.active) return { ok: true, accepted: false, callActive: true, reason: status.reason };
+
+    var now = Date.now();
+    var stored = await chrome.storage.session.get(LOCAL_VERSION_WATCHER_LOCK_KEY);
+    var prior = stored[LOCAL_VERSION_WATCHER_LOCK_KEY];
+    if (prior && Number(prior.expiresAt || 0) > now) {
+      return { ok: true, accepted: false, callActive: false, reason: "reload-already-pending" };
+    }
+
+    var token = now + "-" + Number(sender.tab.id) + "-" + Math.random().toString(36).slice(2);
+    var lock = {
+      token: token, tabId: Number(sender.tab.id), version: version,
+      createdAt: now, expiresAt: now + 10000
+    };
+    await chrome.storage.session.set({ [LOCAL_VERSION_WATCHER_LOCK_KEY]: lock });
+
+    // Repeat the global safety check after acquiring the single-tab lock.
+    status = await getLocalVersionWatcherCallStatus();
+    if (status.active) {
+      await releaseLocalVersionWatcherLock();
+      return { ok: true, accepted: false, callActive: true, reason: status.reason };
+    }
+    return { ok: true, accepted: true, token: token, version: version };
+  }
+
+  async function handleLocalVersionWatcherCommit(message, sender) {
+    if (!isLocalVersionWatcherSenderAllowed(sender)) return { ok: false, reason: "sender-not-authorized" };
+    var version = String(message && message.diskVersion || "");
+    var token = String(message && message.token || "");
+    var lockData = await chrome.storage.session.get(LOCAL_VERSION_WATCHER_LOCK_KEY);
+    var lock = lockData[LOCAL_VERSION_WATCHER_LOCK_KEY];
+    if (!lock || lock.token !== token || Number(lock.tabId) !== Number(sender.tab.id) ||
+        lock.version !== version || Number(lock.expiresAt || 0) < Date.now()) {
+      return { ok: false, reason: "reload-lock-invalid-or-expired" };
+    }
+
+    var status = await getLocalVersionWatcherCallStatus();
+    if (status.active || isLocalVersionWatcherCallUrl(sender.url) || isLocalVersionWatcherCallUrl(sender.tab.url)) {
+      await releaseLocalVersionWatcherLock();
+      return { ok: true, postponed: true, callActive: true, reason: status.reason || "current-tab-is-call" };
+    }
+
+    var targetTab = await chrome.tabs.get(Number(sender.tab.id)).catch(function () { return null; });
+    if (!targetTab || !isAuthorizedCloudUrl(targetTab.url) || isLocalVersionWatcherCallUrl(targetTab.url)) {
+      await releaseLocalVersionWatcherLock();
+      return { ok: false, reason: "target-tab-no-longer-authorized" };
+    }
+
+    var intent = {
+      schema: "signal-local-version-watcher-reload-intent/v1",
+      tabId: Number(sender.tab.id), version: version,
+      createdAt: Date.now(), sourceUrl: String(targetTab.url || "")
+    };
+    await chrome.storage.local.set({ [LOCAL_VERSION_WATCHER_INTENT_KEY]: intent });
+
+    // Revalidate the target tab before the final all-tabs call scan.
+    targetTab = await chrome.tabs.get(Number(sender.tab.id)).catch(function () { return null; });
+    if (!targetTab || !isAuthorizedCloudUrl(targetTab.url) || isLocalVersionWatcherCallUrl(targetTab.url)) {
+      await chrome.storage.local.remove(LOCAL_VERSION_WATCHER_INTENT_KEY);
+      await releaseLocalVersionWatcherLock();
+      return { ok: false, reason: "target-tab-changed-before-final-call-scan" };
+    }
+
+    // Final fail-closed global scan is the last asynchronous operation before reload scheduling.
+    status = await getLocalVersionWatcherCallStatus();
+    if (status.active) {
+      await chrome.storage.local.remove(LOCAL_VERSION_WATCHER_INTENT_KEY);
+      await releaseLocalVersionWatcherLock();
+      return { ok: true, postponed: true, callActive: true, reason: status.reason || "final-call-safety-check" };
+    }
+
+    // Keep the short session lock alive through runtime.reload() to prevent another tab from racing.
+    try {
+      record("LOCAL_VERSION_RELOAD_COMMITTED", {
+        diskVersion: version, runtimeVersion: chrome.runtime.getManifest().version,
+        tabId: Number(sender.tab.id), callActiveAtCommit: false,
+        policy: "fail-closed-all-tabs-before-runtime-reload"
+      }, "info", "runtime");
+    } catch (_) {}
+    return { ok: true, reloadScheduled: true, version: version };
+  }
+
+  async function resumeLocalVersionWatcherTabRefresh() {
+    if (localVersionWatcherResumeBusy) return false;
+    localVersionWatcherResumeBusy = true;
+    try {
+      var stored = await chrome.storage.local.get(LOCAL_VERSION_WATCHER_INTENT_KEY);
+      var intent = stored[LOCAL_VERSION_WATCHER_INTENT_KEY];
+      if (!intent || intent.schema !== "signal-local-version-watcher-reload-intent/v1") return false;
+      if (Date.now() - Number(intent.createdAt || 0) > 86400000) {
+        await chrome.storage.local.remove(LOCAL_VERSION_WATCHER_INTENT_KEY);
+        await chrome.alarms.clear(LOCAL_VERSION_WATCHER_ALARM);
+        return false;
+      }
+      var runningVersion = String(chrome.runtime.getManifest().version || "");
+      if (runningVersion !== String(intent.version)) {
+        function versionParts(value) {
+          var match = String(value || "").match(/^(\d+)\.(\d+)\.(\d+)$/);
+          return match ? match.slice(1).map(Number) : null;
+        }
+        var runningParts = versionParts(runningVersion);
+        var targetParts = versionParts(intent.version);
+        var runningIsOlder = !!(runningParts && targetParts &&
+          (runningParts[0] < targetParts[0] ||
+           (runningParts[0] === targetParts[0] && runningParts[1] < targetParts[1]) ||
+           (runningParts[0] === targetParts[0] && runningParts[1] === targetParts[1] && runningParts[2] < targetParts[2])));
+        if (runningIsOlder) return false;
+        await chrome.storage.local.remove(LOCAL_VERSION_WATCHER_INTENT_KEY);
+        await chrome.alarms.clear(LOCAL_VERSION_WATCHER_ALARM);
+        try { record("LOCAL_VERSION_RELOAD_VERSION_MISMATCH", { expected: intent.version, running: runningVersion }, "warn", "runtime"); } catch (_) {}
+        return false;
+      }
+
+      var status = await getLocalVersionWatcherCallStatus();
+      if (status.active) {
+        chrome.alarms.create(LOCAL_VERSION_WATCHER_ALARM, { delayInMinutes: 0.5, periodInMinutes: 0.5 });
+        return false;
+      }
+
+      var tab = await chrome.tabs.get(Number(intent.tabId)).catch(function () { return null; });
+      if (!tab) {
+        await chrome.storage.local.remove(LOCAL_VERSION_WATCHER_INTENT_KEY);
+        await chrome.alarms.clear(LOCAL_VERSION_WATCHER_ALARM);
+        return false;
+      }
+      if (!isAuthorizedCloudUrl(tab.url) || isLocalVersionWatcherCallUrl(tab.url)) {
+        if (isLocalVersionWatcherCallUrl(tab.url)) {
+          chrome.alarms.create(LOCAL_VERSION_WATCHER_ALARM, { delayInMinutes: 0.5, periodInMinutes: 0.5 });
+        } else {
+          await chrome.storage.local.remove(LOCAL_VERSION_WATCHER_INTENT_KEY);
+          await chrome.alarms.clear(LOCAL_VERSION_WATCHER_ALARM);
+        }
+        return false;
+      }
+
+      // A second global scan protects the delayed tab refresh after worker restart.
+      status = await getLocalVersionWatcherCallStatus();
+      if (status.active) {
+        chrome.alarms.create(LOCAL_VERSION_WATCHER_ALARM, { delayInMinutes: 0.5, periodInMinutes: 0.5 });
+        return false;
+      }
+
+      await chrome.storage.local.remove(LOCAL_VERSION_WATCHER_INTENT_KEY);
+      await chrome.alarms.clear(LOCAL_VERSION_WATCHER_ALARM);
+      await chrome.tabs.reload(Number(intent.tabId), { bypassCache: true });
+      try { record("LOCAL_VERSION_RELOAD_TAB_REFRESHED", { version: intent.version, tabId: Number(intent.tabId), callActiveAtRefresh: false }, "info", "runtime"); } catch (_) {}
+      return true;
+    } catch (error) {
+      try { record("LOCAL_VERSION_RELOAD_RESUME_ERROR", { errorType: String(error && error.name || "Error") }, "warn", "runtime"); } catch (_) {}
+      return false;
+    } finally {
+      localVersionWatcherResumeBusy = false;
+    }
+  }
+
+  chrome.alarms.onAlarm.addListener(function (alarm) {
+    if (alarm && alarm.name === LOCAL_VERSION_WATCHER_ALARM) {
+      resumeLocalVersionWatcherTabRefresh().catch(function () {});
+    }
+  });
+  chrome.tabs.onUpdated.addListener(function (tabId, changeInfo) {
+    if (!changeInfo || (!changeInfo.url && changeInfo.status !== "complete")) return;
+    chrome.storage.local.get(LOCAL_VERSION_WATCHER_INTENT_KEY).then(function (stored) {
+      if (stored[LOCAL_VERSION_WATCHER_INTENT_KEY]) resumeLocalVersionWatcherTabRefresh().catch(function () {});
+    }).catch(function () {});
+  });
+
+  function broadcastQuickWidgetRemoval(reason) {
+    chrome.tabs.query({ url: "https://app.cloudinterpreter.com/profile/*" }).then(function (tabs) {
+      (tabs || []).forEach(function (tab) {
+        if (tab && Number.isInteger(Number(tab.id))) chrome.tabs.sendMessage(Number(tab.id), { type: "SIGNAL_PROFILE_WIDGET_FORCE_REMOVE", reason: reason || "active-call-detected" }).catch(function () {});
+      });
+    }).catch(function () {});
+  }
+  chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+    var url = String(changeInfo && changeInfo.url || tab && tab.url || "");
+    if (/^https:\/\/app\.cloudinterpreter\.com\/call\//.test(url)) broadcastQuickWidgetRemoval("call-route-opened");
+  });
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== "local" || !changes.effectifState) return;
+    var state = changes.effectifState.newValue || {};
+    if (String(state.callId || "").trim() || state.callStartedAt || state.pendingCall || state.pendingCallEnd) broadcastQuickWidgetRemoval("active-call-state");
+  });
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     if (message && /^SIGNAL_LAB_/.test(message.type)) {
       if (!SignalCaptionLab.isSender(sender)) { sendResponse({ok:false,reasonCode:"lab-sender-denied"}); return false; }
@@ -3127,6 +3365,26 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     }
     if (message && message.type === "EFFECTIF_EVENT" && SignalCaptionLab.isSender(sender)) { sendResponse({ok:true,environment:"lab",published:false}); return false; }
     if (!message) return false;
+    if (message.type === "SIGNAL_LOCAL_VERSION_WATCHER_CHECK") {
+      handleLocalVersionWatcherCheck(message, sender).then(sendResponse).catch(function () {
+        sendResponse({ ok: false, reason: "version-check-failed" });
+      });
+      return true;
+    }
+    if (message.type === "SIGNAL_LOCAL_VERSION_WATCHER_COMMIT") {
+      handleLocalVersionWatcherCommit(message, sender).then(function (result) {
+        sendResponse(result);
+        if (result && result.reloadScheduled) {
+          // The new worker resumes the persisted intent and refreshes the originating tab.
+          try { chrome.runtime.reload(); } catch (_) {}
+        }
+      }).catch(function () {
+        releaseLocalVersionWatcherLock().finally(function () {
+          sendResponse({ ok: false, reason: "version-reload-commit-failed" });
+        });
+      });
+      return true;
+    }
     if (message.type === "SIGNAL_CAPTION_OPEN_LOOKUP") {
       openCaptionLookup(message.kind, message.query).then(sendResponse).catch(function (error) {
         sendResponse({ ok: false, error: String(error && error.message || error).slice(0, 160) });
@@ -3885,4 +4143,8 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     });
     loadSignalSessions().then(function(data){var active=data.sessions.find(function(s){return s.id===data.activeSessionId});if(active&&Number(active.sourceTabId)===Number(tabId))stopGroqCapture("source-tab-closed").catch(function(){})}).catch(function(){});
   });
+  setTimeout(function () {
+    resumeLocalVersionWatcherTabRefresh().catch(function () {});
+  }, 300);
+
 })();

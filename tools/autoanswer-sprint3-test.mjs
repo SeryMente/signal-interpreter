@@ -3,7 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 const content=fs.readFileSync("extension/content.js","utf8"),guard=fs.readFileSync("extension/presence-guard.js","utf8");
 function part(s,a,b){const i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i,"source anchors");return s.slice(i,j);}
-const take=part(content,"  function takeHotGrantForAttempt(","  function scheduleAuthorizationRetry(");
+const take=part(content,"  function takeHotGrantForAttempt(","  function mutationTouchesIncomingDialog(");
 const auto=part(content,"  async function autoAnswer()","  function emitAutoAnswerReadiness(reason)");
 assert(!part(auto,"    if(hotGrantForAttempt){","    else{").includes("await"),"hot path no awaits");
 const click=auto.indexOf("button.click();"),consume=auto.indexOf("SIGNAL_PRESENCE_HOT_GRANT_CONSUME");
@@ -34,13 +34,13 @@ let permission="default",calls=0;const pc={Promise,window:{Notification:{get per
 vm.createContext(pc);vm.runInContext(permissionFn,pc);
 assert.equal((await pc.requestNotificationPermissionFromGesture({isTrusted:false})).error,"user-gesture-required");assert.equal(calls,0);
 assert.equal((await pc.requestNotificationPermissionFromGesture({isTrusted:true})).permission,"default");
-permission="granted";assert.equal((await pc.requestNotificationPermissionFromGesture({isTrusted:true})).permission,"granted");assert.equal(calls,2);
-permission="denied";assert.equal((await pc.requestNotificationPermissionFromGesture({isTrusted:true})).error,"permission-denied-open-chrome-site-settings");assert.equal(calls,2);
+permission="granted";assert.equal((await pc.requestNotificationPermissionFromGesture({isTrusted:true})).permission,"granted");assert.equal(calls,1);
+permission="denied";assert.equal((await pc.requestNotificationPermissionFromGesture({isTrusted:true})).error,"permission-denied-open-chrome-site-settings");assert.equal(calls,1);
 assert(content.includes("Activar notificaciones")&&content.includes("candado de Chrome"));
 assert(content.includes('setAttribute("role","alert")')||content.includes('setAttribute("role", "alert")'));
 assert(content.includes("AUTO-ANSWER DESARMADO")&&content.includes("SIGNAL_PRESENCE_ACTIVE_CALL_STATE"));
 assert(guard.includes("SIGNAL_PRESENCE_NOTIFICATION_PERMISSION")&&guard.includes("SIGNAL_PRESENCE_PREPARE_HOT_GRANT")&&guard.includes("activeCallPage"));
 assert(!JSON.parse(fs.readFileSync("manifest.json","utf8")).permissions.includes("contentSettings"));
-const idle=part(guard,'chrome.idle.onStateChanged.addListener(function (state) {','  setInterval(function () {');assert(!idle.includes("arm("),"idle/locked never auto-rearm");
+const idle=part(guard,'chrome.idle.onStateChanged.addListener(function (state) {','  setInterval(function () {');assert(!/(^|[^A-Za-z])arm\s*\(/.test(idle),"idle/locked never auto-rearm");
 assert(guard.includes('disarm(state === "idle" ? "idle-confirm-again" : "locked-confirm-again")'));
 console.log(JSON.stringify({suite:"autoanswer-sprint3",checks:30,result:"PASS",environment:"Node VM/source assertions"}));

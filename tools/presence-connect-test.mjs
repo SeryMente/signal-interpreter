@@ -147,6 +147,6 @@ const worker=fs.readFileSync('extension/background.js','utf8'),popup=fs.readFile
 for(const source of [content,worker,popup]){assert(source.includes('autoAnswerEnabled: false'));checks++;}
 assert(worker.includes('SignalPresenceGuard.toggleFromKeyboard()'));checks++;
 assert(!worker.includes('config.autoAnswerEnabled = !config.autoAnswerEnabled'));checks++;
-assert(content.includes('next === "offline"'));checks++;
+assert(/if\(next!==\"online\"\)invalidateHotGrantLocal\(\"availability-\"\+next\)/.test(content));checks++;
 assert(content.includes('if (readinessTimer) { clearInterval(readinessTimer); readinessTimer = null; }'));checks++;
 console.log(JSON.stringify({suite:'presence-connect',environment:'Node VM / actual content function with synthetic DOM',checks,result:'PASS',windowsAccepted:false}));

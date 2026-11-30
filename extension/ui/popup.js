@@ -3,6 +3,7 @@
   var DEFAULT_CONFIG = {
     targetHost: "app.cloudinterpreter.com",
     autoAnswerEnabled: false,
+    quickAutoAnswerWidgetEnabled: true,
     observationEnabled: true,
     networkTelemetryEnabled: true,
     performanceTelemetryEnabled: true,
@@ -140,6 +141,7 @@
 
   function render() {
     $("enabled").checked = presenceState.armed === true;
+    if ($("showQuickAutoAnswerWidget")) $("showQuickAutoAnswerWidget").checked = config.quickAutoAnswerWidgetEnabled !== false;
     $("presenceIdleSeconds").value = String(config.presenceIdleSeconds || "");
     var presenceReason = String(presenceState.reason || "confirmation-required");
     var presenceReasonLabels = {
@@ -342,6 +344,7 @@
   $("telemetryHeartbeatSeconds").addEventListener("change", function () { save({ telemetryHeartbeatSeconds: Math.max(10, Math.min(300, Number(this.value) || 30)) }); });
   $("overlayEnabled").addEventListener("change", function () { save({ overlayEnabled: this.checked }); });
   if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").addEventListener("change", function () { save({ overlaysGlobalEnabled: this.checked }); });
+  if ($("showQuickAutoAnswerWidget")) $("showQuickAutoAnswerWidget").addEventListener("change", function () { save({ quickAutoAnswerWidgetEnabled: this.checked }); });
   if ($("captionOverlayEnabled")) $("captionOverlayEnabled").addEventListener("change", function () { save({ liveCaptionOverlayEnabled: this.checked }); });
   if ($("captionOverlayScope")) $("captionOverlayScope").addEventListener("change", function () { save({ liveCaptionOverlayScope: this.value === "all-tabs" ? "all-tabs" : "source-only" }); });
   $("volume").addEventListener("input", function () {

@@ -5,7 +5,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const expectedVersion = "0.10.54";
+const expectedVersion = "0.10.56";
 const readText = (p) => readFileSync(resolve(root, p), "utf8");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex").toUpperCase();
 const manifest = JSON.parse(readText("manifest.json"));
@@ -17,7 +17,7 @@ const entries = Array.isArray(inventory) ? inventory : inventory.files;
 assert.equal(manifest.name, "Signal Interpreter");
 assert.equal(manifest.version, expectedVersion, "manifest version is not the package version");
 assert.ok(!manifest.permissions.includes("contentSettings"), "notification gate must not request contentSettings");
-assert.ok(probar.includes("$manifest.version -ne '0.10.54'"), "PROBAR.ps1 and manifest versions differ");
+assert.ok(probar.includes("$manifest.version -ne '0.10.56'"), "PROBAR.ps1 and manifest versions differ");
 assert.ok(Array.isArray(entries) && entries.length >= 50, "payload inventory is empty or unexpectedly small");
 assert.ok(installer.includes("'"+expectedVersion+"'"), "installer and manifest versions differ");
 
@@ -74,6 +74,29 @@ assert.ok(installer.includes("signal-interpreter-payload-sha256/v1"), "installer
 assert.ok(existsSync(resolve(root, "PREPARAR-Y-CARGAR.cmd")), "one-step preparation command is missing");
 assert.ok(existsSync(resolve(root, "tools/probe-caption-host.ps1")), "native host protocol probe is missing");
 
+const quickWidget = readText("extension/quick-autoanswer-widget.js");
+assert.ok(manifest.version_name && manifest.version_name.startsWith("0.10.56-local-"), "local build timestamp is missing");
+assert.ok(manifest.content_scripts.some((entry) => (entry.js || []).includes("extension/quick-autoanswer-widget.js") && (entry.matches || []).includes("https://app.cloudinterpreter.com/*")), "quick Auto-Answer widget content script is missing");
+assert.equal(manifest.content_scripts.filter((entry) => (entry.js || []).includes("extension/quick-autoanswer-widget.js")).length, 1, "quick widget must be registered exactly once");
+assert.ok(popup.includes("showQuickAutoAnswerWidget") && popupJs.includes("quickAutoAnswerWidgetEnabled"), "popup widget visibility preference is missing");
+assert.ok(quickWidget.includes("ALLOWED_ROUTE") && quickWidget.includes("SIGNAL_PROFILE_WIDGET_STATUS"), "quick widget route gate or status bridge is missing");
+assert.ok(quickWidget.includes("SIGNAL_PROFILE_WIDGET_FORCE_REMOVE") && background.includes("broadcastQuickWidgetRemoval"), "call-route removal broadcast is missing");
+assert.ok(quickWidget.includes("ROUTE_POLL_MS = 200") && quickWidget.includes("POLL_MS = 1000"), "quick widget safety poll cadence is missing");
+assert.ok(existsSync(resolve(root, "tools/quick-autoanswer-widget-test.mjs")), "quick widget regression test is missing");
+const localVersionWatcher = readText("extension/local-version-watcher.js");
+assert.ok(manifest.version_name && manifest.version_name.startsWith("0.10.56-local-"), "local build timestamp is missing");
+assert.ok(manifest.content_scripts.some((entry) => (entry.js || []).includes("extension/local-version-watcher.js")), "local version watcher is not registered");
+assert.ok(manifest.web_accessible_resources.some((entry) => (entry.resources || []).includes("manifest.json") && (entry.matches || []).includes("https://app.cloudinterpreter.com/*")), "manifest.json is not narrowly exposed to Cloud Interpreter for content-script fetch");
+assert.ok(localVersionWatcher.includes("setInterval(checkDiskVersion, POLL_INTERVAL_MS)") && localVersionWatcher.includes("var POLL_INTERVAL_MS = 3000"), "watcher is not polling every three seconds");
+assert.ok(localVersionWatcher.includes("var RELOAD_NOTICE_MS = 1500"), "reload notice delay is not 1.5 seconds");
+assert.ok(localVersionWatcher.includes("no-store") && localVersionWatcher.includes("manifest.json?_t="), "watcher is not fetching the uncached local manifest");
+assert.ok(localVersionWatcher.includes("currentCallId() !== null") && localVersionWatcher.includes("SIGNAL_LOCAL_VERSION_WATCHER_COMMIT"), "watcher does not defer on a local call route");
+assert.ok(background.includes("runningIsOlder"), "old service worker must preserve the pending reload intent");
+assert.ok(background.includes("getLocalVersionWatcherCallStatus") && background.includes("chrome.tabs.query({})") && background.includes("tab.pendingUrl"), "worker is not checking every tab for active calls");
+assert.ok(background.includes("state.pendingCall") && background.includes("state.pendingCallEnd") && background.includes("lease.phase"), "worker is not fail-closed on pending or active call state");
+assert.ok(background.includes("chrome.storage.session") && background.includes("LOCAL_VERSION_WATCHER_LOCK_KEY"), "single-tab reload lock is missing");
+assert.ok(background.includes("chrome.runtime.reload()") && background.includes("chrome.tabs.reload"), "extension and originating tab reload path is incomplete");
+assert.ok(existsSync(resolve(root, "tools/local-version-watcher-test.mjs")), "local version watcher regression test is missing");
 const presenceGuard = readText("extension/presence-guard.js");
 const contentRuntime = readText("extension/content.js");
 const micGuard = readText("extension/mic-guard-main.js");

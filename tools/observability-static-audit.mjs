@@ -42,7 +42,7 @@ const branchConfigTest=read("tools/observability-branch-config-test.mjs");
 const modelContextAccess=read("tools/observability-model-context-access.mjs");
 const freshnessWorkflow=read(".github/workflows/observability-freshness.yml");
 
-assert.equal(manifest.version,"0.10.53");
+assert.equal(manifest.version,"0.10.56");
 assert.equal(manifest.permissions.includes("nativeMessaging"),true);
 assert.ok(manifest.permissions.includes("storage"));
 assert.ok(manifest.permissions.includes("alarms"));

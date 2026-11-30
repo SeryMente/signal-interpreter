@@ -1160,7 +1160,7 @@
       emit("AUTO_ANSWER_AUTHORIZATION_BLOCKED", {
         attemptId: attemptIdForAuthorization,
         modality: modality,
-        reasonCode: authorizationError,
+        reasonCode: authorizationError, senderFailureCode: grant && grant.senderFailureCode || null,
         grantOk: !!(grant && grant.ok),
         grantGeneration: grant && grant.generation != null ? Number(grant.generation) : null,
         currentPresenceGeneration: Number(presenceState.generation || 0),
