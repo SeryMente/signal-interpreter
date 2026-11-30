@@ -903,3 +903,34 @@ No proteger main ni declarar cerrada INC-006 mientras el endpoint vivo siga apun
 
 La crónica, el recibo y este OCP se actualizan en `docs/retoma-contexto-signal-interpreter-20261129`. No se modificó `main`; la rama documental no se fusionó. El export íntegro permanece en PC-14 / Downloads y no está publicado.
 
+## 25. Intento autónomo de cierre INC-006 y housekeeping · 2026-11-29
+
+### 25.1 Autorización y límites
+
+El operador autorizó expresamente en esta conversación el borrado de la referencia `sprint/inc-006-observations-branch-20261129`, el redeploy de la última construcción `main` en el proyecto Vercel del relay y la comprobación del endpoint. Se conservaron las prohibiciones: no tocar `C:\\Users\\PC 13\\Desktop\\SignalInterpreter-0.10.53`, no operar la GUI de Chrome ni llamadas activas, no modificar archivos del Camino Crítico de Llamadas. No se efectuó ninguna de esas acciones prohibidas.
+
+### 25.2 GitHub — estado y límite de capacidad
+
+- PR #104 fue releída por API y devuelve `state=closed`, `merged=true`, head `sprint/inc-006-observations-branch-20261129`, head SHA `09958b5ded5b1a865270809b1cd75369fd07f021`, merge commit `6eb333c8b5f91ba536875c68d00ea07e197c1ad7`.
+- La rama exacta aún existe en GitHub y sigue apuntando a `09958b5ded5b1a865270809b1cd75369fd07f021`. No se ha borrado.
+- La integración GitHub disponible permite GET y escrituras de contenido/ref, pero no expone la operación DELETE de referencias. En PC-14 no hay `git` ni `gh`; `GITHUB_TOKEN` y `GH_TOKEN` están ausentes; no se encontraron credenciales GitHub en Credential Manager ni los archivos habituales de GitHub CLI.
+- El intento de usar TinyFish para borrar exclusivamente esa rama no llegó a iniciar por saldo insuficiente (`-$0.216 USD`). No se reintentó.
+- Read-back paginado de `GET /repos/SeryMente/signal-interpreter/branches?per_page=100`: 100 ramas en la primera página y 19 en la segunda, **119 ramas activas** en total. Además de `main` y `observations`, permanecen muchas referencias históricas y una rama adicional `observability`. No se borraron ramas distintas de la expresamente autorizada. Por ello, no es correcto afirmar que el repositorio tenga solo `main` y `observations`.
+- SHA de `main` al corte: `1416a1baa74fe606b303c067b2999f3521f94bbd`; protección actual: `protected=false`. SHA de `observations`: `88a362ea2aa9b4519f0f41de0029eb38a6a8304e`.
+
+### 25.3 Vercel — estado y límite de capacidad
+
+- En PC-14 la CLI ejecutada por `npx.cmd` informó Vercel CLI `68.0.0` y resultado `Logged out`. No existe `VERCEL_TOKEN`, no se encontró archivo de autenticación de Vercel en las rutas estándar inspeccionadas y no hay sesión autenticada de CLI.
+- La integración Vercel conectada solo expone el team `victorhugotorresmendez-8991s-projects` y el proyecto `khora-web`; el proyecto `signal-interpreter-observability-relay` y el deployment del dominio no son visibles para esa conexión (404). No se cambió ninguna variable de entorno ni se disparó deployment.
+- La automatización TinyFish no puede acceder al dashboard sin sesión Vercel guardada; además su wallet está por debajo de cero. No se inició sesión ni se requirió intervención manual.
+- GET vivo desde PC-14 a `https://signal-interpreter-observability-re.vercel.app/api/batch`: **HTTP 200**, `service=signal-interpreter-observability-relay`, `branch=main`, último batch automático `batch-c295b303-d558-4eae-bd98-6d681030eba6`, publicación `2026-11-29T23:07:07.345Z`.
+
+### 25.4 Resultado de la compuerta
+
+**INC-006 permanece ABIERTO. No hay luz verde para activar protección estricta de `main`.**
+
+No se ejecutó el DELETE de la rama, no se hizo redeploy y el endpoint sigue respondiendo `branch=main`. La compuerta requiere una sesión/token GitHub con permiso de administración para borrar el ref exacto, y una sesión/token Vercel con acceso al proyecto real para verificar `OBSERVATIONS_BRANCH`, redeplegar la última producción de `main` y comprobar el endpoint. Después debe confirmarse escritura/read-back en `observations` y conciliar el delta de datos antes de proteger `main`.
+
+No se usó ni modificó la carpeta de producción de trabajo `0.10.53`, Chrome, Native Messaging, llamadas activas ni ningún archivo del Camino Crítico. No se modificaron `main`, `observations`, el Release ni la configuración de Vercel.
+
+
