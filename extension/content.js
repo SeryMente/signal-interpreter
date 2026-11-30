@@ -558,10 +558,10 @@
 
   function requestNotificationPermissionFromGesture(event){
     if(!event||event.isTrusted!==true)return Promise.resolve({ok:false,error:"user-gesture-required"});
-    var Api=window&&window.Notification;if(!Api||typeof Api.requestPermission!=="function")return Promise.resolve({ok:false,error:"notifications-api-unavailable"});
-    if(Api.permission==="granted")return Promise.resolve({ok:true,permission:"granted",alreadyGranted:true});
-    if(Api.permission==="denied")return Promise.resolve({ok:false,error:"permission-denied-open-chrome-site-settings"});
-    try{return Promise.resolve(Api.requestPermission()).then(function(p){return{ok:p==="granted",permission:p||"default"};}).catch(function(){return{ok:false,error:"permission-request-failed"};});}catch(_){return Promise.resolve({ok:false,error:"permission-request-failed"});}
+    var NotificationApi=window&&window.Notification;if(!NotificationApi||typeof NotificationApi.requestPermission!=="function")return Promise.resolve({ok:false,error:"notifications-api-unavailable"});
+    if(NotificationApi.permission==="granted")return Promise.resolve({ok:true,permission:"granted",alreadyGranted:true});
+    if(NotificationApi.permission==="denied")return Promise.resolve({ok:false,error:"permission-denied-open-chrome-site-settings"});
+    try{return Promise.resolve(NotificationApi.requestPermission()).then(function(p){return{ok:p==="granted",permission:p||"default"};}).catch(function(){return{ok:false,error:"permission-request-failed"};});}catch(_){return Promise.resolve({ok:false,error:"permission-request-failed"});}
   }
   function verifyNotificationPermission(reasonCode){
     var next=(typeof Notification!=="undefined"&&Notification.permission)?Notification.permission:"unavailable",changed=next!==notificationPermission;
@@ -1144,7 +1144,7 @@
       incomingAttemptMatches: incomingAttemptId === attemptIdForAuthorization,
       presenceArmed: !!presenceState.armed, presenceGeneration: presenceState.generation,
       readinessReady: postAuthorizationReadiness.ready === true,
-      hasActiveCall: !!currentCallId() || activeCallTabsCount > 0,
+      hasActiveCall: !!currentCallId() || (typeof activeCallTabsCount !== "undefined" && activeCallTabsCount > 0),
       attemptAlreadyClicked: clickedAttempts.has(attemptIdForAuthorization),
       buttonPresent: !!button, buttonConnected: !!(button && button.isConnected),
       buttonDisabled: !!(button && button.disabled),
