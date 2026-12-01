@@ -861,3 +861,62 @@ La PR de blindaje `sprint/anti-regression-scope-lock-20261129` introduce dos com
 El alcance de esta PR no autoriza ni cambia runtime: no modifica `manifest.json`, `extension/*.js`, `bridge/**`, `INSTALAR.ps1`, `PROBAR.ps1` ni `PREPARAR-Y-CARGAR.cmd`. Modifica únicamente documentación, instrucciones de entrega, digest correspondiente, herramientas de CI/tests y workflows.
 
 **Estado:** PR de blindaje pendiente de los workflows verdes y merge. Hasta la integración en `main`, estas compuertas se consideran candidatas; el Scope Lock y Version Consistency quedan activos para futuras PRs cuando se fusione esta política. La prueba de versión se ejecuta también en `package-integrity` de esta propia PR.
+
+
+## 24. Retoma G16 y aprobación B/C del centro de control por pestañas · 2026-12-01
+
+### 24.1 Fuente y literal del operador
+
+Se recuperó por RDC, en modo lectura, el export `C:\Users\fila4\Downloads\ChatGPT-SI-20261201-0958.md`: 51,871 bytes, 1,217 líneas, creado el 2026-12-01 a las 15:58:30Z y exportado a las 09:58:30 hora de Ciudad de México. Se leyó completo. El original permanece en Downloads y no se copia al repositorio, porque contiene material personal ajeno al propósito técnico.
+
+Instrucción literal de esta retoma:
+
+```text
+ChatGPT-SI-20261201-0958.md
+Esta en Downloads de FIla4
+Accedelo via RDC
+Leelo cuidadosamente
+Adquiere contexto
+
+Documenta converacion  enfrente de trabajo: SIGNAL INTERPRETER
+
+Repite textual/literal y con el mismo formto la salida del ultimo ciclo de la conversacion. 
+Retomemos donde nos quedamos.
+```
+
+### 24.2 Aprobación expresa de arquitectura
+
+La pregunta pendiente en la conversación recuperada exigía revisión explícita B/C de la distribución y jerarquía visual del TAB. La respuesta del operador fue literalmente:
+
+```text
+LA RESPUESTA ES SIIII
+```
+
+La frase exacta solicitada como clave de confirmación en el hilo anterior fue:
+
+`REVISIÓN B/C APROBADA - ARQUITECTURA DEL TAB`
+
+Esta aprobación autoriza iniciar/continuar la construcción de la arquitectura UX/UI propuesta: TAB dedicado, apertura idempotente desde el icono, seis áreas (Inicio, Audio, Disponibilidad, Subtítulos, Actividad y Ajustes), preservación de controles/IDs/handlers y navegación accesible. No equivale a aceptación visual en Chrome, aceptación funcional, permiso de merge, despliegue, release, intervención de llamadas, captura de audio o rearme de Auto-Answer.
+
+### 24.3 Candidata preexistente y estado GitHub
+
+Se identificó PR #106: [feat(signal-interpreter): tabbed control center overhaul](https://github.com/SeryMente/signal-interpreter/pull/106), rama `feat/signal-interpreter-0-10-56-tabbed-dashboard`, HEAD `db2071c3c4d661ad15de063bc5fe053132d24411`, base `feat/signal-interpreter-0-10-56-quick-autoanswer-widget` en `31c9a492f59bf5da0795f1761b3b8a5b700e60db`. Al corte de esta retoma estaba OPEN / NOT MERGED, no draft, mergeable respecto de su base actual y cuatro commits ahead de esa base.
+
+La inspección del diff encontró el router `extension/action-router.js`, la navegación `extension/ui/dashboard-navigation.js`, estilos/markup del dashboard, manifiesto, inventario, pruebas y workflows. El router importa `background.js`, abre/reutiliza el TAB y evita aperturas concurrentes duplicadas. La navegación mueve nodos existentes en seis paneles, preserva IDs y carga los controladores existentes; incorpora contratos ARIA/teclado, responsive, foco visible y movimiento reducido. El PR no modifica `background.js`, `presence-guard.js`, `quick-autoanswer-widget.js` ni `popup.js` respecto de su base declarada y no agrega permisos respecto de esa base.
+
+La consulta de ejecuciones asociadas devolvió cinco runs, todos completed/success; el cuerpo del PR declara 6/6 workflows. Esto es evidencia automatizada, no aceptación visual de Chrome.
+
+### 24.4 Bloqueo de integración
+
+La base del PR #106 está divergida de `main`: merge-base `d18a3fc7aecad81da889e2bbe06130089d7d068f`; `main` tiene 834 commits posteriores exclusivos y la base del PR tiene cuatro. Esos cuatro commits de la base contienen código funcional de la candidata 0.10.56, con cambios en `background.js`, `presence-guard.js`, `content.js`, widget de Auto-Answer, manifiesto y pruebas.
+
+Por ello, PR #106 no debe fusionarse directamente a `main`. La aprobación B/C no ratifica por inferencia la base funcional 0.10.56. Mantener la PR sin merge hasta reconciliar expresamente la base con la punta fresca de `main`, preservar los cambios UX/UI autorizados y repetir inventario, antirregresión y CI en un único SHA. La revisión visual debe realizarse luego en un perfil Chrome aislado y sin llamadas laborales.
+
+### 24.5 Estado local y salvaguardas
+
+El worktree observado en `C:\Users\fila4\Desktop\SeryMente\signal-interpreter` estaba en `work/g14-groq-dual-clean-20261111`, HEAD `305d8d862be629af0fc96e35701adc29be15013c`, 12 commits ahead y 843 behind de `origin/main`, con 51 rutas modificadas, incluidas eliminaciones dentro de `extension/`. No se usó ni modificó ese worktree.
+
+Auto-Answer permanece DESARMADO; no se modificó su preferencia ni su autorización. No se utilizó la GUI de Chrome, no se recargó la extensión, no se abrió ni intervino una llamada, no se capturó audio/micrófono real, no hubo merge, deploy ni release. La candidata no está visualmente aceptada.
+
+Crónica de esta retoma: [C-SIGNAL-RETOMA-TABBED-DASHBOARD-20261201-G16-C2A41BFC.md](cronica/C-SIGNAL-RETOMA-TABBED-DASHBOARD-20261201-G16-C2A41BFC.md). La transferencia de responsabilidad G15→G16 y la aprobación B/C se registran en `CONTROL-RESPONSABILIDAD.json` mediante actualización condicionada al blob observado y lectura de vuelta.
+
