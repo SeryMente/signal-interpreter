@@ -15,7 +15,10 @@ assert.match(bg,/var restoreMuted=availabilityMicrophoneMuted\(platformAvailabil
 assert.match(bg,/if\(restoreMuted===null\)restoreMuted=true/);
 assert.match(bg,/setMainClientMicrophoneMuted\(state\.callSourceTabId,restoreMuted,"call-ended-"\+platformAvailability,restoreMuted===false\)/);
 assert.match(bg,/var finalMuted=endMuteResult\.verified===true\?restoreMuted:true/);
-assert.match(bg,/var hotloadMuted=!activeCallTab\|\|hotloadState\.microphoneMuted===true;/);
+assert.match(bg,/function hasProtectedCallContext\(state\)/);
+assert.match(bg,/HOTLOAD_RELOAD_BLOCKED_PROTECTED_CALL_CONTEXT/);
+assert.match(bg,/policy: "no-page-injection-while-any-cloud-call-route-is-open"/);
+assert.doesNotMatch(bg,/var hotloadMuted=/);
 assert.match(bg,/chrome\.tabs\.create\(\{url:targetUrl,active:true\}\)/);
 assert.doesNotMatch(bg,/never-reapply-stale-mute-on-unmute-failure/);
 assert.match(mic,/function isMuted\(\) \{ return state\.muted === true; \}/);

@@ -11,6 +11,7 @@ on:
       - "tools/dashboard-navigation-test.mjs"
       - "tools/autoanswer-profile-overlay-regression-test.mjs"
       - "tools/transcription-disabled-regression-test.mjs"
+      - "tools/hotload-active-call-test.mjs"
       - "tools/portable-root-test.mjs"
       - "tools/microphone-preflight-test.mjs"
       - "tools/microphone-local-preflight-guard-test.mjs"
@@ -62,6 +63,8 @@ jobs:
         run: node tools/autoanswer-profile-overlay-regression-test.mjs
       - name: Transcription-disabled and Live Caption retirement regression
         run: node tools/transcription-disabled-regression-test.mjs
+      - name: Protect active and pending calls from extension hotload
+        run: node tools/hotload-active-call-test.mjs
       - name: Test local microphone preflight lifecycle
         run: node tools/microphone-preflight-test.mjs
       - name: Test local preflight isolation from outbound microphone mute
