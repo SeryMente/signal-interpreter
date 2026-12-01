@@ -1,31 +1,28 @@
 {
   "schemaVersion": 1,
-  "purpose": "Decouple observability ingestion and derived artifacts onto the observations data branch while keeping main PR-only for reviewed code and documentation.",
+  "purpose": "Port the operator-approved six-section tabbed dashboard to stable 0.10.53 main; open or reuse the dashboard tab from the extension icon while preserving existing controls, controllers, microphone safeguards, and Auto-Answer state.",
   "allowedPaths": [
     ".github/sprint-scope.json",
     ".github/workflows/extension-package.yml",
-    ".github/workflows/observability-audit.yml",
-    ".github/workflows/observability-build.yml",
-    ".github/workflows/observability-freshness.yml",
-    "docs/frentes/signal-interpreter/MAPA-VIVO.md",
-    "docs/frentes/signal-interpreter/REGISTRO-INCIDENCIAS.md",
-    "tools/observability-branch-config-test.mjs",
-    "tools/observability-model-context-access.mjs",
-    "tools/observability-relay-batch-test.mjs",
-    "tools/observability-relay/api/batch.js",
-    "tools/observability-relay/api/branch-config.mjs",
-    "tools/observability-relay/api/screenshot.js",
-    "tools/observability-screenshot-relay-test.mjs",
-    "tools/observability-static-audit.mjs"
+    "extension/action-router.js",
+    "extension/ui/dashboard-navigation.js",
+    "extension/ui/popup.css",
+    "extension/ui/popup.html",
+    "manifest.json",
+    "payload-sha256.json",
+    "tools/action-router-test.mjs",
+    "tools/dashboard-navigation-test.mjs",
+    "tools/portable-root-test.mjs"
   ],
   "criticalPathAuthorization": {
     "approved": true,
     "paths": [
-      ".github/sprint-scope.json"
+      ".github/sprint-scope.json",
+      "manifest.json"
     ],
     "approver": "1interprete1",
-    "approvedAt": "2026-11-29T23:09:51.212Z",
-    "approvalReference": "Explicit operator authorization for INC-006 migration to a dedicated observations data branch with PR-only main.",
-    "reason": "The operator authorized completing the main protection prerequisite; this declaration authorizes only this PR's scope manifest and does not alter Scope Lock policy enforcement."
+    "approvedAt": "2026-12-01T16:12:28Z",
+    "approvalReference": "REVISIÓN B/C APROBADA - ARQUITECTURA DEL TAB; LA RESPUESTA ES SIIII. Autorización documentada en G16: cc1b363073c6f77d99577405eb1efe6cb752f93b.",
+    "reason": "The operator explicitly approved that the extension icon open and reuse a dedicated tab for the six-section dashboard. This authorizes the required MV3 manifest action entrypoint change and this exact scope declaration only; it does not authorize unrelated Auto-Answer, call, audio, microphone, merge, deployment, or release changes."
   }
 }
