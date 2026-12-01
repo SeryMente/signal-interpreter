@@ -7,7 +7,7 @@ const version = "0.10.56";
 const fileTexts = Object.freeze({
   "INSTALAR.ps1": "if ($manifest.version -ne '0.10.56') { throw 'version' }",
   "PROBAR.ps1": "if ($manifest.version -ne '0.10.56') { throw 'version' }",
-  "INSTRUCCIONES-ENTREGA.txt": "CANDIDATA LOCAL 0.10.56",
+  "INSTRUCCIONES-ENTREGA.txt": "SIGNAL INTERPRETER — CANDIDATA LOCAL 0.10.56",
   "tools/verify-release-package.mjs": 'const expectedVersion = "0.10.56";',
 });
 const digest = bytes => createHash("sha256").update(bytes).digest("hex").toUpperCase();
@@ -44,9 +44,28 @@ test("matching version files and inventory pass", () => {
   assert.equal(result.inventoryVerified, 50);
 });
 
-test("old delivery-instruction version fails", () => {
+test("old current delivery-instruction declaration fails", () => {
   const input = createInput();
-  input.versionedFiles["INSTRUCCIONES-ENTREGA.txt"] = "CANDIDATA 0.10.38";
+  input.versionedFiles["INSTRUCCIONES-ENTREGA.txt"] = "SIGNAL INTERPRETER — CANDIDATA LOCAL 0.10.38";
+  const result = validateVersionConsistency(input);
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some(error => error.includes("INSTRUCCIONES-ENTREGA.txt version mismatch")));
+});
+
+test("historical delivery-instruction versions do not override current declaration", () => {
+  const input = createInput();
+  input.versionedFiles["INSTRUCCIONES-ENTREGA.txt"] =
+    "SIGNAL INTERPRETER — CANDIDATA LOCAL 0.10.56\n" +
+    "Historial: la versión 0.10.54 funcionó en Chrome.\n" +
+    "Instalación estable previa: 0.10.53.\n";
+  const result = validateVersionConsistency(input);
+  assert.equal(result.ok, true, result.errors.join("; "));
+});
+
+test("missing current delivery-instruction declaration fails closed", () => {
+  const input = createInput();
+  input.versionedFiles["INSTRUCCIONES-ENTREGA.txt"] =
+    "Paquete 0.10.56\nHistorial de versiones 0.10.54 y 0.10.53.";
   const result = validateVersionConsistency(input);
   assert.equal(result.ok, false);
   assert.ok(result.errors.some(error => error.includes("INSTRUCCIONES-ENTREGA.txt version mismatch")));

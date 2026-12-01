@@ -3,7 +3,8 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Signal Interpreter</title>
+    <title>Signal Interpreter — Centro de control</title>
+    <meta name="theme-color" content="#080c11">
     <link rel="icon" type="image/png" sizes="16x16" href="../icons/icon16.png">
     <link rel="stylesheet" href="popup.css">
   </head>
@@ -12,17 +13,17 @@
       <header class="appbar">
         <div>
           <span class="eyebrow">SIGNAL INTERPRETER</span>
-          <h1>Tu sesión, bajo control.</h1>
+          <h1>Tu sesiÃ³n, bajo control.</h1>
         </div>
-        <div class="header-actions"><span id="telemetryVersion" class="version">v—</span><button id="openLab" class="button secondary" type="button" title="Prueba local, sin llamadas">Probar</button></div>
+        <div class="header-actions"><span id="telemetryVersion" class="version">vâ€”</span><button id="openLab" class="button secondary" type="button" title="Prueba local, sin llamadas">Diagnóstico</button></div>
       </header>
 
       <section class="mic-card" aria-labelledby="mic-title">
         <div class="mic-head">
           <div>
             <span class="eyebrow">SEGURIDAD DE AUDIO</span>
-            <h2 id="mic-title">Micrófono</h2>
-            <p id="micStatus" class="status-line" aria-live="polite">Verificando estado…</p>
+            <h2 id="mic-title">MicrÃ³fono</h2>
+            <p id="micStatus" class="status-line" aria-live="polite">Verificando estadoâ€¦</p>
           </div>
           <button id="micToggle" class="mic-button" type="button" aria-pressed="false">
             <strong id="micToggleLabel">MIC ON</strong>
@@ -30,18 +31,18 @@
           </button>
         </div>
         <div class="safety-hints">
-          <div><kbd>Ctrl+Shift+.</kbd><span id="micShortcutStatus">Atajo de mute · comprobando asignación…</span></div>
-          <div><kbd>Ctrl+Shift+8</kbd><span id="overlayShortcutStatus">Atajo global de overlays · comprobando asignación…</span></div>
+          <div><kbd>Ctrl+Shift+.</kbd><span id="micShortcutStatus">Atajo de mute Â· comprobando asignaciÃ³nâ€¦</span></div>
+          <div><kbd>Ctrl+Shift+8</kbd><span id="overlayShortcutStatus">Atajo global de overlays Â· comprobando asignaciÃ³nâ€¦</span></div>
           <div><span class="mouse-hint">L + R</span><span>Izquierdo + derecho ~240 ms: <strong>silenciar</strong>.</span></div>
         </div>
       </section>
 
       <section class="tab-audio-preflight-card sub-card" aria-labelledby="tab-audio-preflight-title">
         <div class="sub-head">
-          <div><strong id="tab-audio-preflight-title">Prueba de salida de audio de esta pestaña</strong><small>Antes de llamar · tono sintético · sin micrófono ni envío</small></div>
+          <div><strong id="tab-audio-preflight-title">Prueba de salida de audio de esta pestaÃ±a</strong><small>Antes de llamar Â· tono sintÃ©tico Â· sin micrÃ³fono ni envÃ­o</small></div>
           <span id="tabAudioPreflightBadge" class="tab-audio-preflight-badge" data-state="idle">LISTO</span>
         </div>
-        <p id="tabAudioPreflightStatus" class="tab-audio-preflight-status" role="status" aria-live="polite">Abre My Profile o la pantalla de espera de Cloud Interpreter y mantén este panel abierto durante la prueba.</p>
+        <p id="tabAudioPreflightStatus" class="tab-audio-preflight-status" role="status" aria-live="polite">Abre My Profile o la pantalla de espera de Cloud Interpreter y mantÃ©n este panel abierto durante la prueba.</p>
         <div class="tab-audio-preflight-level">
           <meter id="tabAudioPreflightMeter" min="0" max="1" value="0">0%</meter>
           <output id="tabAudioPreflightLevel">0%</output>
@@ -51,15 +52,15 @@
           <button id="tabAudioPreflightStop" class="button secondary" type="button" disabled>Detener</button>
         </div>
         <div class="tab-audio-preflight-actions">
-          <button id="tabAudioPreflightHeard" class="button secondary" type="button" disabled>Sí, lo escuché</button>
-          <button id="tabAudioPreflightNotHeard" class="button secondary" type="button" disabled>No lo escuché</button>
+          <button id="tabAudioPreflightHeard" class="button secondary" type="button" disabled>SÃ­, lo escuchÃ©</button>
+          <button id="tabAudioPreflightNotHeard" class="button secondary" type="button" disabled>No lo escuchÃ©</button>
         </div>
-        <small class="tab-audio-preflight-note">Captura temporal de audio solo de la pestaña de perfil. Emite un tono local, lo mide y lo devuelve a los auriculares. No graba, almacena ni transmite audio. Se bloquea al detectar una llamada activa.</small>
+        <small class="tab-audio-preflight-note">Captura temporal de audio solo de la pestaÃ±a de perfil. Emite un tono local, lo mide y lo devuelve a los auriculares. No graba, almacena ni transmite audio. Se bloquea al detectar una llamada activa.</small>
       </section>
 
       <section class="mic-preflight-card sub-card" aria-labelledby="mic-preflight-title">
         <div class="sub-head">
-          <div><strong id="mic-preflight-title">Prueba local del micrófono</strong><small>Antes de iniciar llamadas · sin enviar audio</small></div>
+          <div><strong id="mic-preflight-title">Prueba local del micrÃ³fono</strong><small>Antes de iniciar llamadas Â· sin enviar audio</small></div>
           <span id="micPreflightBadge" class="mic-preflight-badge" data-state="idle">LISTO</span>
         </div>
         <p id="micPreflightStatus" class="mic-preflight-status" role="status" aria-live="polite">Comprueba tu dispositivo y habla para ver el nivel de entrada.</p>
@@ -68,7 +69,7 @@
           <output id="micPreflightLevel">0%</output>
         </div>
         <div class="mic-preflight-actions">
-          <button id="micPreflightStart" class="button secondary" type="button">Probar micrófono</button>
+          <button id="micPreflightStart" class="button secondary" type="button">Probar micrÃ³fono</button>
           <button id="micPreflightStop" class="button secondary" type="button" disabled>Detener prueba</button>
         </div>
         <small class="mic-preflight-note">Captura local de hasta 15 segundos. Se detiene al cerrar el panel. No cambia MIC OFF/ON de una llamada.</small>
@@ -76,18 +77,18 @@
 
       <section class="quick-controls" aria-label="Controles principales">
         <label class="control-row">
-          <span><strong>Estoy disponible</strong><small>Automático solo para llamadas telefónicas · vídeo manual</small></span>
+          <span><strong>Estoy disponible</strong><small>AutomÃ¡tico solo para llamadas telefÃ³nicas Â· vÃ­deo manual</small></span>
           <span class="switch"><input id="enabled" type="checkbox"><i></i></span>
         </label>
-        <label class="control-row"><span>Pausar al no usar teclado o ratón</span><select id="presenceIdleSeconds" aria-label="Límite de inactividad"><option value="">Elige un límite</option><option value="60">1 minuto</option><option value="180">3 minutos</option><option value="300">5 minutos</option><option value="600">10 minutos</option></select></label>
-        <p id="presenceStatus" role="status">Pausado · confirma disponibilidad</p>
-        <label class="control-row"><span><strong>Mostrar widget rápido en plataforma</strong><small>Control discreto en My Profile, Appointments y Statistics</small></span><span class="switch"><input id="showQuickAutoAnswerWidget" type="checkbox" checked><i></i></span></label>
+        <label class="control-row"><span>Pausar al no usar teclado o ratÃ³n</span><select id="presenceIdleSeconds" aria-label="LÃ­mite de inactividad"><option value="">Elige un lÃ­mite</option><option value="60">1 minuto</option><option value="180">3 minutos</option><option value="300">5 minutos</option><option value="600">10 minutos</option></select></label>
+        <p id="presenceStatus" role="status">Pausado Â· confirma disponibilidad</p>
+        <label class="control-row"><span><strong>Mostrar widget rÃ¡pido en plataforma</strong><small>Control discreto en My Profile, Appointments y Statistics</small></span><span class="switch"><input id="showQuickAutoAnswerWidget" type="checkbox" checked><i></i></span></label>
         <label class="control-row">
           <span><strong>Observador</strong><small>Observabilidad de Cloud Interpreter</small></span>
           <span class="switch"><input id="observation" type="checkbox"><i></i></span>
         </label>
         <label class="control-row">
-          <span><strong>Mostrar ambos overlays</strong><small>Oculta ganancias y subtítulos sin detener la llamada</small></span>
+          <span><strong>Mostrar ambos overlays</strong><small>Oculta ganancias y subtÃ­tulos sin detener la llamada</small></span>
           <span class="switch"><input id="overlaysGlobalEnabled" type="checkbox" checked><i></i></span>
         </label>
         <label class="control-row">
@@ -99,38 +100,38 @@
 
       <section class="sub-card caption-preferences" aria-labelledby="caption-preferences-title">
         <div class="sub-head">
-          <div><strong id="caption-preferences-title">Subtítulos en vivo</strong><small>Texto nativo · sin capturar audio</small></div>
+          <div><strong id="caption-preferences-title">SubtÃ­tulos en vivo</strong><small>Texto nativo Â· sin capturar audio</small></div>
           <label class="caption-enable"><input id="captionOverlayEnabled" type="checkbox" checked><span>Visible</span></label>
         </div>
-        <small class="caption-help">Live Caption de Chrome es la única fuente. Si Chrome deja de exponer texto, el panel te lo indicará.</small>
+        <small class="caption-help">Live Caption de Chrome es la Ãºnica fuente. Si Chrome deja de exponer texto, el panel te lo indicarÃ¡.</small>
         <label class="select-row" for="captionOverlayScope">
           <span>Visibilidad del overlay</span>
           <select id="captionOverlayScope">
-            <option value="source-only">Solo pestaña de origen</option>
-            <option value="all-tabs">Todas las pestañas web</option>
+            <option value="source-only">Solo pestaÃ±a de origen</option>
+            <option value="all-tabs">Todas las pestaÃ±as web</option>
           </select>
         </label>
-        <small class="caption-help">Desde el panel: mover, ajustar, copiar y buscar. «Auto» restaura su posición.</small>
+        <small class="caption-help">Desde el panel: mover, ajustar, copiar y buscar. Â«AutoÂ» restaura su posiciÃ³n.</small>
       </section>
 
       <section class="today-card">
-        <div class="section-heading"><div><span class="eyebrow">HOY</span><strong id="earningLabel">Ingreso estimado</strong></div><strong id="earningSummary">US$0.0000 · MX$0.0000</strong></div>
+        <div class="section-heading"><div><span class="eyebrow">HOY</span><strong id="earningLabel">Ingreso estimado</strong></div><strong id="earningSummary">US$0.0000 Â· MX$0.0000</strong></div>
         <div class="stats-grid">
           <div><span>Llamadas</span><b id="callsToday">0</b></div>
           <div><span>Perdidas</span><b id="missedToday">0</b></div>
           <div><span>Minutos</span><b id="minutesToday">0.0</b></div>
-          <div><span>USD/MXN</span><b id="exchangeRate">—</b></div>
+          <div><span>USD/MXN</span><b id="exchangeRate">â€”</b></div>
         </div>
-        <small id="exchangeMeta">Tasa automática</small>
+        <small id="exchangeMeta">Tasa automÃ¡tica</small>
       </section>
 
       <section class="publish-card" aria-labelledby="publish-title">
         <div class="section-heading">
-          <div><span class="eyebrow">OBSERVABILIDAD</span><strong id="publish-title">Últimos envíos</strong></div>
-          <span id="githubSyncStatus" class="state-pill">Comprobando…</span>
+          <div><span class="eyebrow">OBSERVABILIDAD</span><strong id="publish-title">Ãšltimos envÃ­os</strong></div>
+          <span id="githubSyncStatus" class="state-pill">Comprobandoâ€¦</span>
         </div>
         <div class="publish-list">
-          <div class="publish-row primary"><span>Automático</span><output id="lastAutomaticPublish">Nunca registrada</output></div>
+          <div class="publish-row primary"><span>AutomÃ¡tico</span><output id="lastAutomaticPublish">Nunca registrada</output></div>
           <div class="publish-row"><span>Manual</span><output id="lastManualPublish">Nunca registrada</output></div>
           <div class="publish-row"><span>Acceso del constructor</span><output id="lastModelContextAccess">No registrado</output></div>
         </div>
@@ -142,19 +143,19 @@
       </div>
 
       <details class="more">
-        <summary><span>Más controles</span><span id="telemetryCount">—</span></summary>
+        <summary><span>MÃ¡s controles</span><span id="telemetryCount">â€”</span></summary>
         <div class="more-body">
           <section class="sub-card">
-            <div class="sub-head"><div><strong>Acceso a Cloud Interpreter</strong><small>Usuario automático · contraseña manual</small></div></div>
+            <div class="sub-head"><div><strong>Acceso a Cloud Interpreter</strong><small>Usuario automÃ¡tico Â· contraseÃ±a manual</small></div></div>
             <label class="login-username-row" for="cloudInterpreterUsername">Usuario / email
               <input id="cloudInterpreterUsername" type="text" autocomplete="username" placeholder="Usuario o correo de acceso">
             </label>
-            <small>El usuario se guarda solo en este perfil de Chrome. La contraseña no se lee ni se guarda.</small>
+            <small>El usuario se guarda solo en este perfil de Chrome. La contraseÃ±a no se lee ni se guarda.</small>
           </section>
 
           <section class="sub-card">
-            <div class="sub-head"><div><strong>Transcripción</strong><small id="groqStatus">Live Caption nativo · sin clave</small></div></div>
-            <label class="select-row" hidden><span>Modelo histórico</span><select id="groqModel"><option value="whisper-large-v3-turbo">whisper-large-v3-turbo</option><option value="whisper-large-v3">whisper-large-v3</option></select></label>
+            <div class="sub-head"><div><strong>TranscripciÃ³n</strong><small id="groqStatus">Live Caption nativo Â· sin clave</small></div></div>
+            <label class="select-row" hidden><span>Modelo histÃ³rico</span><select id="groqModel"><option value="whisper-large-v3-turbo">whisper-large-v3-turbo</option><option value="whisper-large-v3">whisper-large-v3</option></select></label>
             <div class="sound-row">
               <button id="sound" class="button secondary">Probar sonido</button>
               <label class="volume-row"><span>Volumen <output id="volumeValue">80%</output></span><input id="volume" type="range" min="0" max="1" step="0.05"></label>
@@ -162,9 +163,9 @@
           </section>
 
           <section class="sub-card">
-            <div class="sub-head"><div><strong>Sesión</strong><small>Estado operativo actual</small></div></div>
+            <div class="sub-head"><div><strong>SesiÃ³n</strong><small>Estado operativo actual</small></div></div>
             <div class="timer-grid">
-              <div><span>Sesión</span><b id="sessionTimer">00:00:00</b></div>
+              <div><span>SesiÃ³n</span><b id="sessionTimer">00:00:00</b></div>
               <div><span>Online</span><b id="onlineTimer">00:00:00</b></div>
               <div><span>Llamada</span><b id="callTimer">00:00:00</b></div>
             </div>
@@ -175,29 +176,29 @@
               <div><span class="eyebrow">DATOS OFICIALES</span><small id="officialMeta">Cotejo con las pantallas de la plataforma</small></div>
               <button id="syncOfficial" class="button compact">Sincroniza</button>
             </div>
-            <div id="officialSummary"><small>Aún no hay datos oficiales sincronizados.</small></div>
+            <div id="officialSummary"><small>AÃºn no hay datos oficiales sincronizados.</small></div>
             <details class="official-details">
-              <summary><span>Ver detalle oficial</span><span>Statistics · Pre-Scheduled · Appointments</span></summary>
+              <summary><span>Ver detalle oficial</span><span>Statistics Â· Pre-Scheduled Â· Appointments</span></summary>
               <nav class="quick"><button data-open="logs" class="button secondary">Statistics</button><button data-open="logs/scheduled" class="button secondary">Pre-Scheduled</button><button data-open="appointments" class="button secondary">Appointments</button></nav>
               <button id="refresh" class="button secondary compact">Actualizar pantallas abiertas</button>
-              <div id="officialData"><small>Aún no hay pantallas sincronizadas.</small></div>
+              <div id="officialData"><small>AÃºn no hay pantallas sincronizadas.</small></div>
             </details>
           </section>
 
           <section class="sub-card">
-            <div class="sub-head"><div><strong>Observabilidad persistente</strong><small id="telemetryMeta">Preparando base persistente…</small></div></div>
-            <label class="mini-switch"><span>Red: ruta, estado y duración</span><input id="networkTelemetryEnabled" type="checkbox"></label>
+            <div class="sub-head"><div><strong>Observabilidad persistente</strong><small id="telemetryMeta">Preparando base persistenteâ€¦</small></div></div>
+            <label class="mini-switch"><span>Red: ruta, estado y duraciÃ³n</span><input id="networkTelemetryEnabled" type="checkbox"></label>
             <label class="mini-switch"><span>Rendimiento y salud de interfaz</span><input id="performanceTelemetryEnabled" type="checkbox"></label>
             <label class="mini-switch"><span>Interacciones sin valores escritos</span><input id="interactionTelemetryEnabled" type="checkbox"></label>
             <div class="telemetry-grid">
-              <label>RETENCIÓN<input id="telemetryRetentionDays" type="number" min="7" max="730" step="1"></label>
-              <label>MÁX. EVENTOS<input id="telemetryMaxEvents" type="number" min="1000" max="1000000" step="1000"></label>
+              <label>RETENCIÃ“N<input id="telemetryRetentionDays" type="number" min="7" max="730" step="1"></label>
+              <label>MÃX. EVENTOS<input id="telemetryMaxEvents" type="number" min="1000" max="1000000" step="1000"></label>
               <label>HEARTBEAT (S)<input id="telemetryHeartbeatSeconds" type="number" min="10" max="300" step="5"></label>
             </div>
           </section>
 
           <section class="sub-card sync-card">
-            <div class="sub-head"><div><strong>Sincronización remota</strong><small id="githubAuthInfo">Chrome → Vercel → GitHub Actions</small></div></div>
+            <div class="sub-head"><div><strong>SincronizaciÃ³n remota</strong><small id="githubAuthInfo">Chrome â†’ Vercel â†’ GitHub Actions</small></div></div>
             <button id="export" class="button secondary">Publicar observabilidad pendiente</button>
           </section>
 
@@ -212,6 +213,7 @@
     <script src="microphone-preflight.js"></script>
     <script src="tab-audio-preflight.js"></script>
     <script src="time-format.js"></script>
+    <script src="dashboard-navigation.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

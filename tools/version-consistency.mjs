@@ -33,9 +33,13 @@ export function validateVersionConsistency({ manifestText, versionedFiles, inven
       errors.push("Required version file is missing or unreadable: " + path);
       continue;
     }
-    const versions = [...new Set(content.match(/\b0\.\d+\.\d+\b/g) || [])];
+    // Keep historical release references in the delivery guide without
+    // treating them as active package declarations.
+    const versions = path === "INSTRUCCIONES-ENTREGA.txt"
+      ? [content.match(/^SIGNAL INTERPRETER\s+[—-]\s+CANDIDATA LOCAL\s+(\d+\.\d+\.\d+)\b/m)?.[1]].filter(Boolean)
+      : [...new Set(content.match(/\b0\.\d+\.\d+\b/g) || [])];
     if (versions.length !== 1 || versions[0] !== expectedVersion) {
-      errors.push(path + " version mismatch; expected only " + expectedVersion + ", found " + (versions.join(", ") || "NONE"));
+      errors.push(path + " version mismatch; expected current declaration " + expectedVersion + ", found " + (versions.join(", ") || "NONE"));
     }
   }
 
