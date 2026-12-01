@@ -34,7 +34,7 @@ function addSegment(e){
   var id=e.sessionId||activeSessionId;if(!id)return;
   var s=sessions.find(function(x){return x.id===id});if(!s)return;
   var seg=e.segment||e,text=String(seg.text||e.text||"").trim();if(!text)return;
-  var sid=seg.id||e.segmentId||("caption-"+Date.now());
+  var sid=seg.id||e.segmentId||("transcript-"+Date.now());
   var x={id:sid,speaker:seg.speaker||e.speaker||"UNKNOWN",role:seg.role||e.role||null,
     source:seg.source||e.source||"unknown",language:seg.language||e.language||"und",
     text:text,originalText:seg.originalText||seg.rawText||text,refinedText:seg.refinedText||null,
@@ -108,13 +108,6 @@ chrome.runtime.sendMessage({type:"GET_SIGNAL_INTERPRETER_STATE"}).then(function(
   if(s){
     if(Array.isArray(r.transcript))s.segments=r.transcript.slice(-100);
     applySession(s);
-    (r.captionHistory||[]).forEach(function(seg){
-      if(!seg||!seg.id||!seg.text)return;
-      var existing=(s.segments||[]).findIndex(function(x){return x.id===seg.id});
-      var row={id:seg.id,speaker:seg.speaker==="YO"?"YO":"CLIENTE",text:seg.text,timestamp:seg.timestamp,
-        source:seg.source,language:seg.language,originalText:seg.text,reason:seg.reason};
-      if(existing>=0)s.segments[existing]=Object.assign({},s.segments[existing],row);else s.segments=(s.segments||[]).concat(row);
-    });
     s.segments=SignalDialogue.sortSegments((s.segments||[]).slice(-200));items=s.segments.slice(-200);currentSession=s;recomputeSeen();
   }
   captureState=r.groq&&r.groq.status||"stopped";render();restoreBounds();

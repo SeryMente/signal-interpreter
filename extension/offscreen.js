@@ -44,10 +44,10 @@ chrome.runtime.onMessage.addListener(function(message,sender,sendResponse){
   if(message.type==="SIGNAL_SET_MICROPHONE_MUTED"){
     sendResponse({ok:true,verified:true,inactive:true,trackCount:0,muted:!!message.muted,captureScope:"transcription-temporarily-disabled"});return false;
   }
-  if(/^SIGNAL_START_|^SIGNAL_SET_CAPTION_PREVIEW$/.test(message.type)){
+  if(/^SIGNAL_START_/.test(message.type)){
     sendResponse({ok:false,reasonCode:"transcription-temporarily-disabled",error:"La captura y reproducción de audio de conversación están deshabilitadas."});return false;
   }
-  if(/^SIGNAL_STOP_|^SIGNAL_CALL_CAPTION_MIC_STOP$/.test(message.type)){
+  if(/^SIGNAL_STOP_/.test(message.type)){
     sendResponse({ok:true,active:false,enabled:false,started:false,tabEnabled:false,micEnabled:false});return false;
   }
   return false;
