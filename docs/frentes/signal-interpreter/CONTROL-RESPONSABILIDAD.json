@@ -112,15 +112,26 @@
       "evento_actualizacion": "SIGNAL-INTERPRETER-TRANSFER-20261201-G16-C2A41BFC"
     },
     "revision_objeto_observada": "docs/frentes/signal-interpreter/OBJETO-CANONICO.md en la misma rama documental; blob 477829b92d096fb7a88177e93aa3858cb860ccd7.",
-    "resultado_mutacion": "PERSISTENCIA_INICIADA_READBACK_PENDIENTE",
+    "resultado_mutacion": "COMMITTED_AND_READBACK_VERIFIED",
     "verificacion": {
-      "estado": "read_back_pending",
+      "estado": "read_back_verified",
       "readback_required": true,
-      "readback_verified": false,
-      "initial_commit_sha": "PENDIENTE",
-      "verified_blob_sha": "PENDIENTE",
-      "verified_at_utc": "PENDIENTE",
-      "method": "Releer CONTROL-RESPONSABILIDAD.json de la rama GitHub y cotejar literal, evento, titular anterior/nuevo, generación, UUIDv7, folio, SHA precondición y estado FOL1."
+      "readback_verified": true,
+      "initial_commit_sha": "cc1b363073c6f77d99577405eb1efe6cb752f93b",
+      "verified_blob_sha": "e39480153421282ff6ed04d2316ae03f8daf2aef",
+      "verified_at_utc": "2026-12-01T16:12:45.710Z",
+      "method": "GitHub Contents API read_file de la ruta canónica en la rama documental; se cotejaron blob, generación, titular nuevo/anterior, evento, autorización literal B/C, UUIDv7 local, folio SES y estado FOL1.",
+      "fields_verified": [
+        "G15 anterior registrado como SUSTITUIDO en propietario_anterior e historial_propietarios",
+        "G16 actual ACTIVO, agente_unico y modo AGENTE_UNICO",
+        "evento SIGNAL-INTERPRETER-TRANSFER-20261201-G16-C2A41BFC",
+        "autorización literal LA RESPUESTA ES SIIII",
+        "confirmación requerida REVISIÓN B/C APROBADA - ARQUITECTURA DEL TAB",
+        "UUIDv7 local versión 7 y variante RFC 9562",
+        "folio SES-20261201-C2A41BFC sin colisión observada en el control accesible",
+        "FOL1 continúa PREPARADA / NO ACTIVA; folio CV global no asignado",
+        "SHA precondición coincide con el blob leído antes de la actualización"
+      ]
     },
     "scope_limit": "Transferencia G15→G16. B/C aprueba la arquitectura del TAB; no aprueba base funcional 0.10.56, merge, aceptación de Chrome, llamadas/audio/captura, rearme Auto-Answer, deploy ni release."
   },
