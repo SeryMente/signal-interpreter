@@ -217,7 +217,7 @@ Esta actualización no cierra ni fusiona PRs. Antes de resolverlas se deben comp
 
 ### 10.5 Próximo trabajo técnico
 
-- Reconciliar una rama limpia con la punta actual de `main), comparando las PR #105, #106, #108 y #109 y preservando sus cambios no redundantes.
+- Reconciliar una rama limpia con la punta actual de `main`, comparando las PR #105, #106, #108 y #109 y preservando sus cambios no redundantes.
 - Extender los overlays de llamada y el resumen de ganancias dentro del contexto de llamada.
 - Implementar Transcripción con modo overlay flotante/redimensionable o TAB dedicado, con exclusión mutua.
 - Asegurar que el reload de extensión refresque solo la pestaña prellamada y nunca la ventana de llamada.
