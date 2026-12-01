@@ -2,6 +2,23 @@
 
 <!-- BEGIN_CANONICAL_CORE -->
 
+<!-- BEGIN_CORTE_VIGENTE_20261201_GROQ_WHISPER -->
+## Corte vigente de continuidad · 2026-12-01 · Groq Whisper y aislamiento acústico
+
+La retoma más reciente está en [Crónica Groq Whisper y aislamiento acústico](cronica/C-SIGNAL-RETOMA-GROQ-WHISPER-20261201-1615.md). Se leyó completo el export local `ChatGPT-SI-20261201-1615.md` (674 líneas); el transcript original permanece local y no se publica.
+
+- **Línea estable:** `main/manifest.json` declara **0.10.53**; todavía carga `live-caption-core.js` y `live-caption-overlay.js`, y mantiene `nativeMessaging`/ `tabCapture`. No declarar retirada completa de Live Caption en `main`.
+- **Candidata:** PR [#110](https://github.com/SeryMente/signal-interpreter/pull/110), 0.10.55, HEAD `771cee989af8d26f434196c2c3e5834c924f9fa9`, abierta/no fusionada/mergeable al momento de consulta. Su manifiesto no carga Live Caption ni conserva `nativeMessaging`, pero mantiene `tabCapture`; se debe auditar ese permiso y la purga del resto de archivos/inventarios.
+- **Overlays:** Earnings y Transcripción tienen controles separados dentro de la llamada. Transcripción alterna de forma excluyente entre panel flotante redimensionable y TAB dedicado. La superficie `/call/` queda protegida frente a refresh/navegación/reemplazo/cierre; hotload se difiere ante llamada activa, pendiente, finalización, ruta abierta o estado incierto.
+- **Groq Whisper:** existe cliente y prueba unitaria simulada, pero no hay fuente de audio autorizada conectada, captura conversacional, envío continuo ni transcripción en vivo. La interfaz de 0.10.55 sigue siendo presentación de sesiones históricas/notas, no ASR en tiempo real.
+- **Invariante crítico:** la transcripción es secundaria. Si falla, se congestiona o agota recursos, se descarta transcripción; jamás se bloquea, altera, retrasa ni reencamina el audio original que recibe el intérprete o el cliente.
+- **Prioridad técnica:** diseñar una fuente independiente para cada dirección de audio. WASAPI Process Loopback es solo una hipótesis para el audio renderizado; no prueba captura de la voz saliente del intérprete ni está aprobado/implementado. Después diseñar cola acotada, procesamiento asíncrono, reconstrucción temporal y atribución por canal, y medir aislamiento antes de activar.
+- **PRs observadas:** #105 abierta/no mergeable; #106 abierta/mergeable pero basada en feature 0.10.56; #107 documental abierta/no mergeable; #108 y #109 cerradas sin merge; #110 abierta/mergeable. No se modificó el estado de ninguna PR.
+
+Este corte registra tareas técnicas, no autoriza captura, llamada real, prueba acústica, Chrome, API Groq con audio, merge, deploy o release. Tampoco actualiza `CONTROL-RESPONSABILIDAD.json` ni otros registros de gobernanza.
+
+<!-- END_CORTE_VIGENTE_20261201_GROQ_WHISPER -->
+
 <!-- BEGIN_CORTE_VIGENTE_20261129 -->
 ## Corte vigente de continuidad · Sprint 2A · 2026-11-29
 
