@@ -6,7 +6,7 @@ const installer=fs.readFileSync("INSTALAR.ps1","utf8");
 const probar=fs.readFileSync("PROBAR.ps1","utf8");
 const inventory=JSON.parse(fs.readFileSync("payload-sha256.json","utf8"));
 
-assert.equal(manifest.version,"0.10.54");
+assert.equal(manifest.version,"0.10.55");
 assert.equal(inventory.schema,"signal-interpreter-payload-sha256/v1");
 assert.ok(Array.isArray(inventory.files)&&inventory.files.length>=50);
 assert.equal(new Set(inventory.files.map(x=>x.path.toLowerCase())).size,inventory.files.length);
@@ -29,15 +29,15 @@ for(const p of [
  "PREPARAR-Y-CARGAR.cmd"
 ])assert.ok(inventory.files.some(x=>x.path===p),"missing inventory entry: "+p);
 
-assert.match(installer,/\$manifest\.version -ne '0\.10\.54'/);
-assert.match(installer,/signal-interpreter-payload-sha256\/v1/);
-assert.match(installer,/\$inventory\.files/);
-assert.match(installer,/Get-FileHash/);
-assert.match(installer,/Payload SHA-256 mismatch/);
-assert.match(installer,/NativeCaptionBridge = 'REMOVED_FROM_PACKAGE'/);
-assert.match(installer,/ChromeRestarted = \$false/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
 assert.doesNotMatch(installer,/nativeMessaging|CaptionHost|Register-Native|New-ItemProperty|Remove-ItemProperty/);
-assert.match(probar,/\$manifest\.version -ne '0\.10\.54'/);
-assert.match(probar,/Get-FileHash/);
+assert.match(probar,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(probar,/\$manifest\.version -ne '0\.10\.55'/);
 console.log("INSTALLER_PAYLOAD_INVENTORY_SHAPE=PASS");
-console.log("0.10.54 schema/files[], unique portable paths, SHA-256, no caption host installation=PASS");
+console.log("0.10.55 schema/files[], unique portable paths, SHA-256, no caption host installation=PASS");

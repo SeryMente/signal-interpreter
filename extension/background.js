@@ -2844,7 +2844,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
           record("EXTENSION_MICROPHONE_PRECALL_OUTPUT_VERIFY_ERROR",{
             desired:desired,source:source||"unknown",tabId:controlTab.id,error:preCallOutput&&preCallOutput.error||"verification-failed"
           },"error","microphone");
-          return {ok:false,muted:true,requestedMuted:desired,verified:false,outputMuted:true,error:preCallOutput&&preCallOutput.error||"No se pudo verificar el micrÃ³fono en la pestaÃ±a activa."};
+          return {ok:false,muted:true,requestedMuted:desired,verified:false,outputMuted:true,error:preCallOutput&&preCallOutput.error||"No se pudo verificar el micrÃ³fono en la pestana activa."};
         }
         state.microphoneMuted=desired;
         state.microphoneMuteRequested=desired;
@@ -3104,6 +3104,61 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
         session:activation.session||signalSessionCopy(session,true),audio:null,capture:activation};
     }catch(error){return{ok:false,error:String(error)}}
   }
+  async function associateTranscriptTabWithCall(sourceTabId, response, requestedCallId) {
+    if (!response || response.ok !== true || !Number.isFinite(Number(response.tabId))) return null;
+    var sourceTab = await chrome.tabs.get(Number(sourceTabId)).catch(function () { return null; });
+    if (!sourceTab || !isAuthorizedCloudUrl(sourceTab.url) || !isCloudCallUrl(sourceTab.url)) return null;
+    var routeMatch = new URL(sourceTab.url).pathname.match(/^\/call\/([^/?#]+)\/?$/);
+    if (!routeMatch) return null;
+    var callId = String(requestedCallId || routeMatch[1]);
+    if (!callId || callId !== routeMatch[1]) return null;
+    var presentation = {
+      schema: 1, mode: "dedicated-tab", callId: callId,
+      sourceTabId: Number(sourceTabId), tabId: Number(response.tabId),
+      updatedAt: iso()
+    };
+    await chrome.storage.local.set({ effectifTranscriptPresentation: presentation });
+    recordSignalDiagnostic("SIGNAL_TRANSCRIPT_PRESENTATION_MOVED_TO_TAB", {
+      callId: callId, sourceTabId: Number(sourceTabId), tabId: Number(response.tabId),
+      policy: "exclusive-dedicated-tab-no-in-call-transcript-panel"
+    });
+    return presentation;
+  }
+  async function getTranscriptPresentationForSender(sender) {
+    var stored = await chrome.storage.local.get(["effectifTranscriptPresentation", "effectifState"]);
+    var presentation = stored.effectifTranscriptPresentation || {};
+    var state = stored.effectifState || {};
+    var senderTabId = sender && sender.tab ? Number(sender.tab.id) : NaN;
+    var isDedicatedTab = presentation.mode === "dedicated-tab" &&
+      Number.isFinite(senderTabId) && Number(presentation.tabId) === senderTabId;
+    var activeCall = isDedicatedTab && state.callId === presentation.callId &&
+      !!(state.callId && state.callStartedAt);
+    return {
+      ok: true, mode: presentation.mode || "in-call-overlay",
+      inCall: activeCall,
+      callId: presentation.callId || null,
+      sourceTabId: presentation.sourceTabId == null ? null : Number(presentation.sourceTabId),
+      tabId: presentation.tabId == null ? null : Number(presentation.tabId)
+    };
+  }
+  chrome.tabs.onRemoved.addListener(function (tabId) {
+    chrome.storage.local.get(["effectifTranscriptPresentation"]).then(function (stored) {
+      var current = stored.effectifTranscriptPresentation || {};
+      if (current.mode !== "dedicated-tab" || Number(current.tabId) !== Number(tabId)) return;
+      var next = {
+        schema: 1, mode: "in-call-overlay", callId: current.callId || null,
+        sourceTabId: current.sourceTabId == null ? null : Number(current.sourceTabId),
+        tabId: null, updatedAt: iso(), reason: "dedicated-tab-closed"
+      };
+      return chrome.storage.local.set({ effectifTranscriptPresentation: next }).then(function () {
+        recordSignalDiagnostic("SIGNAL_TRANSCRIPT_PRESENTATION_RETURNED_TO_CALL", {
+          callId: next.callId, sourceTabId: next.sourceTabId, reason: "dedicated-tab-closed"
+        });
+      });
+    }).catch(function (error) {
+      recordSignalDiagnostic("SIGNAL_TRANSCRIPT_TAB_CLOSE_SYNC_ERROR", { tabId: Number(tabId), error: String(error) }, "warn");
+    });
+  });
   signalGroqQueue=Promise.resolve();
   chrome.tabs.onActivated.addListener(function (activeInfo) {
     refreshActionIndicator(activeInfo.tabId).catch(function () {});
@@ -3251,15 +3306,119 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTION_PREVIEW_CHUNK") { handleGroqCaptionPreviewChunk(message); return false; }
     if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTURE_STATUS") { record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", {reasonCode:"transcription-temporarily-disabled",captureScope:"transcription-temporarily-disabled"}, "warn", "caption"); return false; }
     if (message.type === "OPEN_SIGNAL_LIVE_WINDOW") {
+      (async function(){
       var liveTabId=message.tabId!=null?message.tabId:(sender&&sender.tab?sender.tab.id:null);
       var liveSourceUrl=message.sourceUrl||(sender&&sender.tab&&sender.tab.url)||"";
       var liveSourceTitle=message.sourceTitle||(sender&&sender.tab&&sender.tab.title)||"";
       recordSignalDiagnostic("SIGNAL_CONSOLE_OPEN_REQUESTED",{tabId:liveTabId,sourceUrl:liveSourceUrl,hasSuppliedStream:!!message.audioStreamId});
-      openSignalLiveWindow(message.audioStreamId||null,liveTabId,liveSourceUrl,liveSourceTitle).then(function(response){
-        if(response&&response.ok)recordSignalDiagnostic("SIGNAL_CONSOLE_OPENED",{tabId:response.tabId,windowId:response.windowId,sourceUrl:liveSourceUrl,reused:!!response.reused,sessionId:response.session&&response.session.id||null,audioOk:false});
-        else recordSignalDiagnostic("SIGNAL_CONSOLE_OPEN_ERROR",{tabId:liveTabId,error:response&&response.error||"unknown"},"error");
+      var pendingPresentation = null;
+      if (message.callId && Number.isFinite(Number(liveTabId))) {
+        var sourceTabForSwitch = await chrome.tabs.get(Number(liveTabId)).catch(function(){return null;});
+        var routeForSwitch = sourceTabForSwitch && isAuthorizedCloudUrl(sourceTabForSwitch.url) && isCloudCallUrl(sourceTabForSwitch.url)
+          ? new URL(sourceTabForSwitch.url).pathname.match(/^\/call\/([^/?#]+)\/?$/) : null;
+        var callStateForSwitch = await chrome.storage.local.get(["effectifState"]).catch(function(){return {};});
+        var activeCallForSwitch = callStateForSwitch && callStateForSwitch.effectifState || {};
+        if (routeForSwitch && routeForSwitch[1] === String(message.callId) &&
+            activeCallForSwitch.callId === String(message.callId) && activeCallForSwitch.callStartedAt) {
+          pendingPresentation = {
+            schema: 1, mode: "switching-to-tab", callId: String(message.callId),
+            sourceTabId: Number(liveTabId), tabId: null, updatedAt: iso(),
+            reason: "operator-moving-transcription-to-tab"
+          };
+          await chrome.storage.local.set({effectifTranscriptPresentation:pendingPresentation});
+        }
+      }
+      openSignalLiveWindow(message.audioStreamId||null,liveTabId,liveSourceUrl,liveSourceTitle).then(async function(response){
+        if(response&&response.ok) {
+          var presentation = await associateTranscriptTabWithCall(liveTabId, response, message.callId || null).catch(function(error){
+            recordSignalDiagnostic("SIGNAL_TRANSCRIPT_PRESENTATION_ASSOCIATION_ERROR",{tabId:liveTabId,error:String(error)},"warn");
+            return null;
+          });
+          if(pendingPresentation && !presentation) {
+            await chrome.storage.local.set({effectifTranscriptPresentation:{
+              schema:1,mode:"in-call-overlay",callId:pendingPresentation.callId,
+              sourceTabId:pendingPresentation.sourceTabId,tabId:null,updatedAt:iso(),
+              reason:"dedicated-tab-association-failed"
+            }}).catch(function(){});
+          }
+          if(presentation) response.presentationMode = presentation.mode;
+          recordSignalDiagnostic("SIGNAL_CONSOLE_OPENED",{tabId:response.tabId,windowId:response.windowId,sourceUrl:liveSourceUrl,reused:!!response.reused,sessionId:response.session&&response.session.id||null,audioOk:false,presentationMode:presentation&&presentation.mode||"history-only"});
+        } else {
+          if(pendingPresentation) {
+            await chrome.storage.local.set({effectifTranscriptPresentation:{
+              schema:1,mode:"in-call-overlay",callId:pendingPresentation.callId,
+              sourceTabId:pendingPresentation.sourceTabId,tabId:null,updatedAt:iso(),
+              reason:"dedicated-tab-open-failed"
+            }}).catch(function(){});
+          }
+          recordSignalDiagnostic("SIGNAL_CONSOLE_OPEN_ERROR",{tabId:liveTabId,error:response&&response.error||"unknown"},"error");
+        }
         sendResponse(response);
-      }).catch(function(error){recordSignalDiagnostic("SIGNAL_CONSOLE_OPEN_EXCEPTION",{tabId:liveTabId,error:String(error)},"error");sendResponse({ok:false,error:String(error)});});
+      }).catch(async function(error){
+        if(pendingPresentation) {
+          await chrome.storage.local.set({effectifTranscriptPresentation:{
+            schema:1,mode:"in-call-overlay",callId:pendingPresentation.callId,
+            sourceTabId:pendingPresentation.sourceTabId,tabId:null,updatedAt:iso(),
+            reason:"dedicated-tab-open-exception"
+          }}).catch(function(){});
+        }
+        recordSignalDiagnostic("SIGNAL_CONSOLE_OPEN_EXCEPTION",{tabId:liveTabId,error:String(error)},"error");
+        sendResponse({ok:false,error:String(error)});
+      });
+      })().catch(function(error){
+        recordSignalDiagnostic("SIGNAL_CONSOLE_OPEN_PREFLIGHT_ERROR",{error:String(error)},"error");
+        sendResponse({ok:false,error:String(error)});
+      });
+      return true;
+    }
+    if (message.type === "GET_SIGNAL_TRANSCRIPT_PRESENTATION") {
+      getTranscriptPresentationForSender(sender).then(sendResponse).catch(function(error){
+        sendResponse({ok:false,inCall:false,error:String(error)});
+      });
+      return true;
+    }
+    if (message.type === "FOCUS_SIGNAL_TRANSCRIPT_TAB") {
+      chrome.storage.local.get(["effectifTranscriptPresentation"]).then(async function(stored){
+        var presentation=stored.effectifTranscriptPresentation||{};
+        if(presentation.mode!=="dedicated-tab" || (message.callId && presentation.callId!==message.callId)) {
+          sendResponse({ok:false,error:"No hay un TAB de Transcripcion asociado a esta llamada."});return;
+        }
+        var tab=await chrome.tabs.get(Number(presentation.tabId)).catch(function(){return null;});
+        if(!tab || !String(tab.url||"").startsWith(chrome.runtime.getURL(extensionResource("ui/live.html")))) {
+          sendResponse({ok:false,error:"El TAB de Transcripcion ya no esta disponible."});return;
+        }
+        await chrome.tabs.update(tab.id,{active:true});
+        if(tab.windowId!=null)await chrome.windows.update(tab.windowId,{focused:true}).catch(function(){});
+        sendResponse({ok:true,tabId:tab.id});
+      }).catch(function(error){sendResponse({ok:false,error:String(error)});});
+      return true;
+    }
+    if (message.type === "SIGNAL_TRANSCRIPT_RETURN_TO_OVERLAY") {
+      (async function(){
+        var stored=await chrome.storage.local.get(["effectifTranscriptPresentation","effectifState"]);
+        var presentation=stored.effectifTranscriptPresentation||{},state=stored.effectifState||{};
+        var senderTabId=sender&&sender.tab?Number(sender.tab.id):NaN;
+        if(presentation.mode!=="dedicated-tab" || !Number.isFinite(senderTabId) || Number(presentation.tabId)!==senderTabId) {
+          sendResponse({ok:false,error:"Este TAB no controla la presentacion de Transcripcion."});return;
+        }
+        var sourceTab=await chrome.tabs.get(Number(presentation.sourceTabId)).catch(function(){return null;});
+        var routeMatch=sourceTab&&isAuthorizedCloudUrl(sourceTab.url)&&isCloudCallUrl(sourceTab.url)
+          ? new URL(sourceTab.url).pathname.match(new RegExp("^/call/([^/?#]+)/?$")) : null;
+        if(!sourceTab || !routeMatch || routeMatch[1]!==presentation.callId ||
+           state.callId!==presentation.callId || !state.callStartedAt) {
+          sendResponse({ok:false,error:"La llamada ya no esta activa; el historial permanece en esta pestana."});return;
+        }
+        var switching={schema:1,mode:"switching-to-call",callId:presentation.callId,
+          sourceTabId:Number(presentation.sourceTabId),tabId:null,updatedAt:iso(),reason:"operator-returning-to-call"};
+        await chrome.storage.local.set({effectifTranscriptPresentation:switching});
+        await chrome.tabs.remove(senderTabId).catch(function(){});
+        var next={schema:1,mode:"in-call-overlay",callId:presentation.callId,
+          sourceTabId:Number(presentation.sourceTabId),tabId:null,updatedAt:iso(),reason:"operator-returned-to-call"};
+        await chrome.storage.local.set({effectifTranscriptPresentation:next});
+        await chrome.tabs.update(Number(presentation.sourceTabId),{active:true});
+        if(sourceTab.windowId!=null)await chrome.windows.update(sourceTab.windowId,{focused:true}).catch(function(){});
+        sendResponse({ok:true,mode:"in-call-overlay",callId:presentation.callId});
+      })().catch(function(error){sendResponse({ok:false,error:String(error)});});
       return true;
     }
     if (message.type === "ACTIVATE_SIGNAL_SESSION") { activateSignalSession(message.sessionId,null).then(sendResponse);return true; }

@@ -5,7 +5,7 @@ const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
 const background = fs.readFileSync("extension/background.js", "utf8");
 const offscreen = fs.readFileSync("extension/offscreen.js", "utf8");
 
-assert.equal(manifest.version, "0.10.54");
+assert.equal(manifest.version, "0.10.55");
 
 const scheduler = background.slice(
   background.indexOf("async function scheduleSafeRuntimeReload"),

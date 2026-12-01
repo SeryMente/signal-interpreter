@@ -50,7 +50,38 @@ function addSegment(e){
 function handle(e){if(!e||!e.type)return;if(e.type==="signal.session.active"||e.type==="signal.session.updated"){var incoming=e.session?normalizeSession(e.session):null;if(incoming)upsertSession(incoming);activeSessionId=e.sessionId||activeSessionId;var s=sessions.find(function(x){return x.id===activeSessionId});if(s)applySession(s);return}if(e.type==="signal.session.deleted"){sessions=sessions.filter(function(s){return s.id!==e.sessionId});activeSessionId=e.activeSessionId||null;var next=sessions.find(function(s){return s.id===activeSessionId});if(next)applySession(next);else{currentSession=null;items=[];render()}return}if(e.type==="signal.groq.status"){captureState=e.status||"stopped";render();return}if(e.type==="signal.transcript.segment"){addSegment(e);return}if(e.type==="signal.transcript.clear"){if(e.sessionId===activeSessionId){items=[];if(currentSession)currentSession.segments=[];render()}return}}
 async function capture(){return{ok:false,error:"La captura de transcripción está desactivada temporalmente."}}
 
-function exportDiagnostic(){Promise.all([KhoraTelemetryDB.getEvents(),KhoraTelemetryDB.stats(),chrome.storage.local.get(["effectifObservabilityExport"])]).then(function(rs){var log=rs[0]||[];var latest=rs[2].effectifObservabilityExport||{};var payload={schema:"signal-interpreter-diagnostic/v5",exportedAt:new Date().toISOString(),extensionVersion:chrome.runtime.getManifest().version,captureScope:"disabled",rawTranscriptIncluded:false,rawAudioIncluded:false,eventsCount:log.length,events:log.map(function(e){var p=e.payload||{};return{action:/^[A-Z0-9_]+$/.test(e.action||"")?e.action:"UNKNOWN",timestamp:e.timestamp,level:/^(info|warn|error)$/.test(e.level||"")?e.level:"info",reasonCode:/^[a-z0-9-]{1,100}$/.test(p.reasonCode||"")?p.reasonCode:null};}),lastExport:{status:latest.status||null,ackedSequence:Number(latest.ackedSequence||0)}};var b=new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}),u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download="signal-interpreter-metadata-"+new Date().toISOString().replace(/[:.]/g,"-")+".json";a.click();setTimeout(function(){URL.revokeObjectURL(u)},2000);}).catch(function(){$("groqText").textContent="Error de exportación";});}
+var returnToCallButton=$("returnToCallOverlay");
+if(returnToCallButton){
+  returnToCallButton.hidden=true;
+  returnToCallButton.onclick=function(){
+    returnToCallButton.disabled=true;
+    chrome.runtime.sendMessage({type:"SIGNAL_TRANSCRIPT_RETURN_TO_OVERLAY"}).then(function(response){
+      if(!response||response.ok!==true){
+        returnToCallButton.disabled=false;
+        $("groqText").textContent=String(response&&response.error||"No se pudo volver a la llamada");
+      }
+    }).catch(function(error){
+      returnToCallButton.disabled=false;
+      $("groqText").textContent=String(error);
+    });
+  };
+  function refreshReturnToCallAvailability(){
+    chrome.runtime.sendMessage({type:"GET_SIGNAL_TRANSCRIPT_PRESENTATION"}).then(function(response){
+      if(response&&response.ok&&response.inCall===true){
+        returnToCallButton.hidden=false;
+        returnToCallButton.title="La Transcripcion esta en este TAB. Pulsa para cerrar el TAB y volver al overlay de la llamada.";
+      }else{
+        returnToCallButton.hidden=true;
+      }
+    }).catch(function(){returnToCallButton.hidden=true;});
+  }
+  refreshReturnToCallAvailability();
+  chrome.storage.onChanged.addListener(function(changes,area){
+    if(area==="local" && (changes.effectifState || changes.effectifTranscriptPresentation)){
+      refreshReturnToCallAvailability();
+    }
+  });
+}function exportDiagnostic(){Promise.all([KhoraTelemetryDB.getEvents(),KhoraTelemetryDB.stats(),chrome.storage.local.get(["effectifObservabilityExport"])]).then(function(rs){var log=rs[0]||[];var latest=rs[2].effectifObservabilityExport||{};var payload={schema:"signal-interpreter-diagnostic/v5",exportedAt:new Date().toISOString(),extensionVersion:chrome.runtime.getManifest().version,captureScope:"disabled",rawTranscriptIncluded:false,rawAudioIncluded:false,eventsCount:log.length,events:log.map(function(e){var p=e.payload||{};return{action:/^[A-Z0-9_]+$/.test(e.action||"")?e.action:"UNKNOWN",timestamp:e.timestamp,level:/^(info|warn|error)$/.test(e.level||"")?e.level:"info",reasonCode:/^[a-z0-9-]{1,100}$/.test(p.reasonCode||"")?p.reasonCode:null};}),lastExport:{status:latest.status||null,ackedSequence:Number(latest.ackedSequence||0)}};var b=new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}),u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download="signal-interpreter-metadata-"+new Date().toISOString().replace(/[:.]/g,"-")+".json";a.click();setTimeout(function(){URL.revokeObjectURL(u)},2000);}).catch(function(){$("groqText").textContent="Error de exportación";});}
 function setView(v){view=v;persistSessionPatch({view:v},true);render()}
 function applySize(name){var x=sizes[name];if(!x)return;chrome.windows.getCurrent().then(function(w){return chrome.windows.update(w.id,x)}).catch(function(){})}
 function saveBounds(){chrome.windows.getCurrent().then(function(w){localStorage.setItem("signalLiveBounds",JSON.stringify({left:w.left,top:w.top,width:w.width,height:w.height,state:w.state}))}).catch(function(){})}

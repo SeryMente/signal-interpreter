@@ -8,7 +8,7 @@ const popupHtml=fs.readFileSync("extension/ui/popup.html","utf8");
 const popupJs=fs.readFileSync("extension/ui/popup.js","utf8");
 const navigation=fs.readFileSync("extension/ui/dashboard-navigation.js","utf8");
 const earnings=fs.readFileSync("extension/content.js","utf8");
-assert.equal(manifest.version,"0.10.54");
+assert.equal(manifest.version,"0.10.55");
 const entries=manifest.content_scripts.filter(x=>x.js?.includes("extension/quick-autoanswer-widget.js"));
 assert.equal(entries.length,1);
 assert.deepEqual(entries[0].matches,["https://app.cloudinterpreter.com/profile/*"]);

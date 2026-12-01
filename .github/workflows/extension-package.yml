@@ -12,6 +12,7 @@ on:
       - "tools/autoanswer-profile-overlay-regression-test.mjs"
       - "tools/transcription-disabled-regression-test.mjs"
       - "tools/hotload-active-call-test.mjs"
+      - "tools/in-call-overlays-regression-test.mjs"
       - "tools/portable-root-test.mjs"
       - "tools/microphone-preflight-test.mjs"
       - "tools/microphone-local-preflight-guard-test.mjs"
@@ -65,6 +66,8 @@ jobs:
         run: node tools/transcription-disabled-regression-test.mjs
       - name: Protect active and pending calls from extension hotload
         run: node tools/hotload-active-call-test.mjs
+      - name: In-call overlay controls and exclusive transcript presentation
+        run: node tools/in-call-overlays-regression-test.mjs
       - name: Test local microphone preflight lifecycle
         run: node tools/microphone-preflight-test.mjs
       - name: Test local preflight isolation from outbound microphone mute
@@ -91,7 +94,7 @@ jobs:
           import path from 'node:path';
           const dest = 'dist/SignalInterpreter';
           const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
-          if (manifest.version !== '0.10.54') throw new Error('Unexpected package version');
+          if (manifest.version !== '0.10.55') throw new Error('Unexpected package version');
           const inventory = JSON.parse(fs.readFileSync('payload-sha256.json', 'utf8'));
           const entries = inventory.files || inventory;
           if (!Array.isArray(entries) || entries.length < 50) throw new Error('Expected at least 50 inventoried payload files');
