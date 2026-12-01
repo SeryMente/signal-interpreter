@@ -176,3 +176,52 @@ Se inspeccionó `C:\Users\fila4\Desktop\SeryMente\signal-interpreter`. El worktr
 - Main de Signal Interpreter: SHA observado `dfd59af089a13bd78b0b405a370cfa676f139f83`; versión 0.10.53 según `manifest.json`.
 - Rama documental de esta retoma: `docs/signal-interpreter-retoma-g16-approval-20261201`.
 
+## 10. Feedback de overlays de llamada, transcripción exclusiva y reload seguro · 2026-12-01
+
+### 10.1 Fuente
+
+Se leyó completo por RDC `C:\\Users\\fila4\\Downloads\\ChatGPT-SI-20261201-1349.md` (1,361 líneas) desde el equipo `PC10RCIF4EI4`. El export original permanece en Downloads; no se copió su contenido íntegro a GitHub.
+
+### 10.2 Requisitos que cambian la aceptación de la candidata
+
+El operador informa que la versión candidata 0.10.54 aún no satisface la experiencia esperada:
+
+- Falta el control de overlays dentro de la llamada.
+- El resumen de ganancias también debe mostrarse dentro de la llamada.
+- Debe existir control del overlay de Transcripción.
+- La transcripción puede estar dentro de la llamada como ventana flotante arrastrable y redimensionable desde bordes/esquinas, o moverse mediante un botón a un TAB dedicado.
+- Overlay y TAB de transcripción son modos mutuamente excluyentes; jamás deben presentarse simultáneamente.
+- La ventana/superficie de llamada es protegida: nunca puede refrescarse, navegarse, reemplazarse, cerrarse ni alterarse por la extensión o por la gestión de overlays.
+- Al recargar la extensión, si no hay llamada activa ni pendiente, debe actualizarse la pestaña de Cloud Interpreter en prellamada para que se vuelva a materializar la integración y sus overlays.
+- El cambio debe preservar todos los candados existentes y evitar regresiones.
+- Debe realizarse housekeeping de las PR pendientes, conservando cualquier cambio único y evitando duplicidades antes de entregar.
+
+### 10.3 Reglas técnicas de seguridad
+
+1. Detección de llamada activa/pendiente fail-closed; estado desconocido significa ventana protegida.
+2. La recarga de extensión solo puede provocar refresh de Cloud Interpreter cuando el estado confirma que no hay llamada activa ni pendiente.
+3. Si existe llamada, llamada pendiente o incertidumbre, se bloquea el refresh y se difiere hasta confirmar un estado seguro.
+4. La presentación overlay debe ser una capa de extensión desacoplada del DOM y controles centrales de llamada. No se manipulan handlers, streams, audio, micrófono ni cálculos de ganancias.
+5. El selector de modo de transcripción debe garantizar exclusión mutua entre `in-call-overlay` y `dedicated-tab`, sin duplicar ni reiniciar la fuente/sesión.
+6. Si no puede demostrarse que montar o mover el overlay es no invasivo, se omite el overlay; nunca se arriesga la llamada.
+
+### 10.4 Housekeeping de PRs: fotografía observada
+
+- #105: abierta, no fusionada, `mergeable=false`.
+- #106: abierta, no fusionada, `mergeable=true`, pero basada en la rama de feature 0.10.56 y no directamente en `main`.
+- #107: documental, abierta, no fusionada, `mergeable=true`; esta crónica y el objeto canónico se actualizan dentro de ella.
+- #108: abierta, no fusionada, `mergeable=false`; port del dashboard a `main`.
+- #109: abierta, no fusionada, `mergeable=false`; HEAD `9ef0e1561a2e4bea923eb65ebbd1750344409d98`; cero hilos inline de revisión pendientes.
+
+Esta actualización no cierra ni fusiona PRs. Antes de resolverlas se deben comparar sus diffs, identificar cambios exclusivos y elegir una única línea de integración.
+
+### 10.5 Próximo trabajo técnico
+
+- Reconciliar una rama limpia con la punta actual de `main), comparando las PR #105, #106, #108 y #109 y preservando sus cambios no redundantes.
+- Extender los overlays de llamada y el resumen de ganancias dentro del contexto de llamada.
+- Implementar Transcripción con modo overlay flotante/redimensionable o TAB dedicado, con exclusión mutua.
+- Asegurar que el reload de extensión refresque solo la pestaña prellamada y nunca la ventana de llamada.
+- Recalcular versión e inventario desde la base seleccionada; ejecutar pruebas de cada invariante y CI en un mismo SHA.
+- Finalizar housekeeping y entregar solo cuando el estado de implementación, paquete y PRs sea coherente.
+
+**Límite de esta retoma:** persistencia documental únicamente. No hubo cambios en el código de la extensión, no se recargó Chrome, no se manipuló ninguna llamada, no se capturó audio/micrófono, y no hubo merge, deploy ni release.
