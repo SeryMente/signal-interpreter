@@ -165,3 +165,38 @@ assert.ok(!tabAudioPreflight.includes("getUserMedia"), "tab audio preflight must
 assert.ok(!tabAudioPreflight.includes("fetch("), "tab audio preflight must not transmit audio");
 assert.ok(existsSync(resolve(root, "tools/tab-audio-preflight-test.mjs")), "tab audio preflight regression test is missing");
 console.log("PASS: pre-call tab audio capture, local tone reinjection and user audibility confirmation (static contract)");
+
+
+const actionRouter = readText("extension/action-router.js");
+const dashboardNavigation = readText("extension/ui/dashboard-navigation.js");
+const popupHtml = readText("extension/ui/popup.html");
+assert.equal(manifest.background.service_worker, "extension/action-router.js", "tab action router is not the active MV3 service worker");
+assert.equal(Object.hasOwn(manifest.action, "default_popup"), false, "extension icon still opens a popup instead of a tab");
+assert.ok(manifest.permissions.includes("tabs"), "tabs permission is required to focus/reuse the dashboard");
+assert.ok(actionRouter.includes('importScripts("background.js")'), "existing background worker is not preserved/imported");
+assert.ok(actionRouter.includes("chrome.action.onClicked.addListener"), "extension action click handler is missing");
+assert.ok(actionRouter.includes("chrome.tabs.query({})") && actionRouter.includes("chrome.tabs.create("), "dashboard create/reuse flow is incomplete");
+assert.ok(dashboardNavigation.includes('key: "home"') && dashboardNavigation.includes('key: "audio"') &&
+  dashboardNavigation.includes('key: "availability"') && dashboardNavigation.includes('key: "subtitles"') &&
+  dashboardNavigation.includes('key: "activity"') && dashboardNavigation.includes('key: "settings"'),
+  "the six dashboard views are incomplete");
+assert.ok(popupHtml.indexOf('src="dashboard-navigation.js"') >= 0 &&
+  popupHtml.indexOf('src="dashboard-navigation.js"') < popupHtml.indexOf('src="popup.js"'),
+  "dashboard navigation must run before the existing UI controller");
+assert.ok(existsSync(resolve(root, "tools/action-router-test.mjs")), "action router regression test is missing");
+assert.ok(existsSync(resolve(root, "tools/dashboard-navigation-test.mjs")), "dashboard navigation regression test is missing");
+console.log("PASS: extension icon opens/reuses a full tabbed dashboard through an isolated MV3 action router");
+console.log("PASS: six-tab navigation and the original popup.js controller contract are retained (static contract)");
+
+
+const protectedBaselineSha256 = {
+  "extension/background.js": "F19B6A9721A9C93D38C28CF847FD98D5118A62777F6AD0A75BCB0E0DE813C942",
+  "extension/presence-guard.js": "98655284B98B904BE5E0877E1E9E2C0C2580B8C70BE69353D79AC45B9B76D143",
+  "extension/quick-autoanswer-widget.js": "FF34219F91CFBEABC8F8C7D25D44E0CC4C4B79178765F85F23B6157041DA8FBE",
+  "extension/ui/popup.js": "7EA88557CBB45B478265DEC94B301DBC18D6374DDFDE447070C8B13C3234080E"
+};
+for (const [path, expectedHash] of Object.entries(protectedBaselineSha256)) {
+  assert.equal(sha256(readFileSync(resolve(root, path))), expectedHash,
+    "protected operational baseline changed: " + path);
+}
+console.log("PASS: protected operational baseline unchanged (background, presence guard, quick Auto-Answer widget, popup controller)");

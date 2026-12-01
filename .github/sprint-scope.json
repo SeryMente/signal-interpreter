@@ -1,37 +1,34 @@
 {
   "schemaVersion": 1,
-  "purpose": "Sprint 3 candidate 0.10.54: notification-gated Auto-Answer hot grants, cross-tab call invalidation, visible disarm warning and regression tests.",
+  "purpose": "Tabbed Signal Interpreter control center candidate 0.10.56: migrate extension action from popup to a reusable full tab, reorganize existing controls into six accessible panels, and enforce the package integrity regression gate.",
   "allowedPaths": [
     ".github/sprint-scope.json",
     ".github/workflows/extension-package.yml",
-    ".github/workflows/observability-audit.yml",
-    "INSTALAR.ps1",
-    "INSTRUCCIONES-ENTREGA.txt",
-    "PROBAR.ps1",
-    "docs/frentes/signal-interpreter/REGISTRO-INCIDENCIAS.md",
-    "extension/background.js",
-    "extension/content.js",
-    "extension/presence-guard.js",
+    ".github/workflows/extension-regression.yml",
+    "extension/action-router.js",
+    "extension/ui/dashboard-navigation.js",
+    "extension/ui/popup.css",
+    "extension/ui/popup.html",
     "manifest.json",
     "payload-sha256.json",
-    "tools/autoanswer-sprint3-test.mjs",
-    "tools/presence-guard-test.mjs",
-    "tools/verify-release-package.mjs"
+    "tools/action-router-test.mjs",
+    "tools/dashboard-navigation-test.mjs",
+    "tools/portable-root-test.mjs",
+    "tools/tests/version-consistency-test.mjs",
+    "tools/verify-release-package.mjs",
+    "tools/version-consistency.mjs"
   ],
   "criticalPathAuthorization": {
     "approved": true,
     "paths": [
       ".github/sprint-scope.json",
-      "INSTALAR.ps1",
-      "PROBAR.ps1",
-      "extension/background.js",
-      "extension/content.js",
-      "extension/presence-guard.js",
-      "manifest.json"
+      "manifest.json",
+      "tools/tests/version-consistency-test.mjs",
+      "tools/version-consistency.mjs"
     ],
     "approver": "operator (explicit current-conversation authorization)",
     "approvedAt": "2026-11-30",
-    "approvalReference": "Explicit operator instruction in this conversation: SPRINT 3 candidate 0.10.54 implementation, tests and PR.",
-    "reason": "Explicit authorization for Auto-Answer hot grant, notification gate, disarm warning and candidate version. Microphone and caption paths remain excluded."
+    "approvalReference": "Operator explicitly requested the 0.10.56 extension icon-to-tab overhaul, an anti-regression lock in GitHub, and authorized the necessary implementation details for this turn.",
+    "reason": "The manifest change is required for the requested full-tab entrypoint; the validator and its tests are required to keep release-version and payload integrity checks correct. No call, microphone, presence guard, or Auto-Answer execution path is changed."
   }
 }

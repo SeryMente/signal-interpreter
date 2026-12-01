@@ -1,0 +1,41 @@
+name: Extension regression gate
+
+on:
+  pull_request:
+    branches:
+      - feat/signal-interpreter-0-10-56-quick-autoanswer-widget
+    paths:
+      - "manifest.json"
+      - "extension/**"
+      - "tools/**"
+      - "payload-sha256.json"
+      - ".github/workflows/extension-regression.yml"
+  push:
+    branches:
+      - feat/signal-interpreter-0-10-56-tabbed-dashboard
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Tabbed dashboard and package integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: MV3 action router regression
+        run: node tools/action-router-test.mjs
+      - name: Six-panel dashboard regression
+        run: node tools/dashboard-navigation-test.mjs
+      - name: Version and inventory unit tests
+        run: node --test tools/tests/version-consistency-test.mjs
+      - name: Version and inventory verification
+        run: node tools/version-consistency.mjs
+      - name: Release package and SHA-256 verification
+        run: node tools/verify-release-package.mjs
