@@ -18,7 +18,6 @@ const nav=read("extension/ui/dashboard-navigation.js");
 const background=read("extension/background.js");
 const presence=read("extension/presence-guard.js");
 const widget=read("extension/quick-autoanswer-widget.js");
-const disabled=read("extension/transcription-disabled.js");
 const content=read("extension/content.js");
 const offscreen=read("extension/offscreen.js");
 const micGuard=read("extension/mic-guard-main.js");
@@ -26,6 +25,7 @@ const micGuard=read("extension/mic-guard-main.js");
 assert.equal(manifest.name,"Signal Interpreter");
 assert.equal(manifest.version,"0.10.55");
 assert.equal(manifest.permissions.includes("nativeMessaging"),false);
+assert.equal(manifest.permissions.includes("tabCapture"),false);
 assert.equal(manifest.background.service_worker,"extension/action-router.js");
 assert.equal(Object.hasOwn(manifest.action,"default_popup"),false);
 assert.ok(manifest.permissions.includes("tabs"));
@@ -86,16 +86,16 @@ assert.ok(popupJs.includes("quickAutoAnswerWidgetEnabled !== false && config.ove
 assert.ok(popupJs.includes("quickAutoAnswerWidgetEnabled: true, overlayEnabled: true"));
 for(const tab of ["home","audio","availability","transcription","overlays","activity","settings"])assert.ok(nav.includes('key: "'+tab+'"'));
 
-assert.ok(background.includes('importScripts("presence-guard.js","transcription-disabled.js"'));
+assert.ok(background.includes('importScripts("presence-guard.js","dialogue-engine.js"'));
+assert.equal(exists("extension/transcription-disabled.js"),false);
+assert.doesNotMatch(background,/SignalCaption|liveCaptionOverlayEnabled|liveCaptionInterpreterEnabled|liveCaptionBilingualTabEnabled|chrome-live-caption|SIGNAL_YOUTUBE_CAPTION|SIGNAL_CAPTION_|SIGNAL_LAB_/);
 assert.equal(background.includes('files: ["live-caption-core.js", "live-caption-overlay.js"]'),false);
 assert.ok(background.includes("transcription-temporarily-disabled"));
-assert.ok(disabled.includes("start: function () { return false; }"));
-assert.ok(disabled.includes("transcription-temporarily-disabled"));
-assert.equal(offscreen.includes("getUserMedia({audio:true"),false);
+assert.doesNotMatch(offscreen,/getDisplayMedia|getUserMedia|AudioWorklet|caption|Caption/i);
 assert.ok(offscreen.includes("transcription-temporarily-disabled"));
 for(const p of [
   "extension/live-caption-core.js","extension/live-caption-bridge.js","extension/live-caption-overlay.js",
-  "extension/caption-lab.js","extension/youtube-caption-adapter.js",
+  "extension/caption-lab.js","extension/youtube-caption-adapter.js","extension/transcription-disabled.js",
   "extension/native/SignalInterpreter.CaptionHost.cs",
   ".github/workflows/native-caption-host.yml"
 ])assert.equal(exists(p),false,"retired Live Caption asset still present: "+p);
@@ -120,6 +120,6 @@ assert.ok(exists("tools/autoanswer-profile-overlay-regression-test.mjs"));
 assert.ok(exists("tools/transcription-disabled-regression-test.mjs"));
 console.log("PACKAGE_IDENTITY_AND_INVENTORY=PASS ("+inventory.files.length+" files)");
 console.log("PROFILE_AUTOANSWER_OVERLAY_AND_GLOBAL_RESTORE=PASS");
-console.log("TRANSCRIPTION_DISABLED_AND_NATIVE_LIVECAPTION_REMOVED=PASS");
+console.log("TRANSCRIPTION_CAPTURE_DISABLED_AND_LIVECAPTION_PURGE=PASS");
 console.log("CALL_EARNINGS_AND_MICROPHONE_SAFETY_CONTRACTS=PASS");
 console.log("NOTE: static package test; Chrome/live call acceptance remains separate.");

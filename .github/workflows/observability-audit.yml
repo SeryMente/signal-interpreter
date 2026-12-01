@@ -20,7 +20,6 @@ jobs:
         run: |
           node --check extension/background.js
           node --check extension/quick-autoanswer-widget.js
-          node --check extension/transcription-disabled.js
           node --check extension/ui/dashboard-navigation.js
           node --check extension/auth-bootstrap.js
           node --check extension/auth-signin-assist.js
@@ -146,7 +145,6 @@ jobs:
         run: node tools/overlay-global-toggle-regression-test.mjs
       - name: Groq transcriber unit test
         run: node tools/groq-transcriber-tests.mjs
-      - name: Independent call preview runtime regression
       - name: Automatic call export and privacy runtime regression
         run: node tools/call-export-runtime-test.mjs
       - name: Longitudinal microphone and overlays regression

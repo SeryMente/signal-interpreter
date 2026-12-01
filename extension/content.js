@@ -1277,7 +1277,6 @@
       policy: "read-only-except-validated-connect",
       counters: Object.assign({}, integrity),
       guarantees: {
-        tabCaptureUsed: false,
         microphoneOpenedByExtension: false,
         originalTracksStopped: false,
         originalTracksReplaced: false,

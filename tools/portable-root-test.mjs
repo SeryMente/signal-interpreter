@@ -22,7 +22,9 @@ const digest=crypto.createHash("sha256").update(Buffer.from(m.key,"base64")).dig
 let id="";for(const b of digest)id+=String.fromCharCode(97+(b>>4),97+(b&15));
 assert.equal(id,"ldpbjhobnfgmhdoehehdmnbhhjckebmj");
 
-for(const p of ["INSTALAR.cmd","INSTALAR.ps1","PROBAR.cmd","PROBAR.ps1","PREPARAR-Y-CARGAR.cmd","extension/quick-autoanswer-widget.js","extension/transcription-disabled.js"])assert.ok(fs.existsSync(p),p);
+for(const p of ["INSTALAR.cmd","INSTALAR.ps1","PROBAR.cmd","PROBAR.ps1","PREPARAR-Y-CARGAR.cmd","extension/quick-autoanswer-widget.js"])assert.ok(fs.existsSync(p),p);
+assert.equal(fs.existsSync("extension/transcription-disabled.js"),false);
+assert.equal(m.permissions.includes("tabCapture"),false);
 assert.equal(fs.existsSync("extension/native/SignalInterpreter.CaptionHost.cs"),false);
 assert.equal(fs.existsSync(".github/workflows/native-caption-host.yml"),false);
 
@@ -39,9 +41,6 @@ assert.ok(widget.includes("appointments")&&widget.includes("statistics"));
 assert.ok(widget.includes("SIGNAL_PROFILE_WIDGET_HIDE"));
 assert.ok(widget.includes("activeCall === true"));
 assert.ok(widget.includes("Mostrar este overlay"));
-const disabled=fs.readFileSync("extension/transcription-disabled.js","utf8");
-assert.ok(disabled.includes("transcription-temporarily-disabled"));
-assert.ok(disabled.includes("start: function () { return false; }"));
 
 const installer=fs.readFileSync("INSTALAR.ps1","utf8");
 for(const bad of ["Invoke-WebRequest","npm ","Start-Service","RunAs","Stop-Process","nativeMessaging","CaptionHost"])assert.equal(installer.includes(bad),false);
