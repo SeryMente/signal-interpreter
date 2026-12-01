@@ -15,6 +15,10 @@ La retoma más reciente está en [Crónica Groq Whisper y aislamiento acústico]
 - **Prioridad técnica:** diseñar una fuente independiente para cada dirección de audio. WASAPI Process Loopback es solo una hipótesis para el audio renderizado; no prueba captura de la voz saliente del intérprete ni está aprobado/implementado. Después diseñar cola acotada, procesamiento asíncrono, reconstrucción temporal y atribución por canal, y medir aislamiento antes de activar.
 - **PRs observadas:** #105 abierta/no mergeable; #106 abierta/mergeable pero basada en feature 0.10.56; #107 documental abierta/no mergeable; #108 y #109 cerradas sin merge; #110 abierta/mergeable. No se modificó el estado de ninguna PR.
 
+
+
+La auditoría de la antigua PR #84 está en [C-SIGNAL-GROQ-CAPTURA-AISLAMIENTO-AUDITORIA-20261201.md](cronica/C-SIGNAL-GROQ-CAPTURA-AISLAMIENTO-AUDITORIA-20261201.md). La captura histórica `getDisplayMedia + getUserMedia + AudioWorklet` añade trabajo en Chrome y no demuestra aislamiento; no debe reactivarse. El antecedente local de aislamiento del 13-11 protege tonos de control, no valida Whisper. Se investigarán por separado Windows Process Loopback para el render de Chrome y una copia pasiva de la pista WebRTC saliente; ambos son candidatos, no soluciones aceptadas. En PR #110 la retirada de archivos/manifest ya ocurrió, pero queda código heredado de Live Caption en `background.js` y el permiso `tabCapture`; la purga del runtime fuente sigue incompleta.
+
 Este corte registra tareas técnicas, no autoriza captura, llamada real, prueba acústica, Chrome, API Groq con audio, merge, deploy o release. Tampoco actualiza `CONTROL-RESPONSABILIDAD.json` ni otros registros de gobernanza.
 
 <!-- END_CORTE_VIGENTE_20261201_GROQ_WHISPER -->
