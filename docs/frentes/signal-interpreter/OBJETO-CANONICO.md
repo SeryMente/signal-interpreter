@@ -920,3 +920,104 @@ Auto-Answer permanece DESARMADO; no se modificó su preferencia ni su autorizaci
 
 Crónica de esta retoma: [C-SIGNAL-RETOMA-TABBED-DASHBOARD-20261201-G16-C2A41BFC.md](cronica/C-SIGNAL-RETOMA-TABBED-DASHBOARD-20261201-G16-C2A41BFC.md). La transferencia de responsabilidad G15→G16 y la aprobación B/C se registran en `CONTROL-RESPONSABILIDAD.json` mediante actualización condicionada al blob observado y lectura de vuelta.
 
+## 25. Feedback de overlays dentro de llamada y reanudación tras reload · 2026-12-01
+
+### 25.1 Fuente adquirida
+
+Se localizó mediante RDC y se leyó completo el export:
+
+- Archivo: `ChatGPT-SI-20261201-1349.md`
+- Ruta local: `C:\\Users\\fila4\\Downloads\\ChatGPT-SI-20261201-1349.md`
+- Equipo RDC: `PC10RCIF4EI4`
+- Extensión: Markdown; 1,361 líneas.
+- Encabezado del export: conversación creada el 2026-12-01 09:56:45, actualizada el 2026-12-01 13:44:18 y exportada a las 13:49:40 (horario local indicado en el archivo).
+
+El archivo original permanece en Downloads. No se copia el transcript completo al repositorio; solo se registra la información técnica necesaria para continuar SIGNAL INTERPRETER.
+
+### 25.2 Retroalimentación del operador
+
+La instrucción recuperada en el export y confirmada para la continuidad del frente es:
+
+```text
+Ok, retroalimentación para que, para que corrija, se actualice la versión Estoy viendo que todavía falta el overlay, el control de overlay dentro de la llamada. Te recuerdo que el resumen de ganancias también debe de estar dentro de la llamada. Y también debe haber un control de overlay para la transcripción. Además, la transcripción debe de poder aparecer en un tab aparte. Es decir, se puede tener dentro de la llamada como una ventana de dimensiones reconfigurables arrastrando en los bordes o en las esquinas, como cualquier ventana de Windows, o mediante un botón moverla a un tab. No puede estar de las dos formas al mismo tiempo, o está en un solo tab o está dentro de la llamada. La ventana de la llamada debe de ser protegida. Obviamente no se debe ni de refrescar ni de alterar de ninguna manera porque se perdería y sería una falla crítica. Configura eso. Otra cosa, cuando recargo la extensión se debe de actualizar la, si no estoy en llamada, se debe de actualizar la ventana de la plataforma para que me aparezca el overlay posteriormente. Porque en estos momentos recargué la extensión. Bueno, ahora mismo, hace un momento cargué la extensión, pero no vi cambios en la pantalla de prellamada de Cloud Interpreter. Realiza todos estos cambios sin regresiones, sin afectar de ninguna manera los candados que tenemos para que no se afecten las llamadas en curso. Realiza con todos los cuidados pertinentes. Haz housekeeping eliminando push requests, mejor dicho, resolviendo push requests que estén pendientes y solo hasta que esté todo al día entregas
+```
+
+### 25.3 Requisitos funcionales que amplían la candidata 0.10.54
+
+El feedback actual amplía la aceptación de overlays registrada en PR #109. La candidata que aparece en esa PR no debe darse por aceptada solo porque sus pruebas previas pasaron: el operador reporta que faltan controles dentro de la llamada y que no vio la actualización esperada en la pantalla prellamada de Cloud Interpreter.
+
+Requisitos:
+
+1. **Controles dentro de la llamada:** la interfaz de llamada debe disponer de controles explícitos para mostrar/ocultar los overlays pertinentes. El resumen de ganancias debe permanecer disponible dentro de la llamada; su control de visibilidad también debe estar dentro del contexto de llamada.
+2. **Transcripción:** debe existir un control específico para su overlay. La transcripción podrá mostrarse en uno de dos modos excluyentes:
+   - **Modo overlay en llamada:** ventana flotante dentro del contexto visual de la llamada, arrastrable y redimensionable desde bordes y esquinas.
+   - **Modo TAB dedicado:** un botón mueve la transcripción a una pestaña propia, reutilizando/enfocando una existente cuando corresponda.
+3. **Exclusión mutua:** nunca se renderiza la transcripción simultáneamente en overlay y TAB. El cambio de modo debe apagar/desmontar la presentación anterior antes de mostrar la nueva. La fuente de transcripción y su sesión no deben duplicarse ni reiniciarse por cambiar la presentación.
+4. **Nombre y alcance:** la sección del producto sigue llamándose **Transcripción**, no Subtítulos. La retirada de Live Caption y de su infraestructura Windows UIA/Native Messaging continúa vigente; no se deben reintroducir por inferencia para resolver el nuevo requisito. La fuente real de los datos de transcripción debe verificarse antes de reactivar cualquier captura o pipeline.
+5. **Actualización tras recargar la extensión:** cuando la extensión se recarga y no existe llamada activa ni pendiente, la pestaña de Cloud Interpreter debe actualizarse de forma controlada para que vuelva a ejecutar la integración de la versión nueva y aparezcan los overlays en la pantalla prellamada. La experiencia observada por el operador fue: recargó la extensión, pero no vio cambios en la pantalla prellamada.
+
+La versión siguiente debe asignarse después de reconciliar las ramas y comprobar la versión real de la base elegida. No se fija aquí un número de versión por suposición.
+
+### 25.4 Invariante crítico: protección absoluta de la ventana de llamada
+
+La ventana/superficie de llamada es un recurso crítico. Ninguna operación de actualización de extensión, navegación, recuperación, cambio de modo de transcripción o housekeeping puede refrescarla, recargarla, navegarla, cerrarla, reemplazarla ni alterar el documento/superficie de llamada o sus controles. Una pérdida de llamada por una operación de overlay constituye una falla crítica.
+
+Diseño de seguridad requerido:
+
+- Los overlays deben ser una capa de interfaz propiedad de la extensión, desacoplada de los nodos, controles y ciclo de vida centrales de llamada.
+- No interceptar ni sustituir handlers, controles, streams, audio, micrófono o estado de llamada para dibujar o mover los overlays.
+- No usar la actualización de extensión como motivo para refrescar una pestaña que contenga una llamada activa o pendiente.
+- Si no es posible demostrar que una ubicación de overlay es no invasiva, fallar de forma segura: no montar el overlay ni tocar la ventana de llamada.
+- La detección de llamada activa/pendiente debe ser fail-closed. Estado desconocido, inconsistente o no verificable se trata como protegida, nunca como prellamada.
+
+### 25.5 Contrato de actualización tras reload
+
+Al detectar la recarga de la extensión:
+
+- Si no hay llamada activa ni pendiente y la plataforma está en pantalla prellamada, localizar la pestaña de Cloud Interpreter y refrescarla de forma controlada para reinyectar/activar la integración.
+- Si hay llamada activa, pendiente o estado incierto, no refrescar ni navegar la pestaña; diferir la actualización hasta que el guard confirme un estado seguro.
+- La acción debe ser idempotente y no generar pestañas duplicadas ni reiniciar el estado de Auto-Answer.
+- El proceso no debe modificar micrófono, salida de audio, streams, controles de llamada ni cálculos de ganancias.
+
+### 25.6 Pruebas de aceptación y antirregresión requeridas
+
+La nueva versión no se considera lista hasta cubrir, en el mismo SHA:
+
+- Pantalla prellamada: al recargar la extensión sin llamada activa/pendiente, Cloud Interpreter se actualiza y los overlays configurados aparecen.
+- Llamada activa y llamada pendiente: reload de extensión no provoca refresh, navegación, desmontaje ni sustitución de la ventana/superficie de llamada.
+- Estado desconocido del guard: se bloquea la actualización y se preserva la llamada.
+- Overlay de ganancias: disponible dentro de la llamada; su control no altera el cálculo ni el estado de la llamada.
+- Transcripción en overlay: mostrar/ocultar, arrastrar y redimensionar por bordes y esquinas.
+- Transcripción en TAB: abrir/enfocar TAB único y recuperar la sesión existente.
+- Exclusión mutua: cambiar entre overlay y TAB nunca deja ambas presentaciones visibles al mismo tiempo.
+- Cambio de modo: no crea sesiones ni fuentes duplicadas, no reinicia una llamada y no altera datos guardados.
+- Auto-Answer, presence guard, micrófono, audio, ciclo de llamada, exportación, historial y notas manuales: regresión de sus contratos preexistentes.
+- Live Caption, Windows UIA y Native Messaging: siguen retirados.
+- Inventario SHA-256, identidad del paquete, versión y CI: todos corresponden al mismo SHA final.
+
+Los ensayos de llamada real, audio o aceptación operativa requieren un entorno aislado y una autorización específica; nunca se deben probar sobre una llamada laboral activa.
+
+### 25.7 Estado GitHub observado durante esta retoma
+
+Repositorio: `SeryMente/signal-interpreter`. Se consultaron las cinco PR abiertas del frente:
+
+| PR | Estado observado | Base / observación |
+|---|---|---|
+| #105 | OPEN · NOT MERGED · mergeable=false | Sprint Auto-Answer 0.10.54; requiere revisar si conserva cambios únicos antes de cerrar o integrar. |
+| #106 | OPEN · NOT MERGED · mergeable=true | Dashboard 0.10.56; su base es `feat/signal-interpreter-0-10-56-quick-autoanswer-widget`, no `main`. |
+| #107 | OPEN · NOT MERGED · mergeable=true | PR documental sobre `main`; esta actualización persiste el contexto dentro de esta rama. |
+| #108 | OPEN · NOT MERGED · mergeable=false | Port del dashboard a `main`; trabajo parcialmente superpuesto con #106. |
+| #109 | OPEN · NOT MERGED · mergeable=false | Overlay Auto-Answer y retiro de Live Caption; HEAD observado `9ef0e1561a2e4bea923eb65ebbd1750344409d98`, base `main`. No tiene hilos inline de revisión pendientes (0). |
+
+La metadata de mergeability es una fotografía de la consulta; no certifica que una PR esté lista para integración. No se cerró, fusionó ni reescribió ninguna PR en esta actualización documental.
+
+### 25.8 Secuencia mínima para retomar ingeniería
+
+1. Usar una sola rama de implementación basada en la punta actual de `main`; revisar los diffs de #105, #106, #108 y #109 para conservar cambios únicos y evitar duplicar el dashboard.
+2. Incorporar los requisitos de los apartados 25.3–25.5 y definir la siguiente versión desde el manifest de la base reconciliada.
+3. Implementar guardas fail-closed y una capa de overlay desacoplada del ciclo de vida de llamada.
+4. Añadir las pruebas del apartado 25.6 y ejecutar CI/integridad sobre el mismo SHA.
+5. Resolver las PR pendientes de forma explícita: preservar primero todo cambio único; después cerrar o integrar únicamente las candidatas que se demuestren sustituidas o redundantes. No dejar PRs contradictorias como fuente de verdad.
+6. Entregar la candidata y el estado de housekeeping cuando la rama, el paquete, las pruebas y las PR estén consistentes.
+
+**Estado de esta actualización:** contexto y requisitos persistidos en documentación. No se modificó runtime, manifiesto, paquete instalable, navegador ni estado de llamada. No hubo merge, deploy ni release.
