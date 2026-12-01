@@ -154,7 +154,7 @@
     try {
       var parsed = new URL(String(raw || ""));
       return parsed.origin === "https://app.cloudinterpreter.com" &&
-        /^\/profile(?:\/[^/]+)?(?:\/(?:appointments|statistics|logs))?$/.test(parsed.pathname) &&
+        /^\/profile(?:\/[^/]+)?(?:\/(?:appointments|statistics))?$/.test(parsed.pathname) &&
         !parsed.username && !parsed.password;
     } catch (_) { return false; }
   }

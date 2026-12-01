@@ -3,7 +3,7 @@
 
   var WIDGET_ID = "signal-interpreter-quick-autoanswer-widget";
   var STYLE_ID = "signal-interpreter-quick-autoanswer-widget-style";
-  var ALLOWED_ROUTE = /^\/profile(?:\/[^/]+)?(?:\/(?:appointments|statistics|logs))?$/;
+  var ALLOWED_ROUTE = /^\/profile(?:\/[^/]+)?(?:\/(?:appointments|statistics))?$/;
   var POLL_MS = 1000;
   var ROUTE_POLL_MS = 200;
   var widget = null;
