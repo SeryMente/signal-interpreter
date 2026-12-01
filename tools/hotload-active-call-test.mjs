@@ -3,7 +3,7 @@ import fs from "node:fs";
 const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
 const background = fs.readFileSync("extension/background.js", "utf8");
 const offscreen = fs.readFileSync("extension/offscreen.js", "utf8");
-assert.equal(manifest.version, "0.10.53");
+assert.equal(manifest.version, "0.10.54");
 const scheduler = background.slice(background.indexOf("async function scheduleSafeRuntimeReload"), background.indexOf("async function coordinateUpdateAvailability"));
 assert.ok(scheduler.includes("allowActiveCall"));
 assert.ok(scheduler.includes("HOTLOAD_RELOAD_BLOCKED_ACTIVE_CALL"));
@@ -18,7 +18,7 @@ assert.ok(hotloadScan.includes('chrome.storage.local.get(["effectifState"])'), "
 assert.ok(hotloadScan.includes("hotloadStateReady && isCloudCallUrl(tab.url)"), "mute sync must require successfully loaded persisted state");
 assert.ok(hotloadScan.includes("HOTLOAD_EXISTING_TAB_STATE_READ_ERROR"), "state read errors must be observable");
 
-assert.ok(background.includes('captureExpected: false, captureStatus: "native-text-only"'));
+assert.ok(background.includes('captureExpected: false, captureStatus: "transcription-temporarily-disabled"'));
 assert.ok(background.includes('SignalCaptionBridge.start(callTabId, state.callId)'));
 assert.ok(offscreen.includes('running:false'));
 assert.equal(/getUserMedia|MediaRecorder|createMediaStreamSource/.test(offscreen),false);

@@ -20,7 +20,7 @@
   var tabAudioCard = by(":scope > .tab-audio-preflight-card");
   var micPreflightCard = by(":scope > .mic-preflight-card");
   var availabilityCard = by(":scope > .quick-controls");
-  var captionsCard = by(":scope > .caption-preferences");
+  var transcriptionCard = by(":scope > .transcription-card");
   var todayCard = by(":scope > .today-card");
   var publishCard = by(":scope > .publish-card");
   var activityActions = by(":scope > .action-grid");
@@ -39,7 +39,7 @@
 
   var required = [
     appbar, micCard, tabAudioCard, micPreflightCard, availabilityCard,
-    captionsCard, todayCard, publishCard, activityActions, more, status,
+    transcriptionCard, todayCard, publishCard, activityActions, more, status,
     moreBody, accountCard, soundCard, sessionCard, officialCard,
     telemetryCard, syncCard, lastEvent, telemetryCount
   ];
@@ -51,7 +51,8 @@
 
   var globalOverlayRow = by("#overlaysGlobalEnabled", availabilityCard).closest(".control-row");
   var earningsOverlayRow = by("#overlayEnabled", availabilityCard).closest(".control-row");
-  if (!globalOverlayRow || !earningsOverlayRow) {
+  var quickAutoAnswerOverlayRow = by("#quickAutoAnswerWidgetEnabled", availabilityCard).closest(".control-row");
+  if (!globalOverlayRow || !earningsOverlayRow || !quickAutoAnswerOverlayRow) {
     shell.dataset.dashboardState = "fallback";
     console.error("[Signal Interpreter] Panel migration stopped: overlay controls are incomplete.");
     return;
@@ -61,7 +62,8 @@
     { key: "home", label: "Inicio", meta: "Resumen", title: "Resumen", description: "Lectura rápida de la jornada y los tiempos de sesión.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5.5 9v11h13V9M9.5 20v-6h5v6"/></svg>' },
     { key: "audio", label: "Audio", meta: "Micrófono y salida", title: "Audio y micrófono", description: "Controles de mute y pruebas locales de entrada y salida.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M8 22h8"/></svg>' },
     { key: "availability", label: "Disponibilidad", meta: "Presencia", title: "Disponibilidad", description: "Estado, inactividad y observación de plataforma.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16.5 9"/></svg>' },
-    { key: "subtitles", label: "Subtítulos", meta: "Live Caption y overlays", title: "Subtítulos y overlays", description: "Visibilidad y alcance de Live Caption y controles globales.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v11H9l-5 3v-14Z"/><path d="M8 10h3m2 0h3M8 13h8"/></svg>' },
+    { key: "transcription", label: "Transcripción", meta: "Estado del servicio", title: "Transcripción", description: "La función está desactivada temporalmente. No se captura ni se transmite audio para transcripción.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>' },
+    { key: "overlays", label: "Overlays", meta: "Visibilidad", title: "Overlays", description: "Controla el panel flotante de Auto-Answer fuera de llamada y el resumen de ingresos durante la llamada.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="12" height="10" rx="2"/><rect x="9" y="10" width="12" height="10" rx="2"/></svg>' },
     { key: "activity", label: "Actividad", meta: "Datos e historial", title: "Actividad y registros", description: "Historial, datos oficiales, sincronización y observabilidad.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M7 15l4-4 3 2 5-6"/></svg>' },
     { key: "settings", label: "Ajustes", meta: "Preferencias y sistema", title: "Ajustes", description: "Cuenta, sesión, retención, telemetría y sincronización remota.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.1 1.9-1.8 1.8-1.9-1.1-.1-.1a8 8 0 0 1-1.4.6l-.5 2.1h-2.5l-.5-2.1a8 8 0 0 1-1.4-.6l-.1.1-1.9 1.1-1.8-1.8 1.1-1.9.1-.1a8 8 0 0 1-.6-1.4L5 13v-2.5l2.1-.5a8 8 0 0 1 .6-1.4l-.1-.1-1.1-1.9 1.8-1.8 1.9 1.1.1.1a8 8 0 0 1 1.4-.6L13 3h2.5l.5 2.1a8 8 0 0 1 1.4.6l.1-.1 1.9-1.1 1.8 1.8-1.1 1.9.1.1a8 8 0 0 1 .6 1.4l2.1.5v2.5l-2.1.5a8 8 0 0 1-.6 1.4Z"/></svg>' }
   ];
@@ -137,7 +139,8 @@
   [
     { key: "audio", title: "Audio", detail: "Micrófono y pruebas locales", icon: "01" },
     { key: "availability", title: "Disponibilidad", detail: "Presencia y observación de plataforma", icon: "02" },
-    { key: "subtitles", title: "Subtítulos", detail: "Live Caption y overlays", icon: "03" }
+    { key: "transcription", title: "Transcripción", detail: "Servicio desactivado temporalmente", icon: "03" },
+    { key: "overlays", title: "Overlays", detail: "Panel flotante y resumen de ingresos", icon: "04" }
   ].forEach(function (item) {
     var shortcut = node("button", "home-shortcut");
     shortcut.type = "button";
@@ -153,7 +156,7 @@
   var globalOverlayCard = node("section", "sub-card overlay-controls");
   globalOverlayCard.setAttribute("aria-label", "Control global de overlays");
   globalOverlayCard.appendChild(node("div", "sub-head overlay-heading"));
-  by(".overlay-heading", globalOverlayCard).innerHTML = '<div><strong>Control global de overlays</strong><small>Visibilidad conjunta de ganancias y subtítulos.</small></div>';
+  by(".overlay-heading", globalOverlayCard).innerHTML = '<div><strong>Control global de overlays</strong><small>Activa ambos overlays a la vez. Desactívalos sin detener la llamada.</small></div>';
   globalOverlayCard.appendChild(globalOverlayRow);
 
   var earningsOverlayCard = node("section", "sub-card activity-preferences");
@@ -162,11 +165,17 @@
   by(".activity-preferences-heading", earningsOverlayCard).innerHTML = '<div><strong>Resumen de ganancias</strong><small>Mostrar el overlay de ingresos durante la llamada.</small></div>';
   earningsOverlayCard.appendChild(earningsOverlayRow);
 
+  var quickAutoAnswerOverlayCard = node("section", "sub-card overlay-preferences");
+  quickAutoAnswerOverlayCard.setAttribute("aria-label", "Control flotante de Auto-Answer");
+  quickAutoAnswerOverlayCard.appendChild(node("div", "sub-head overlay-preferences-heading"));
+  by(".overlay-preferences-heading", quickAutoAnswerOverlayCard).innerHTML = '<div><strong>Control flotante de Auto-Answer</strong><small>Mostrar en My Profile, Appointments y Statistics, solo cuando no exista una llamada activa.</small></div>';
+  quickAutoAnswerOverlayCard.appendChild(quickAutoAnswerOverlayRow);
+
   availabilityCard.setAttribute("aria-label", "Disponibilidad y observación");
   var soundTitle = by(".sub-head strong", soundCard);
   if (soundTitle) soundTitle.textContent = "Audio de interfaz";
   var soundHint = by(".sub-head small", soundCard);
-  if (soundHint && soundHint.id !== "groqStatus") soundHint.textContent = "Volumen y prueba del sonido de estado";
+  if (soundHint) soundHint.textContent = "Volumen y prueba del sonido de estado";
 
   panels.home.appendChild(homeIntro);
   panels.home.appendChild(todayCard);
@@ -179,13 +188,15 @@
 
   panels.availability.appendChild(availabilityCard);
 
-  panels.subtitles.appendChild(captionsCard);
-  panels.subtitles.appendChild(globalOverlayCard);
+  panels.transcription.appendChild(transcriptionCard);
+
+  panels.overlays.appendChild(globalOverlayCard);
+  panels.overlays.appendChild(quickAutoAnswerOverlayCard);
+  panels.overlays.appendChild(earningsOverlayCard);
 
   panels.activity.appendChild(activityActions);
   panels.activity.appendChild(officialCard);
   panels.activity.appendChild(publishCard);
-  panels.activity.appendChild(earningsOverlayCard);
   panels.activity.appendChild(lastEvent);
 
   panels.settings.appendChild(accountCard);

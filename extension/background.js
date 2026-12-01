@@ -1,4 +1,32 @@
-importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js","caption-lab.js");
+importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js");
+
+  function broadcastQuickWidgetRemoval(reason) {
+    chrome.tabs.query({ url: "https://app.cloudinterpreter.com/profile/*" }).then(function (tabs) {
+      (tabs || []).forEach(function (tab) {
+        if (tab && Number.isInteger(Number(tab.id))) {
+          chrome.tabs.sendMessage(Number(tab.id), {
+            type: "SIGNAL_PROFILE_WIDGET_FORCE_REMOVE",
+            reason: reason || "active-call-detected"
+          }).catch(function () {});
+        }
+      });
+    }).catch(function () {});
+  }
+  chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+    var url = String(changeInfo && changeInfo.url || tab && tab.url || "");
+    if (/^https:\/\/app\.cloudinterpreter\.com\/call\/[^/]+/.test(url)) {
+      broadcastQuickWidgetRemoval("call-route-opened");
+    }
+  });
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== "local" || !changes.effectifState) return;
+    var state = changes.effectifState.newValue || {};
+    var lease = state.hotLoadLease || {};
+    if (String(state.callId || "").trim() || state.callStartedAt || state.pendingCall ||
+        state.pendingCallEnd || lease.phase === "active-call" || String(lease.callId || "").trim()) {
+      broadcastQuickWidgetRemoval("active-call-state");
+    }
+  });
 (function () {
   "use strict";
 
@@ -23,7 +51,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     volume: 0.8,
     transcriptionAvailable: true,
     transcriptionEnabled: true,
-    liveCaptionOverlayEnabled: true,
+    liveCaptionOverlayEnabled: false,
     liveCaptionInterpreterEnabled: false,
     liveCaptionBilingualTabEnabled: false,
     instantPreviewEnabled: false,
@@ -34,6 +62,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     billingRule: "pro_rata_by_second_assumed",
     overlayEnabled: true,
     overlaysGlobalEnabled: true,
+  quickAutoAnswerWidgetEnabled: true,
     overlayCompact: true,
     usdMxnRate: null,
     exchangeRateDate: null,
@@ -92,7 +121,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
 
   async function startYoutubeCaptionPreview() {
-    return { ok: false, reasonCode: "native-text-only", error: "Solo se muestra el texto nativo de Chrome; la captura de audio está deshabilitada." };
+    return { ok: false, reasonCode: "transcription-temporarily-disabled", error: "Solo se muestra el texto nativo de Chrome; la captura de audio está deshabilitada." };
   }
 
   async function stopYoutubeCaptionPreview(tabId, reason) {
@@ -287,7 +316,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   async function publishCaptionToOverlay(caption, sourceTabId) {
     if (!caption || !caption.text) return {forwarded:false};
     if (caption.source !== "chrome-live-caption" || caption.native !== true) {
-      record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn", "caption"); return {forwarded:false};
+      record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn", "caption"); return {forwarded:false};
     }
     var stored = await chrome.storage.local.get(["effectifConfig"]);
     var config = Object.assign({}, DEFAULT_CONFIG, stored.effectifConfig || {});
@@ -373,7 +402,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       pageAllowed: pageAllowed,
       history: pageAllowed && !youtubeTarget ? session.rows.slice(-CAPTION_HISTORY_LIMIT) : [],
       nativeStatus: SignalCaptionBridge.getStatus ? SignalCaptionBridge.getStatus() : null,
-      captionMode: "native-text-only"
+      captionMode: "transcription-temporarily-disabled"
     };
   }
   var captionControlQueue = Promise.resolve();
@@ -385,7 +414,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     captionControlQueue = run.catch(function () {}); return run;
   }
   async function setCaptionPreviewForActiveCallInternal(tabEnabled, reason) {
-    if (SignalCaptionLab.active()) return {ok:true,enabled:true,captionMode:"native-text-only",environment:"lab"};
+    if (SignalCaptionLab.active()) return {ok:true,enabled:true,captionMode:"transcription-temporarily-disabled",environment:"lab"};
     // Native text is the only caption source. Never acquire tab audio, decode audio or invoke Groq.
     var stored = await chrome.storage.local.get(["effectifState", "effectifConfig"]);
     var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
@@ -394,12 +423,12 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       if (chrome.offscreen && typeof chrome.offscreen.hasDocument === "function" && await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument();
       captionNativeCleanupDone = true;
       record("SIGNAL_CAPTION_NATIVE_ONLY_AUDIO_ISOLATED", { callId: state.callId || null, tabId: state.callSourceTabId || null,
-        captureScope: "native-text-only", tabAudio: false, microphone: false, audioReplay: false, trigger: String(reason || "startup").slice(0,80) }, "info", "caption");
+        captureScope: "transcription-temporarily-disabled", tabAudio: false, microphone: false, audioReplay: false, trigger: String(reason || "startup").slice(0,80) }, "info", "caption");
     }
-    if (!enabled) { SignalCaptionBridge.stop(); return { ok: true, enabled: false, captionMode: "native-text-only" }; }
+    if (!enabled) { SignalCaptionBridge.stop(); return { ok: true, enabled: false, captionMode: "transcription-temporarily-disabled" }; }
     var context = SignalCaptionBridge.getContext();
     if (context.callId !== state.callId || Number(context.tabId) !== Number(state.callSourceTabId)) SignalCaptionBridge.start(state.callSourceTabId, state.callId);
-    return { ok: true, enabled: true, captionMode: "native-text-only", audioCaptured: false, audioReplayed: false };
+    return { ok: true, enabled: true, captionMode: "transcription-temporarily-disabled", audioCaptured: false, audioReplayed: false };
   }
 
   try {
@@ -407,7 +436,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       if (SignalCaptionLab.active()) { SignalCaptionLab.caption(caption); return; }
       publishCaptionToOverlay(caption, sourceTabId).then(function (result) {
         if (!result || !result.forwarded) return;
-        record("SIGNAL_CAPTION_NATIVE_TEXT_FORWARDED", {callId:SignalCaptionBridge.getContext().callId,tabId:sourceTabId,captureScope:"native-text-only",characterCount:String(caption.text || "").length}, "info", "caption");
+        record("SIGNAL_CAPTION_NATIVE_TEXT_FORWARDED", {callId:SignalCaptionBridge.getContext().callId,tabId:sourceTabId,captureScope:"transcription-temporarily-disabled",characterCount:String(caption.text || "").length}, "info", "caption");
       }).catch(function (error) {
         record("SIGNAL_CAPTION_OVERLAY_PUBLISH_ERROR", { errorType: String(error && error.name || "Error").slice(0, 80) }, "warn", "caption");
       });
@@ -888,23 +917,6 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
           });
           await ensureMainMicrophoneGuards(tabId);
           await runExtensionScript({ target: { tabId: tabId }, files: ["content.js"], world: "ISOLATED", injectImmediately: true });
-          await runExtensionScript({ target: { tabId: tabId }, files: ["live-caption-core.js", "live-caption-overlay.js"], world: "ISOLATED", injectImmediately: true });
-          var captionProbe = null;
-          for (var probeAttempt = 0; probeAttempt < 4; probeAttempt += 1) {
-            captionProbe = await chrome.tabs.sendMessage(tabId, { type: "SIGNAL_CAPTION_OVERLAY_PROBE" }).catch(function () { return null; });
-            if (captionProbe && captionProbe.ready === true) break;
-            if (probeAttempt < 3) await new Promise(function (resolve) { setTimeout(resolve, 150); });
-          }
-          if (!captionProbe || captionProbe.ready !== true || captionProbe.ok !== true || captionProbe.runtimeVersion !== chrome.runtime.getManifest().version ||
-              (isCloudCallUrl(tab.url) && captionProbe.enabled !== false && captionProbe.hostMounted !== true)) {
-            throw new Error("caption-overlay-hotload-probe-failed");
-          }
-          record("HOTLOAD_CAPTION_OVERLAY_REHYDRATED", {
-            callId: hotloadState && hotloadState.callId || null, tabId: tabId,
-            runtimeVersion: captionProbe.runtimeVersion, hostMounted: !!captionProbe.hostMounted,
-            enabled: captionProbe.enabled !== false, contextReady: !!captionProbe.contextReady,
-            rowCount: Number(captionProbe.rowCount || 0), policy: "extension-reinject-only-no-page-navigation"
-          }, "info", "caption");
           if (hotloadStateReady && isCloudCallUrl(tab.url)) {
             var activeCallTab=!!(hotloadState&&hotloadState.callId&&hotloadState.callStartedAt)&&isCloudCallUrl(tab.url)&&Number(hotloadState.callSourceTabId)===tabId;
             var hotloadMuted=!activeCallTab||hotloadState.microphoneMuted===true;
@@ -981,10 +993,10 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       try { SignalCaptionBridge.stop(); } catch (_) {}
       setCaptionPreviewForActiveCall(false, "runtime-boundary-disabled").catch(function () {});
     }
-    state.hotLoadLease = Object.assign({}, state.hotLoadLease || {}, { captureExpected: false, captureStatus: "native-text-only" });
-    state.groqCapture = Object.assign({}, state.groqCapture || {}, { status: "disabled", tabAudio: false, microphone: false, captureScope: "native-text-only" });
+    state.hotLoadLease = Object.assign({}, state.hotLoadLease || {}, { captureExpected: false, captureStatus: "transcription-temporarily-disabled" });
+    state.groqCapture = Object.assign({}, state.groqCapture || {}, { status: "disabled", tabAudio: false, microphone: false, captureScope: "transcription-temporarily-disabled" });
     state.transcriptionActive = false;
-    state.transcriptionStatus = {phase:"idle",connected:false,engine:"chrome-live-caption"};
+    state.transcriptionStatus = { phase: "disabled", connected: false, engine: null, reason: "transcription-temporarily-disabled" };
     await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
   }
 
@@ -2671,7 +2683,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     await chrome.storage.local.set({effectifState:cloneStateForStorage(state)});
   }
   async function startGroqCapture(sessionId,audioStreamId,sendResponse) {
-    var result = { ok: false, reasonCode: "native-text-only", error: "Esta versión usa solo Live Caption de Chrome. No captura ni reproduce audio de la llamada." };
+    var result = { ok: false, reasonCode: "transcription-temporarily-disabled", error: "Esta versión usa solo Live Caption de Chrome. No captura ni reproduce audio de la llamada." };
     if (sendResponse) sendResponse(result); return result;
   }
   function withMicrophoneTimeout(promise, timeoutMs, fallback) {
@@ -3011,7 +3023,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
 
   async function processGroqCaptionPreviewChunk() {
-    record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn", "caption");
+    record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn", "caption");
   }
 
   function handleGroqCaptionPreviewChunk(message) {
@@ -3035,7 +3047,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     });
   }
   function handleGroqAudioChunk() {
-    recordSignalDiagnostic("SIGNAL_AUDIO_SOURCE_REJECTED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn");
+    recordSignalDiagnostic("SIGNAL_AUDIO_SOURCE_REJECTED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn");
   }
   async function activateSignalSession(sessionId,audioStreamId){
     var data=await loadSignalSessions(),session=data.sessions.find(function(s){return s.id===sessionId});if(!session)return{ok:false,error:"Sesión no encontrada"};
@@ -3121,6 +3133,14 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   });
 
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+    if (message && typeof message.type === "string" && /^(SIGNAL_CAPTION_|SIGNAL_YOUTUBE_CAPTION|SIGNAL_LAB_)/.test(message.type)) {
+      sendResponse({ ok: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
+    }
+    if (message && message.target === "offscreen" && /^SIGNAL_GROQ_(AUDIO_CHUNK|CAPTION_PREVIEW_CHUNK)$/.test(message.type || "")) {
+      sendResponse({ ok: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
+    }
     if (message && /^SIGNAL_LAB_/.test(message.type)) {
       if (!SignalCaptionLab.isSender(sender)) { sendResponse({ok:false,reasonCode:"lab-sender-denied"}); return false; }
       SignalCaptionLab.handle(message).then(sendResponse).catch(function(){sendResponse({ok:false,reasonCode:"lab-operation-failed"});}); return true;
@@ -3201,7 +3221,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if(message.type==="SIGNAL_OBSERVATION_SYNC_NOW"){try{SignalObservationSync.flush("manual").then(function(r){sendResponse(r)}).catch(function(e){sendResponse({ok:false,error:String(e)})})}catch(e){sendResponse({ok:false,error:String(e)})}return true;}
     if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_AUDIO_CHUNK") { handleGroqAudioChunk(message); return false; }
     if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTION_PREVIEW_CHUNK") { handleGroqCaptionPreviewChunk(message); return false; }
-    if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTURE_STATUS") { record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", {reasonCode:"native-text-only",captureScope:"native-text-only"}, "warn", "caption"); return false; }
+    if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTURE_STATUS") { record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", {reasonCode:"transcription-temporarily-disabled",captureScope:"transcription-temporarily-disabled"}, "warn", "caption"); return false; }
     if (message.type === "OPEN_SIGNAL_LIVE_WINDOW") {
       var liveTabId=message.tabId!=null?message.tabId:(sender&&sender.tab?sender.tab.id:null);
       var liveSourceUrl=message.sourceUrl||(sender&&sender.tab&&sender.tab.url)||"";
@@ -3458,12 +3478,11 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if(message.type==="CLEAR_SIGNAL_INTERPRETER_TRANSCRIPT"){loadSignalSessions().then(async function(data){var id=message.sessionId||data.activeSessionId,s=data.sessions.find(function(x){return x.id===id});if(!s)throw new Error("Sesión no encontrada");await KhoraTelemetryDB.clearSignalSession(id);s.segments=[];s.segmentCount=0;return saveSignalSessions(data.sessions,id).then(function(){broadcastSignalEvent({type:"signal.transcript.clear",sessionId:id,timestamp:iso()});return{ok:true,session:signalSessionCopy(s,true)}})}).then(sendResponse).catch(function(error){sendResponse({ok:false,error:String(error)})});return true;}
     if(message.type==="SIGNAL_GROQ_CAPTURE_START"){startGroqCapture(message.sessionId||signalActiveSessionId,message.audioStreamId).then(sendResponse);return true;}
     if(message.type==="SIGNAL_GROQ_CAPTURE_STOP"){stopGroqCapture("live-ui").then(sendResponse);return true;}
-    if(message.type==="EFFECTIF_START_TRANSCRIPTION"){sendResponse({ok:false,engine:"chrome-live-caption",reasonCode:"native-text-only"});return false;}
-    if(message.type==="EFFECTIF_STOP_TRANSCRIPTION"){stopGroqCapture("effectif-control").then(sendResponse);return true;}
-    if (message.type === "EFFECTIF_WORKER_PROBE" || message.type === "EFFECTIF_TEST_TRANSCRIPTION") {
-      var nativeState=SignalCaptionBridge.getStatus();
-      sendResponse({ok:true,engine:"chrome-live-caption",configured:!!nativeState.connected,captionFresh:!!nativeState.captionFresh,reasonCode:nativeState.reason,captureScope:"native-text-only"});return false;
+    if(message.type==="EFFECTIF_START_TRANSCRIPTION" || message.type==="EFFECTIF_WORKER_PROBE" || message.type==="EFFECTIF_TEST_TRANSCRIPTION") {
+      sendResponse({ ok: false, engine: null, configured: false, captionFresh: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
     }
+    if(message.type==="EFFECTIF_STOP_TRANSCRIPTION") { stopGroqCapture("effectif-control").then(sendResponse); return true; }
     if (message.type === "EFFECTIF_OPEN_SIDE_PANEL") {
       sendResponse({ ok: false, error: "Módulo reservado: no disponible en esta versión" }); return false;
     }

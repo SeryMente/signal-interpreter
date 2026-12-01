@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "minimum_chrome_version": "116",
   "name": "Signal Interpreter",
-  "version": "0.10.53",
-  "description": "Asistente independiente para interpretación médica en tiempo real; subtítulos bilingües de baja latencia, verificación de teléfonos y direcciones, y acceso rápido a Linguee.",
+  "version": "0.10.54",
+  "description": "Asistente de interpretación médica con protección de micrófono, control de disponibilidad y overlays operativos.",
   "permissions": [
     "storage",
     "tabs",
@@ -14,7 +14,6 @@
     "unlimitedStorage",
     "webRequest",
     "scripting",
-    "nativeMessaging",
     "idle",
     "tabCapture"
   ],
@@ -48,12 +47,21 @@
         "https://app.cloudinterpreter.com/*"
       ],
       "js": [
-        "extension/live-caption-core.js",
-        "extension/live-caption-overlay.js",
         "extension/content.js"
       ],
       "run_at": "document_start",
       "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://app.cloudinterpreter.com/profile/*"
+      ],
+      "js": [
+        "extension/quick-autoanswer-widget.js"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED",
+      "all_frames": false
     },
     {
       "matches": [
@@ -78,22 +86,6 @@
       "run_at": "document_start",
       "world": "ISOLATED",
       "all_frames": true
-    },
-    {
-      "matches": [
-        "http://*/*",
-        "https://*/*"
-      ],
-      "exclude_matches": [
-        "https://app.cloudinterpreter.com/*"
-      ],
-      "js": [
-        "extension/live-caption-core.js",
-        "extension/live-caption-overlay.js"
-      ],
-      "run_at": "document_idle",
-      "world": "ISOLATED",
-      "all_frames": false
     },
     {
       "matches": [

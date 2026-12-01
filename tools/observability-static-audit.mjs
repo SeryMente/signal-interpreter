@@ -42,8 +42,8 @@ const branchConfigTest=read("tools/observability-branch-config-test.mjs");
 const modelContextAccess=read("tools/observability-model-context-access.mjs");
 const freshnessWorkflow=read(".github/workflows/observability-freshness.yml");
 
-assert.equal(manifest.version,"0.10.53");
-assert.equal(manifest.permissions.includes("nativeMessaging"),true);
+assert.equal(manifest.version,"0.10.54");
+assert.equal(manifest.permissions.includes("nativeMessaging"),false);
 assert.ok(manifest.permissions.includes("storage"));
 assert.ok(manifest.permissions.includes("alarms"));
 assert.ok(manifest.permissions.includes("unlimitedStorage"));
@@ -54,7 +54,7 @@ assert.ok(manifest.commands["toggle-extension-microphone"].description.includes(
 assert.equal(manifest.commands["toggle-extension-microphone"].suggested_key.default,"Ctrl+Shift+Period");
 assert.match(manifest.content_security_policy.extension_pages,/https:\/\/signal-interpreter-observability-re\.vercel\.app/);
 
-assert.ok(background.includes('importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js","caption-lab.js")'));
+assert.ok(background.includes('importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js")'));
 assert.ok(background.includes('alarm.name==="signal-observation-sync"'));
 assert.ok(background.includes('alarm.name==="signal-observation-sync-retry"'));
 assert.ok(background.includes('SignalObservationSync.flush("startup"'));
@@ -100,7 +100,7 @@ assert.ok(background.includes("async function hotloadExistingCloudTabs"));
 assert.ok(background.includes('if (active) await scheduleSafeRuntimeReload("update-available-active-call", true);'));
 assert.ok(background.includes('phase: activeCall ? "applying-active-call" : "applying"'));
 assert.ok(background.includes("HOTLOAD_UPDATE_APPLYING_ACTIVE_CALL"));
-assert.ok(background.includes('captureExpected: false, captureStatus: "native-text-only"'));
+assert.ok(background.includes('captureExpected: false, captureStatus: "transcription-temporarily-disabled"'));
 assert.ok(offscreen.includes('message.type==="SIGNAL_GET_GROQ_CAPTURE_STATE"'));
 assert.ok(background.includes("chrome.tabs.query({ url: [AUTHORIZED_ORIGIN + \"/*\"]"));
 assert.ok(background.includes("EFFECTIF_HOTLOAD_REPLACE"));
@@ -319,4 +319,4 @@ assert.equal(relay.includes("com.signalinterpreter.captionhost"),false,"Live Cap
 console.log("OBSERVABILITY_STATIC_AUDIT=PASS");
 
 assert.equal(/getUserMedia|MediaRecorder|createMediaStreamSource/.test(offscreen),false);
-assert.ok(offscreen.includes('captureScope:"native-text-only"'));
+assert.ok(offscreen.includes('captureScope:"transcription-temporarily-disabled"'));
