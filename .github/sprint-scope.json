@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "purpose": "Deliver 0.10.55: add in-call Earnings and Transcription overlay controls; support exclusive draggable/resizable in-call Transcription presentation or one dedicated TAB with safe return; preserve the protected Cloud Interpreter call surface and existing audio, microphone, call, and earnings contracts. Automatic transcription capture remains disabled.",
+  "purpose": "Purge all residual Live Caption/Windows UIA/Native Messaging runtime code from the 0.10.55 candidate; remove the unused tabCapture permission, legacy disabled shim, handlers, call hooks and stored preferences; preserve manual Transcription sessions/UI, Groq client disconnected, and all Earnings, Auto-Answer, presence, microphone, call lifecycle and protected-call/hotload behavior. Audio capture remains disabled.",
   "allowedPaths": [
     ".github/sprint-scope.json",
     ".github/workflows/extension-package.yml",
@@ -90,26 +90,13 @@
     "approved": true,
     "paths": [
       ".github/sprint-scope.json",
-      "INSTALAR.ps1",
-      "PREPARAR-Y-CARGAR.cmd",
-      "PROBAR.ps1",
-      "bridge/windows-uia/CaptionReconciler.cs",
-      "bridge/windows-uia/LocalTransport.cs",
-      "bridge/windows-uia/Program.cs",
-      "bridge/windows-uia/README.md",
-      "bridge/windows-uia/SignalInterpreterBridge.csproj",
       "extension/background.js",
       "extension/content.js",
-      "extension/live-caption-bridge.js",
-      "extension/live-caption-core.js",
-      "extension/live-caption-overlay.js",
-      "extension/presence-guard.js",
-      "manifest.json",
-      "tools/tests/version-consistency-test.mjs"
+      "manifest.json"
     ],
     "approver": "1interprete1",
-    "approvedAt": "2026-12-01T20:38:05.293Z",
-    "approvalReference": "Direct user instruction 2026-12-01: add Earnings and Transcription overlay controls inside the call; Transcription must be shown either as a draggable/resizable in-call overlay or in a dedicated TAB, never both; the call window must never be refreshed, navigated, replaced or altered; preserve all call safety locks and avoid regressions.",
-    "reason": "Authorization is limited to the extension-owned overlay dock and resizable/movable Transcription panel, mutually exclusive dedicated TAB state and safe TAB focus/return; existing safe hotload protections and the approved 0.10.55 package/version/inventory changes. It excludes audio acquisition, Live Caption/Native Messaging reintroduction, microphone policy changes, underlying call lifecycle changes, Earnings calculation changes, refresh/navigation/replacement of any call page, merge, deployment and release."
+    "approvedAt": "2026-12-01T21:43:17Z",
+    "approvalReference": "Operator instruction preserved in ChatGPT-SI-20261201-1615.md (2026-12-01 15:43:17 America/Mexico_City): remove Live Caption and all related implementation from the project permanently; current instruction: continue the existing Signal Interpreter work.",
+    "reason": "Decommission the retired Live Caption runtime and its remaining handlers/bridge references, remove unused capture permission and stale state, and preserve all current call, microphone, Earnings, Auto-Answer and manual-transcript behavior. No capture is enabled and no audio path is changed."
   }
 }
