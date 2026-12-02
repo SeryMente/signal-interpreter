@@ -1,4 +1,32 @@
-importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js","caption-lab.js");
+importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js");
+
+  function broadcastQuickWidgetRemoval(reason) {
+    chrome.tabs.query({ url: "https://app.cloudinterpreter.com/profile/*" }).then(function (tabs) {
+      (tabs || []).forEach(function (tab) {
+        if (tab && Number.isInteger(Number(tab.id))) {
+          chrome.tabs.sendMessage(Number(tab.id), {
+            type: "SIGNAL_PROFILE_WIDGET_FORCE_REMOVE",
+            reason: reason || "active-call-detected"
+          }).catch(function () {});
+        }
+      });
+    }).catch(function () {});
+  }
+  chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+    var url = String(changeInfo && changeInfo.url || tab && tab.url || "");
+    if (/^https:\/\/app\.cloudinterpreter\.com\/call\/[^/]+/.test(url)) {
+      broadcastQuickWidgetRemoval("call-route-opened");
+    }
+  });
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== "local" || !changes.effectifState) return;
+    var state = changes.effectifState.newValue || {};
+    var lease = state.hotLoadLease || {};
+    if (String(state.callId || "").trim() || state.callStartedAt || state.pendingCall ||
+        state.pendingCallEnd || lease.phase === "active-call" || String(lease.callId || "").trim()) {
+      broadcastQuickWidgetRemoval("active-call-state");
+    }
+  });
 (function () {
   "use strict";
 
@@ -21,9 +49,9 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     telemetryHeartbeatSeconds: 30,
     soundEnabled: true,
     volume: 0.8,
-    transcriptionAvailable: true,
-    transcriptionEnabled: true,
-    liveCaptionOverlayEnabled: true,
+    transcriptionAvailable: false,
+    transcriptionEnabled: false,
+    liveCaptionOverlayEnabled: false,
     liveCaptionInterpreterEnabled: false,
     liveCaptionBilingualTabEnabled: false,
     instantPreviewEnabled: false,
@@ -34,6 +62,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     billingRule: "pro_rata_by_second_assumed",
     overlayEnabled: true,
     overlaysGlobalEnabled: true,
+  quickAutoAnswerWidgetEnabled: true,
     overlayCompact: true,
     usdMxnRate: null,
     exchangeRateDate: null,
@@ -92,7 +121,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
 
   async function startYoutubeCaptionPreview() {
-    return { ok: false, reasonCode: "native-text-only", error: "Solo se muestra el texto nativo de Chrome; la captura de audio está deshabilitada." };
+    return { ok: false, reasonCode: "transcription-temporarily-disabled", error: "Solo se muestra el texto nativo de Chrome; la captura de audio está deshabilitada." };
   }
 
   async function stopYoutubeCaptionPreview(tabId, reason) {
@@ -287,7 +316,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   async function publishCaptionToOverlay(caption, sourceTabId) {
     if (!caption || !caption.text) return {forwarded:false};
     if (caption.source !== "chrome-live-caption" || caption.native !== true) {
-      record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn", "caption"); return {forwarded:false};
+      record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn", "caption"); return {forwarded:false};
     }
     var stored = await chrome.storage.local.get(["effectifConfig"]);
     var config = Object.assign({}, DEFAULT_CONFIG, stored.effectifConfig || {});
@@ -373,7 +402,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       pageAllowed: pageAllowed,
       history: pageAllowed && !youtubeTarget ? session.rows.slice(-CAPTION_HISTORY_LIMIT) : [],
       nativeStatus: SignalCaptionBridge.getStatus ? SignalCaptionBridge.getStatus() : null,
-      captionMode: "native-text-only"
+      captionMode: "transcription-temporarily-disabled"
     };
   }
   var captionControlQueue = Promise.resolve();
@@ -385,7 +414,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     captionControlQueue = run.catch(function () {}); return run;
   }
   async function setCaptionPreviewForActiveCallInternal(tabEnabled, reason) {
-    if (SignalCaptionLab.active()) return {ok:true,enabled:true,captionMode:"native-text-only",environment:"lab"};
+    if (SignalCaptionLab.active()) return {ok:true,enabled:true,captionMode:"transcription-temporarily-disabled",environment:"lab"};
     // Native text is the only caption source. Never acquire tab audio, decode audio or invoke Groq.
     var stored = await chrome.storage.local.get(["effectifState", "effectifConfig"]);
     var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
@@ -394,12 +423,12 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       if (chrome.offscreen && typeof chrome.offscreen.hasDocument === "function" && await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument();
       captionNativeCleanupDone = true;
       record("SIGNAL_CAPTION_NATIVE_ONLY_AUDIO_ISOLATED", { callId: state.callId || null, tabId: state.callSourceTabId || null,
-        captureScope: "native-text-only", tabAudio: false, microphone: false, audioReplay: false, trigger: String(reason || "startup").slice(0,80) }, "info", "caption");
+        captureScope: "transcription-temporarily-disabled", tabAudio: false, microphone: false, audioReplay: false, trigger: String(reason || "startup").slice(0,80) }, "info", "caption");
     }
-    if (!enabled) { SignalCaptionBridge.stop(); return { ok: true, enabled: false, captionMode: "native-text-only" }; }
+    if (!enabled) { SignalCaptionBridge.stop(); return { ok: true, enabled: false, captionMode: "transcription-temporarily-disabled" }; }
     var context = SignalCaptionBridge.getContext();
     if (context.callId !== state.callId || Number(context.tabId) !== Number(state.callSourceTabId)) SignalCaptionBridge.start(state.callSourceTabId, state.callId);
-    return { ok: true, enabled: true, captionMode: "native-text-only", audioCaptured: false, audioReplayed: false };
+    return { ok: true, enabled: true, captionMode: "transcription-temporarily-disabled", audioCaptured: false, audioReplayed: false };
   }
 
   try {
@@ -407,7 +436,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       if (SignalCaptionLab.active()) { SignalCaptionLab.caption(caption); return; }
       publishCaptionToOverlay(caption, sourceTabId).then(function (result) {
         if (!result || !result.forwarded) return;
-        record("SIGNAL_CAPTION_NATIVE_TEXT_FORWARDED", {callId:SignalCaptionBridge.getContext().callId,tabId:sourceTabId,captureScope:"native-text-only",characterCount:String(caption.text || "").length}, "info", "caption");
+        record("SIGNAL_CAPTION_NATIVE_TEXT_FORWARDED", {callId:SignalCaptionBridge.getContext().callId,tabId:sourceTabId,captureScope:"transcription-temporarily-disabled",characterCount:String(caption.text || "").length}, "info", "caption");
       }).catch(function (error) {
         record("SIGNAL_CAPTION_OVERLAY_PUBLISH_ERROR", { errorType: String(error && error.name || "Error").slice(0, 80) }, "warn", "caption");
       });
@@ -459,6 +488,48 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   function hasActiveCall(state) {
     return !!(state && state.callId && state.callStartedAt);
   }
+  function hasPendingCallContext(state) {
+    var pending = state && state.pendingCall;
+    return !!(pending && (!pending.closedAt || pending.clickedAt));
+  }
+  function hasProtectedCallContext(state) {
+    return hasActiveCall(state) || hasPendingCallContext(state) ||
+      !!(state && state.pendingCallEnd && state.pendingCallEnd.callId);
+  }
+  async function readHotloadSafetySnapshot(trigger) {
+    try {
+      var stored = await chrome.storage.local.get(["effectifState"]);
+      if (!stored || !stored.effectifState) {
+        record("HOTLOAD_CALL_STATE_UNVERIFIED", {
+          trigger: trigger || "unknown", reasonCode: "effectif-state-missing"
+        }, "warn", "runtime");
+        return null;
+      }
+      var tabs = await chrome.tabs.query({ url: [AUTHORIZED_ORIGIN + "/*"] });
+      if (!Array.isArray(tabs)) throw new Error("cloud-tabs-query-invalid");
+      return {
+        state: normalizeHotloadState(normalizeStateShape(
+          Object.assign(baseState(), stored.effectifState)
+        )),
+        callRoutePresent: tabs.some(function (tab) {
+          return !!(tab && isAuthorizedCloudUrl(tab.url) && isCloudCallUrl(tab.url));
+        })
+      };
+    } catch (error) {
+      record("HOTLOAD_CALL_STATE_UNVERIFIED", {
+        trigger: trigger || "unknown", error: String(error)
+      }, "warn", "runtime");
+      return null;
+    }
+  }
+  function hotloadSnapshotBlocked(snapshot) {
+    return !snapshot || hasProtectedCallContext(snapshot.state) || snapshot.callRoutePresent === true;
+  }
+  function protectedCallReference(state) {
+    return state && (state.callId ||
+      state.pendingCallEnd && state.pendingCallEnd.callId ||
+      state.pendingCall && (state.pendingCall.attemptId || state.pendingCall.id)) || null;
+  }
   function enqueueEarningsSync(operation, task) {
     var run = earningsSyncQueue.then(task, task);
     earningsSyncQueue = run.catch(function (error) {
@@ -476,55 +547,41 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     }
     return state;
   }
-  async function scheduleSafeRuntimeReload(trigger, allowActiveCall) {
+  async function scheduleSafeRuntimeReload(trigger) {
     if (hotloadReloadScheduled) return false;
-    var stored = await chrome.storage.local.get(["effectifState"]);
-    var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    var activeCall = hasActiveCall(state);
-    if (activeCall && allowActiveCall !== true) {
-      record("HOTLOAD_RELOAD_BLOCKED_ACTIVE_CALL", {
-        trigger: trigger || "unknown", callId: state.callId, policy: "explicit-active-call-opt-in-required"
+    var snapshot = await readHotloadSafetySnapshot(trigger);
+    if (!snapshot) return false;
+    var state = snapshot.state;
+    if (hotloadSnapshotBlocked(snapshot)) {
+      var deferredCallId = protectedCallReference(state);
+      if (state.hotLoadUpdate && state.hotLoadUpdate.availableVersion) {
+        state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, {
+          phase: "deferred-protected-call", deferredForCallId: deferredCallId
+        });
+        await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
+      }
+      record("HOTLOAD_RELOAD_BLOCKED_PROTECTED_CALL_CONTEXT", {
+        trigger: trigger || "unknown", callId: deferredCallId,
+        activeCall: hasActiveCall(state),
+        pendingIncoming: hasPendingCallContext(state),
+        pendingCallEnd: !!(state.pendingCallEnd && state.pendingCallEnd.callId),
+        callRoutePresent: snapshot.callRoutePresent === true,
+        policy: "no-runtime-reload-no-page-injection-until-confirmed-safe-boundary"
       }, "warn", "runtime");
       return false;
     }
-    if (activeCall) {
-      var reloadTab = await chrome.tabs.get(Number(state.callSourceTabId)).catch(function () { return null; });
-      var blockReason = !reloadTab || !isAuthorizedCloudUrl(reloadTab.url) || !isCloudCallUrl(reloadTab.url) ? "active-call-tab-not-verified" : null;
-      if (!blockReason && !SignalCaptionBridge.isFresh(4500)) blockReason = "caption-recovery-source-not-ready";
-      if (blockReason) {
-        state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, { phase: "blocked-active-call", reasonCode: blockReason, deferredForCallId: state.callId });
-        await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
-        record("HOTLOAD_RELOAD_BLOCKED_ACTIVE_CALL", { callId: state.callId, trigger: trigger, reasonCode: blockReason, policy: "preserve-current-call-runtime" }, "warn", "runtime");
-        return false;
-      }
-      var priorLease = state.hotLoadLease || baseState().hotLoadLease;
-      var captureConnected = !!(state.groqCapture && state.groqCapture.status === "connected");
-      state.hotLoadLease = Object.assign({}, priorLease, {
-        schema: HOTLOAD_SCHEMA, phase: "active-call", callId: state.callId,
-        callStartedAt: state.callStartedAt,
-        callSourceTabId: state.callSourceTabId || priorLease.callSourceTabId || null,
-        modality: state.callModality || priorLease.modality || null,
-        transcriptionSessionId: signalActiveSessionId || priorLease.transcriptionSessionId || state.transcriptionTabId || null,
-        captureExpected: captureConnected || !!priorLease.captureExpected || !!state.transcriptionActive,
-        captureStatus: state.groqCapture && state.groqCapture.status || priorLease.captureStatus || "unknown",
-        runtimeVersion: chrome.runtime.getManifest().version, lastHeartbeatAt: iso(), closedAt: null
-      });
-    }
     hotloadReloadScheduled = true;
     state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate || baseState().hotLoadUpdate, {
-      schema: HOTLOAD_SCHEMA, phase: activeCall ? "applying-active-call" : "applying",
+      schema: HOTLOAD_SCHEMA, phase: "applying",
       applyingAt: iso(), applyTrigger: trigger || "safe-boundary",
       deferredForCallId: null, currentVersion: chrome.runtime.getManifest().version
     });
     await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
-    record(activeCall ? "HOTLOAD_UPDATE_APPLYING_ACTIVE_CALL" : "HOTLOAD_UPDATE_APPLYING_SAFE", {
-      trigger: trigger || "safe-boundary", callId: activeCall ? state.callId : null,
-      callSourceTabId: activeCall ? state.callSourceTabId || null : null,
-      captureExpected: activeCall && !!state.hotLoadLease.captureExpected,
-      transcriptionSessionId: activeCall ? state.hotLoadLease.transcriptionSessionId || null : null,
+    record("HOTLOAD_UPDATE_APPLYING_SAFE", {
+      trigger: trigger || "safe-boundary",
       availableVersion: state.hotLoadUpdate.availableVersion || null,
       currentVersion: chrome.runtime.getManifest().version,
-      policy: activeCall ? "persist-call-lease-reload-runtime-rehydrate-call-context" : "safe-boundary"
+      policy: "apply-only-after-call-state-and-call-route-are-clear"
     }, "info", "runtime");
     setTimeout(function () {
       try { chrome.runtime.reload(); } catch (error) {
@@ -536,38 +593,36 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
   async function coordinateUpdateAvailability(details) {
     var availableVersion = String(details && details.version || "");
-    if (!availableVersion) return;
-    try { await reconcilePlatformTelemetry("hotload-update-available"); } catch (_) {}
-    var stored = await chrome.storage.local.get(["effectifState"]);
-    var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    var active = hasActiveCall(state);
+    if (!availableVersion) return false;
+    // Do not reconcile or probe a live call merely because an update is waiting.
+    var snapshot = await readHotloadSafetySnapshot("update-available");
+    if (!snapshot) {
+      record("HOTLOAD_UPDATE_DEFERRED_STATE_UNVERIFIED", {
+        availableVersion: availableVersion,
+        policy: "no-reload-when-call-state-cannot-be-verified"
+      }, "warn", "runtime");
+      return false;
+    }
+    var state = snapshot.state;
+    var protectedContext = hotloadSnapshotBlocked(snapshot);
+    var deferredCallId = protectedContext ? protectedCallReference(state) : null;
     state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, {
       schema: HOTLOAD_SCHEMA, availableVersion: availableVersion, detectedAt: iso(),
-      phase: active ? "applying-active-call" : "ready-safe", deferredForCallId: null,
+      phase: protectedContext ? "deferred-protected-call" : "ready-safe",
+      deferredForCallId: deferredCallId,
       currentVersion: chrome.runtime.getManifest().version
     });
-    if (active) {
-      var lease = state.hotLoadLease || baseState().hotLoadLease;
-      state.hotLoadLease = Object.assign({}, lease, {
-        schema: HOTLOAD_SCHEMA, phase: "active-call", callId: state.callId,
-        callStartedAt: state.callStartedAt,
-        callSourceTabId: state.callSourceTabId || lease.callSourceTabId || null,
-        modality: state.callModality || lease.modality || null,
-        transcriptionSessionId: signalActiveSessionId || lease.transcriptionSessionId || state.transcriptionTabId || null,
-        captureExpected: !!(state.groqCapture && state.groqCapture.status === "connected") || !!lease.captureExpected || !!state.transcriptionActive,
-        captureStatus: state.groqCapture && state.groqCapture.status || lease.captureStatus || "unknown",
-        runtimeVersion: chrome.runtime.getManifest().version, lastHeartbeatAt: iso()
-      });
-    }
     await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
-    record(active ? "HOTLOAD_UPDATE_AVAILABLE_DURING_CALL" : "HOTLOAD_UPDATE_READY_SAFE", {
+    record(protectedContext ? "HOTLOAD_UPDATE_DEFERRED_PROTECTED_CALL_CONTEXT" : "HOTLOAD_UPDATE_READY_SAFE", {
       availableVersion: availableVersion, currentVersion: chrome.runtime.getManifest().version,
-      callId: active ? state.callId : null, callSourceTabId: active ? state.callSourceTabId || null : null,
-      callActive: active, captureExpected: active && !!state.hotLoadLease.captureExpected,
-      policy: active ? "save-call-lease-then-reload-and-rehydrate" : "apply-at-safe-boundary"
-    }, "info", "runtime");
-    if (active) await scheduleSafeRuntimeReload("update-available-active-call", true);
-    else await scheduleSafeRuntimeReload("update-available-no-call");
+      callId: deferredCallId, callActive: hasActiveCall(state),
+      pendingIncoming: hasPendingCallContext(state),
+      pendingCallEnd: !!(state.pendingCallEnd && state.pendingCallEnd.callId),
+      callRoutePresent: snapshot.callRoutePresent === true,
+      policy: protectedContext ? "preserve-current-call-and-wait-for-safe-boundary" : "apply-at-safe-boundary"
+    }, protectedContext ? "warn" : "info", "runtime");
+    if (protectedContext) return false;
+    return scheduleSafeRuntimeReload("update-available-no-call");
   }
   async function ensureMainMicrophoneGuards(tabId) {
     var targetTabId = Number(tabId);
@@ -801,6 +856,16 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   var hotloadLastExistingWebTabScanAt = 0;
 
   async function hotloadExistingWebTabs(trigger) {
+    var snapshot = await readHotloadSafetySnapshot(trigger || "web-hotload");
+    if (hotloadSnapshotBlocked(snapshot)) {
+      record("HOTLOAD_EXISTING_WEB_TABS_DEFERRED", {
+        trigger: trigger || "runtime-start",
+        callId: snapshot ? protectedCallReference(snapshot.state) : null,
+        callRoutePresent: !!(snapshot && snapshot.callRoutePresent),
+        reasonCode: snapshot ? "protected-call-context" : "call-state-unverified"
+      }, "warn", "runtime");
+      return { ok: true, skipped: "protected-call-context" };
+    }
     var now = Date.now();
     if (now - hotloadLastExistingWebTabScanAt < 5000) {
       record("HOTLOAD_EXISTING_WEB_TABS_SCAN_DEDUPED", { trigger: trigger || "runtime-start" }, "info", "runtime");
@@ -819,6 +884,17 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       var tab = tabs[i];
       var tabId = Number(tab && tab.id);
       if (!Number.isFinite(tabId)) continue;
+      var freshSnapshot = await readHotloadSafetySnapshot("web-hotload-tab");
+      if (hotloadSnapshotBlocked(freshSnapshot)) {
+        record("HOTLOAD_EXISTING_WEB_TABS_DEFERRED", {
+          trigger: trigger || "runtime-start", tabId: tabId,
+          reasonCode: freshSnapshot ? "protected-call-context" : "call-state-unverified"
+        }, "warn", "runtime");
+        return { ok: true, skipped: "protected-call-context" };
+      }
+      var liveTab = await chrome.tabs.get(tabId).catch(function () { return null; });
+      if (!liveTab || !/^https?:\/\//i.test(String(liveTab.url || "")) ||
+          (isAuthorizedCloudUrl(liveTab.url) && isCloudCallUrl(liveTab.url))) continue;
       try {
         await runExtensionScript({
           target: { tabId: tabId, allFrames: true },
@@ -832,7 +908,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         record("HOTLOAD_EXISTING_WEB_TAB_GESTURE_ERROR", {
           trigger: trigger || "runtime-start",
           tabId: tabId,
-          url: tab && tab.url ? safePlatformUrl(tab.url) : null,
+          url: liveTab.url ? safePlatformUrl(liveTab.url) : null,
           error: String(error)
         }, "warn", "microphone");
       }
@@ -840,8 +916,25 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     record("HOTLOAD_EXISTING_WEB_TABS_SCAN_COMPLETED", Object.assign({ trigger: trigger || "runtime-start" }, result), result.errors ? "warn" : "info", "runtime");
     return { ok: result.errors === 0, result: result };
   }
-
+  function isQuickWidgetProfileRouteUrl(raw) {
+    try {
+      var parsed = new URL(String(raw || ""));
+      return parsed.origin === AUTHORIZED_ORIGIN &&
+        /^\/profile(?:\/[^/]+)?(?:\/(?:appointments|statistics))?$/.test(parsed.pathname);
+    } catch (_) { return false; }
+  }
   async function hotloadExistingCloudTabs(trigger) {
+    var snapshot = await readHotloadSafetySnapshot(trigger || "cloud-hotload");
+    if (hotloadSnapshotBlocked(snapshot)) {
+      record("HOTLOAD_EXISTING_CLOUD_TABS_DEFERRED", {
+        trigger: trigger || "runtime-start",
+        callId: snapshot ? protectedCallReference(snapshot.state) : null,
+        callRoutePresent: !!(snapshot && snapshot.callRoutePresent),
+        reasonCode: snapshot ? "protected-call-context" : "call-state-unverified",
+        policy: "no-call-page-injection-no-microphone-command"
+      }, "warn", "runtime");
+      return { ok: true, skipped: "protected-call-context" };
+    }
     var now = Date.now();
     if (now - hotloadLastExistingTabScanAt < HOTLOAD_EXISTING_TAB_SCAN_MIN_MS) {
       record("HOTLOAD_EXISTING_TABS_SCAN_DEDUPED", { trigger: trigger || "runtime-start", ageMs: now - hotloadLastExistingTabScanAt }, "info", "runtime");
@@ -855,83 +948,49 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       record("HOTLOAD_EXISTING_TABS_QUERY_ERROR", { trigger: trigger || "runtime-start", error: String(error) }, "error", "runtime");
       return { ok: false, error: String(error) };
     }
-    var hotloadState = null;
-    var hotloadStateReady = false;
-    try {
-      var hotloadStored = await chrome.storage.local.get(["effectifState"]);
-      hotloadState = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), hotloadStored.effectifState || {})));
-      hotloadStateReady = true;
-    } catch (stateError) {
-      record("HOTLOAD_EXISTING_TAB_STATE_READ_ERROR", {
-        trigger: trigger || "runtime-start", error: String(stateError)
-      }, "error", "runtime");
+    if (tabs.some(function (tab) { return !!(tab && isCloudCallUrl(tab.url)); })) {
+      record("HOTLOAD_EXISTING_CLOUD_TABS_DEFERRED", {
+        trigger: trigger || "runtime-start", reasonCode: "call-route-present",
+        policy: "no-page-injection-while-any-cloud-call-route-is-open"
+      }, "warn", "runtime");
+      return { ok: true, skipped: "call-route-present" };
     }
     var result = { scanned: tabs.length, eligible: 0, injected: 0, errors: 0 };
     for (var i = 0; i < tabs.length; i += 1) {
       var tab = tabs[i];
       var tabId = Number(tab && tab.id);
-      if (!Number.isFinite(tabId) || !isAuthorizedCloudUrl(tab.url)) continue;
+      if (!Number.isFinite(tabId) || !isAuthorizedCloudUrl(tab.url) ||
+          !isQuickWidgetProfileRouteUrl(tab.url)) continue;
       result.eligible += 1;
-      var success = false;
-      var lastError = null;
-      for (var attempt = 1; attempt <= 3 && !success; attempt += 1) {
-        try {
-          try {
-            await chrome.tabs.sendMessage(tabId, { type: "EFFECTIF_HOTLOAD_REPLACE", reason: trigger || "runtime-start" });
-          } catch (_) {}
-          await runExtensionScript({
-            target: { tabId: tabId },
-            world: "ISOLATED",
-            func: function () {
-              try { window.__SIGNAL_INTERPRETER_CLOUD_RUNTIME__ = null; } catch (_) {}
-            }
-          });
-          await ensureMainMicrophoneGuards(tabId);
-          await runExtensionScript({ target: { tabId: tabId }, files: ["content.js"], world: "ISOLATED", injectImmediately: true });
-          await runExtensionScript({ target: { tabId: tabId }, files: ["live-caption-core.js", "live-caption-overlay.js"], world: "ISOLATED", injectImmediately: true });
-          var captionProbe = null;
-          for (var probeAttempt = 0; probeAttempt < 4; probeAttempt += 1) {
-            captionProbe = await chrome.tabs.sendMessage(tabId, { type: "SIGNAL_CAPTION_OVERLAY_PROBE" }).catch(function () { return null; });
-            if (captionProbe && captionProbe.ready === true) break;
-            if (probeAttempt < 3) await new Promise(function (resolve) { setTimeout(resolve, 150); });
-          }
-          if (!captionProbe || captionProbe.ready !== true || captionProbe.ok !== true || captionProbe.runtimeVersion !== chrome.runtime.getManifest().version ||
-              (isCloudCallUrl(tab.url) && captionProbe.enabled !== false && captionProbe.hostMounted !== true)) {
-            throw new Error("caption-overlay-hotload-probe-failed");
-          }
-          record("HOTLOAD_CAPTION_OVERLAY_REHYDRATED", {
-            callId: hotloadState && hotloadState.callId || null, tabId: tabId,
-            runtimeVersion: captionProbe.runtimeVersion, hostMounted: !!captionProbe.hostMounted,
-            enabled: captionProbe.enabled !== false, contextReady: !!captionProbe.contextReady,
-            rowCount: Number(captionProbe.rowCount || 0), policy: "extension-reinject-only-no-page-navigation"
-          }, "info", "caption");
-          if (hotloadStateReady && isCloudCallUrl(tab.url)) {
-            var activeCallTab=!!(hotloadState&&hotloadState.callId&&hotloadState.callStartedAt)&&isCloudCallUrl(tab.url)&&Number(hotloadState.callSourceTabId)===tabId;
-            var hotloadMuted=!activeCallTab||hotloadState.microphoneMuted===true;
-            try {
-              var muteSync=await chrome.tabs.sendMessage(tabId,{type:"SIGNAL_MAIN_MICROPHONE_SET",muted:hotloadMuted,source:"hotload-lifecycle-sync"});
-              record(muteSync&&muteSync.verified===true?"HOTLOAD_MICROPHONE_OUTPUT_STATE_VERIFIED":"HOTLOAD_MICROPHONE_OUTPUT_VERIFY_ERROR",{
-                tabId:tabId,callId:activeCallTab?hotloadState.callId||null:null,muted:hotloadMuted,activeCallTab:activeCallTab,
-                trackCount:Number(muteSync&&muteSync.trackCount||0),senderCount:Number(muteSync&&muteSync.senderCount||0),error:muteSync&&muteSync.error||null
-              },muteSync&&muteSync.verified===true?"info":"error","microphone");
-            } catch(muteError) { record("HOTLOAD_MICROPHONE_OUTPUT_VERIFY_ERROR",{tabId:tabId,muted:hotloadMuted,error:String(muteError)},"error","runtime"); }
-          }
-          success = true;
-          result.injected += 1;
-          record("HOTLOAD_EXISTING_TAB_REHYDRATED", {
-            trigger: trigger || "runtime-start", tabId: tabId, attempt: attempt,
-            isCall: isCloudCallUrl(tab.url), route: isCloudCallUrl(tab.url) ? "/call/<ID>" : "/other"
-          }, "info", "runtime");
-        } catch (error) {
-          lastError = String(error);
-          if (attempt < 3) await new Promise(function (resolve) { setTimeout(resolve, 250); });
-        }
-      }
-      if (!success) {
-        result.errors += 1;
-        record("HOTLOAD_EXISTING_TAB_REHYDRATE_ERROR", {
+      var freshSnapshot = await readHotloadSafetySnapshot("profile-widget-hotload-tab");
+      if (hotloadSnapshotBlocked(freshSnapshot)) {
+        record("HOTLOAD_EXISTING_CLOUD_TABS_DEFERRED", {
           trigger: trigger || "runtime-start", tabId: tabId,
-          isCall: isCloudCallUrl(tab.url), error: lastError
+          reasonCode: freshSnapshot ? "protected-call-context" : "call-state-unverified"
+        }, "warn", "runtime");
+        return { ok: true, skipped: "protected-call-context" };
+      }
+      var liveTab = await chrome.tabs.get(tabId).catch(function () { return null; });
+      if (!liveTab || !isAuthorizedCloudUrl(liveTab.url) ||
+          !isQuickWidgetProfileRouteUrl(liveTab.url) || isCloudCallUrl(liveTab.url)) continue;
+      try {
+        await ensureMainMicrophoneGuards(tabId);
+        await runExtensionScript({
+          target: { tabId: tabId },
+          world: "ISOLATED",
+          files: ["quick-autoanswer-widget.js"],
+          injectImmediately: true
+        });
+        result.injected += 1;
+        record("HOTLOAD_PROFILE_AUTOANSWER_WIDGET_REHYDRATED", {
+          trigger: trigger || "runtime-start", tabId: tabId,
+          route: new URL(liveTab.url).pathname.replace(/^\/profile\/[^/]+/, "/profile/<ID>"),
+          policy: "profile-only-no-call-page-no-microphone-command"
+        }, "info", "runtime");
+      } catch (error) {
+        result.errors += 1;
+        record("HOTLOAD_PROFILE_AUTOANSWER_WIDGET_ERROR", {
+          trigger: trigger || "runtime-start", tabId: tabId, error: String(error)
         }, "error", "runtime");
       }
     }
@@ -939,55 +998,19 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     return { ok: result.errors === 0, result: result };
   }
   async function recoverAfterRuntimeBoundary(trigger) {
-    if (Date.now() - hotloadLastRecoveryAt < 5000) {
-      record("HOTLOAD_RUNTIME_BOUNDARY_RECOVERY_DEDUPED", { trigger: trigger || "runtime-boundary" }, "info", "runtime");
-      return;
+    var snapshot = await readHotloadSafetySnapshot(trigger || "runtime-boundary");
+    if (!snapshot || hotloadSnapshotBlocked(snapshot)) {
+      record("HOTLOAD_RUNTIME_BOUNDARY_RECOVERY_DEFERRED", {
+        trigger: trigger || "runtime-boundary",
+        callId: snapshot ? protectedCallReference(snapshot.state) : null,
+        callRoutePresent: !!(snapshot && snapshot.callRoutePresent),
+        reasonCode: snapshot ? "protected-call-context" : "call-state-unverified",
+        policy: "preserve-existing-call-page-without-reinjection"
+      }, "warn", "runtime");
+      return false;
     }
-    hotloadLastRecoveryAt = Date.now();
-    var stored = await chrome.storage.local.get(["effectifState"]);
-    var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    if (!hasActiveCall(state)) return;
-    var callTabId = Number(state.callSourceTabId || state.hotLoadLease && state.hotLoadLease.callSourceTabId);
-    var validCallTab = false;
-    record("HOTLOAD_RUNTIME_BOUNDARY_RECOVERY_STARTED", {
-      trigger: trigger || "runtime-boundary", callId: state.callId, callSourceTabId: callTabId || null,
-      captureExpected: !!(state.hotLoadLease && state.hotLoadLease.captureExpected),
-      sessionId: state.hotLoadLease && state.hotLoadLease.transcriptionSessionId || null,
-      runtimeVersion: chrome.runtime.getManifest().version
-    }, "warn", "runtime");
-    if (Number.isFinite(callTabId)) {
-      try {
-        var tab = await chrome.tabs.get(callTabId);
-        if (tab && isAuthorizedCloudUrl(tab.url) && isCloudCallUrl(tab.url)) {
-          validCallTab = true;
-          await runExtensionScript({ target: { tabId: callTabId }, files: ["mic-guard-main.js"], world: "MAIN", injectImmediately: true });
-          await runExtensionScript({ target: { tabId: callTabId }, files: ["content.js"], world: "ISOLATED", injectImmediately: true });
-          record("HOTLOAD_CONTENT_RUNTIME_REHYDRATED", { callId: state.callId, tabId: callTabId }, "info", "runtime");
-        }
-      } catch (error) {
-        record("HOTLOAD_CONTENT_RUNTIME_REHYDRATE_ERROR", { callId: state.callId, tabId: callTabId || null, error: String(error) }, "error", "runtime");
-      }
-    }
-    if (validCallTab && cachedConfig.liveCaptionOverlayEnabled !== false) {
-      var nativeReconnectRequested = false;
-      try { nativeReconnectRequested = SignalCaptionBridge.start(callTabId, state.callId); } catch (_) {}
-      record("SIGNAL_CAPTION_NATIVE_RECOVERY_REQUESTED", {
-        callId: state.callId, tabId: callTabId, requested: !!nativeReconnectRequested,
-        trigger: String(trigger || "runtime-boundary").slice(0, 80)
-      }, nativeReconnectRequested ? "info" : "warn", "caption");
-      setCaptionPreviewForActiveCall(!SignalCaptionBridge.isFresh(4500), "runtime-boundary-recovery")
-        .catch(function () {});
-    } else if (cachedConfig.liveCaptionOverlayEnabled === false) {
-      try { SignalCaptionBridge.stop(); } catch (_) {}
-      setCaptionPreviewForActiveCall(false, "runtime-boundary-disabled").catch(function () {});
-    }
-    state.hotLoadLease = Object.assign({}, state.hotLoadLease || {}, { captureExpected: false, captureStatus: "native-text-only" });
-    state.groqCapture = Object.assign({}, state.groqCapture || {}, { status: "disabled", tabAudio: false, microphone: false, captureScope: "native-text-only" });
-    state.transcriptionActive = false;
-    state.transcriptionStatus = {phase:"idle",connected:false,engine:"chrome-live-caption"};
-    await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
+    return true;
   }
-
   function uid() { return crypto.randomUUID(); }
   function iso() { return new Date().toISOString(); }
   function redactString(value) {
@@ -1333,30 +1356,37 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
   async function initialize() {
     var stored = await chrome.storage.local.get(["effectifConfig", "effectifState", "effectifEvents", "effectifTelemetryMigrated"]);
-    var config = Object.assign({}, DEFAULT_CONFIG, stored.effectifConfig || {}, { transcriptionAvailable: true, transcriptionEnabled: true });
+    var config = Object.assign({}, DEFAULT_CONFIG, stored.effectifConfig || {}, { transcriptionAvailable: false, transcriptionEnabled: false });
     cachedConfig = config;
     var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    var activeCall = hasActiveCall(state);
-    var captureConnected = !!(state.groqCapture && state.groqCapture.status === "connected");
-    if (activeCall) {
-      state.hotLoadLease = Object.assign({}, state.hotLoadLease, {
-        schema: HOTLOAD_SCHEMA, phase: "active-call", callId: state.callId,
-        callStartedAt: state.callStartedAt, callSourceTabId: state.callSourceTabId,
-        modality: state.callModality, runtimeVersion: chrome.runtime.getManifest().version,
-        lastHeartbeatAt: iso()
-      });
-      state.transcriptionActive = captureConnected;
-      state.transcriptionTabId = captureConnected ? (state.transcriptionTabId || state.hotLoadLease.transcriptionSessionId || null) : state.transcriptionTabId || null;
-      state.transcriptionStatus = captureConnected
-        ? { phase: "connected", connected: true, engine: "groq" }
-        : Object.assign({}, state.transcriptionStatus || {}, { phase: "recovering", connected: false, engine: "groq" });
-    } else {
-      state.transcriptionActive = captureConnected;
-      state.transcriptionTabId = captureConnected ? (state.transcriptionTabId || null) : null;
-      if (!captureConnected) state.transcriptionStatus = { phase: "idle", connected: false, engine: "groq" };
-        if (state.hotLoadLease && state.hotLoadLease.phase === "active-call") state.hotLoadLease.phase = "closed";
+    var cloudTabs = await chrome.tabs.query({ url: [AUTHORIZED_ORIGIN + "/*"] }).catch(function (error) {
+      record("INITIALIZE_CALL_STATE_VERIFY_ERROR", { error: String(error) }, "warn", "runtime");
+      return null;
+    });
+    var protectedContext = hasProtectedCallContext(state) || !Array.isArray(cloudTabs) ||
+      cloudTabs.some(function (tab) { return !!(tab && isCloudCallUrl(tab.url)); });
+    if (protectedContext) {
+      await chrome.storage.local.set({ effectifConfig: config });
+      record("INITIALIZE_STATE_MUTATION_DEFERRED_PROTECTED_CALL", {
+        callId: protectedCallReference(state),
+        callRoutePresent: Array.isArray(cloudTabs) && cloudTabs.some(function (tab) { return !!(tab && isCloudCallUrl(tab.url)); }),
+        policy: "preserve-effectifState-and-existing-call-runtime"
+      }, "warn", "runtime");
+      return;
     }
-    if (state.hotLoadUpdate && state.hotLoadUpdate.availableVersion === chrome.runtime.getManifest().version) {
+    state.groqCapture = Object.assign({}, state.groqCapture || {}, {
+      status: "disabled", tabAudio: false, microphone: false,
+      microphoneMuted: true, captureScope: "transcription-temporarily-disabled"
+    });
+    state.transcriptionActive = false;
+    state.transcriptionTabId = null;
+    state.transcriptionStatus = {
+      phase: "disabled", connected: false, engine: null,
+      reason: "transcription-temporarily-disabled"
+    };
+    if (state.hotLoadLease && state.hotLoadLease.phase === "active-call") {
+      state.hotLoadLease.phase = "closed";
+    }    if (state.hotLoadUpdate && state.hotLoadUpdate.availableVersion === chrome.runtime.getManifest().version) {
       state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, { phase: "steady", availableVersion: null, deferredForCallId: null, applyingAt: null, applyTrigger: null, currentVersion: chrome.runtime.getManifest().version });
     }
     await chrome.storage.local.set({ effectifConfig: config, effectifState: cloneStateForStorage(state) });
@@ -1698,15 +1728,25 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         reason: payload.reason || "dialog-removed"
       }, "info", "background");
       chrome.alarms.create("effectif-pending-call", { when: Date.now() + 2500 });
-    }, "incoming-dialog-closed");
+    }, "incoming-dialog-closed").then(function () {
+      return applyPendingHotloadAfterCall("incoming-dialog-closed");
+    }).catch(function (error) {
+      record("HOTLOAD_PENDING_CALL_RELEASE_ERROR", { error: String(error) }, "warn", "runtime");
+    });
   }
   async function applyPendingHotloadAfterCall(trigger) {
-    var stored = await chrome.storage.local.get(["effectifState"]);
-    var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    if (hasActiveCall(state)) return false;
-    if (!state.hotLoadUpdate || !state.hotLoadUpdate.availableVersion) return false;
+    var snapshot = await readHotloadSafetySnapshot(trigger || "call-ended");
+    if (!snapshot || hotloadSnapshotBlocked(snapshot)) return false;
+    var state = snapshot.state;
+    if (!state.hotLoadUpdate || !state.hotLoadUpdate.availableVersion) {
+      await hotloadExistingCloudTabs(trigger || "safe-boundary");
+      await hotloadExistingWebTabs(trigger || "safe-boundary");
+      return false;
+    }
     var deferredCallId = state.hotLoadUpdate.deferredForCallId || null;
-    state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, { phase: "ready-safe", deferredForCallId: null });
+    state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, {
+      phase: "ready-safe", deferredForCallId: null
+    });
     await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
     record("HOTLOAD_UPDATE_RELEASED_AT_SAFE_BOUNDARY", {
       trigger: trigger || "call-ended", availableVersion: state.hotLoadUpdate.availableVersion,
@@ -2671,7 +2711,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     await chrome.storage.local.set({effectifState:cloneStateForStorage(state)});
   }
   async function startGroqCapture(sessionId,audioStreamId,sendResponse) {
-    var result = { ok: false, reasonCode: "native-text-only", error: "Esta versión usa solo Live Caption de Chrome. No captura ni reproduce audio de la llamada." };
+    var result = { ok: false, reasonCode: "transcription-temporarily-disabled", error: "Esta versión usa solo Live Caption de Chrome. No captura ni reproduce audio de la llamada." };
     if (sendResponse) sendResponse(result); return result;
   }
   function withMicrophoneTimeout(promise, timeoutMs, fallback) {
@@ -3011,7 +3051,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
 
   async function processGroqCaptionPreviewChunk() {
-    record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn", "caption");
+    record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn", "caption");
   }
 
   function handleGroqCaptionPreviewChunk(message) {
@@ -3035,7 +3075,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     });
   }
   function handleGroqAudioChunk() {
-    recordSignalDiagnostic("SIGNAL_AUDIO_SOURCE_REJECTED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn");
+    recordSignalDiagnostic("SIGNAL_AUDIO_SOURCE_REJECTED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn");
   }
   async function activateSignalSession(sessionId,audioStreamId){
     var data=await loadSignalSessions(),session=data.sessions.find(function(s){return s.id===sessionId});if(!session)return{ok:false,error:"Sesión no encontrada"};
@@ -3121,6 +3161,14 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   });
 
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+    if (message && typeof message.type === "string" && /^(SIGNAL_CAPTION_|SIGNAL_YOUTUBE_CAPTION|SIGNAL_LAB_)/.test(message.type)) {
+      sendResponse({ ok: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
+    }
+    if (message && message.target === "offscreen" && /^SIGNAL_GROQ_(AUDIO_CHUNK|CAPTION_PREVIEW_CHUNK)$/.test(message.type || "")) {
+      sendResponse({ ok: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
+    }
     if (message && /^SIGNAL_LAB_/.test(message.type)) {
       if (!SignalCaptionLab.isSender(sender)) { sendResponse({ok:false,reasonCode:"lab-sender-denied"}); return false; }
       SignalCaptionLab.handle(message).then(sendResponse).catch(function(){sendResponse({ok:false,reasonCode:"lab-operation-failed"});}); return true;
@@ -3201,7 +3249,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if(message.type==="SIGNAL_OBSERVATION_SYNC_NOW"){try{SignalObservationSync.flush("manual").then(function(r){sendResponse(r)}).catch(function(e){sendResponse({ok:false,error:String(e)})})}catch(e){sendResponse({ok:false,error:String(e)})}return true;}
     if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_AUDIO_CHUNK") { handleGroqAudioChunk(message); return false; }
     if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTION_PREVIEW_CHUNK") { handleGroqCaptionPreviewChunk(message); return false; }
-    if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTURE_STATUS") { record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", {reasonCode:"native-text-only",captureScope:"native-text-only"}, "warn", "caption"); return false; }
+    if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTURE_STATUS") { record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", {reasonCode:"transcription-temporarily-disabled",captureScope:"transcription-temporarily-disabled"}, "warn", "caption"); return false; }
     if (message.type === "OPEN_SIGNAL_LIVE_WINDOW") {
       var liveTabId=message.tabId!=null?message.tabId:(sender&&sender.tab?sender.tab.id:null);
       var liveSourceUrl=message.sourceUrl||(sender&&sender.tab&&sender.tab.url)||"";
@@ -3458,12 +3506,11 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if(message.type==="CLEAR_SIGNAL_INTERPRETER_TRANSCRIPT"){loadSignalSessions().then(async function(data){var id=message.sessionId||data.activeSessionId,s=data.sessions.find(function(x){return x.id===id});if(!s)throw new Error("Sesión no encontrada");await KhoraTelemetryDB.clearSignalSession(id);s.segments=[];s.segmentCount=0;return saveSignalSessions(data.sessions,id).then(function(){broadcastSignalEvent({type:"signal.transcript.clear",sessionId:id,timestamp:iso()});return{ok:true,session:signalSessionCopy(s,true)}})}).then(sendResponse).catch(function(error){sendResponse({ok:false,error:String(error)})});return true;}
     if(message.type==="SIGNAL_GROQ_CAPTURE_START"){startGroqCapture(message.sessionId||signalActiveSessionId,message.audioStreamId).then(sendResponse);return true;}
     if(message.type==="SIGNAL_GROQ_CAPTURE_STOP"){stopGroqCapture("live-ui").then(sendResponse);return true;}
-    if(message.type==="EFFECTIF_START_TRANSCRIPTION"){sendResponse({ok:false,engine:"chrome-live-caption",reasonCode:"native-text-only"});return false;}
-    if(message.type==="EFFECTIF_STOP_TRANSCRIPTION"){stopGroqCapture("effectif-control").then(sendResponse);return true;}
-    if (message.type === "EFFECTIF_WORKER_PROBE" || message.type === "EFFECTIF_TEST_TRANSCRIPTION") {
-      var nativeState=SignalCaptionBridge.getStatus();
-      sendResponse({ok:true,engine:"chrome-live-caption",configured:!!nativeState.connected,captionFresh:!!nativeState.captionFresh,reasonCode:nativeState.reason,captureScope:"native-text-only"});return false;
+    if(message.type==="EFFECTIF_START_TRANSCRIPTION" || message.type==="EFFECTIF_WORKER_PROBE" || message.type==="EFFECTIF_TEST_TRANSCRIPTION") {
+      sendResponse({ ok: false, engine: null, configured: false, captionFresh: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
     }
+    if(message.type==="EFFECTIF_STOP_TRANSCRIPTION") { stopGroqCapture("effectif-control").then(sendResponse); return true; }
     if (message.type === "EFFECTIF_OPEN_SIDE_PANEL") {
       sendResponse({ ok: false, error: "Módulo reservado: no disponible en esta versión" }); return false;
     }
@@ -3509,23 +3556,42 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     });
   });
   chrome.runtime.onInstalled.addListener(function(details){
-    chrome.storage.local.get(["effectifState"]).then(function (stored) {
+    chrome.storage.local.get(["effectifState"]).then(async function (stored) {
       var priorState = normalizeStateShape(Object.assign(baseState(), stored.effectifState || {}));
-      var activeCall = hasActiveCall(priorState);
+      var cloudTabs = await chrome.tabs.query({ url: [AUTHORIZED_ORIGIN + "/*"] }).catch(function (error) {
+        record("HOTLOAD_INSTALL_CALL_ROUTE_VERIFY_ERROR", { error: String(error) }, "warn", "runtime");
+        return null;
+      });
+      var callRoutePresent = !Array.isArray(cloudTabs) ||
+        cloudTabs.some(function (tab) { return !!(tab && isCloudCallUrl(tab.url)); });
+      var protectedCall = hasProtectedCallContext(priorState) || callRoutePresent;
       record("EXTENSION_VERSION_BOUNDARY", Object.assign({
         currentVersion: chrome.runtime.getManifest().version,
         previousVersion: details && details.previousVersion || null,
         reason: details && details.reason || "installed",
         contract: "version-changes-with-development",
-        hotLoadTransaction: activeCall ? "preserve-call-and-defer-destructive-runtime-boundary" : "safe-boundary"
-      }, activeCall ? { activeCallId: priorState.callId, activeCallSourceTabId: priorState.callSourceTabId } : {}), "info", "runtime");
-      if (activeCall) {
-        priorState.hotLoadLease = Object.assign({}, priorState.hotLoadLease || {}, { schema: HOTLOAD_SCHEMA, phase: "active-call", callId: priorState.callId, runtimeVersion: chrome.runtime.getManifest().version, lastHeartbeatAt: iso() });
-        priorState.hotLoadUpdate = Object.assign({}, priorState.hotLoadUpdate || {}, { schema: HOTLOAD_SCHEMA, phase: "post-install-active-call", currentVersion: chrome.runtime.getManifest().version });
-        return chrome.storage.local.set({ effectifState: cloneStateForStorage(priorState) }).then(function () {
-          record("HOTLOAD_INSTALL_BOUNDARY_ACTIVE_CALL", { callId: priorState.callId, currentVersion: chrome.runtime.getManifest().version, action: "no-offscreen-close-no-transcription-reset" }, "warn", "runtime");
-          return initialize().then(function () { return recoverAfterRuntimeBoundary("onInstalled-active-call"); }).then(function () { return hotloadExistingCloudTabs("onInstalled-active-call"); }).then(function () { return hotloadExistingWebTabs("onInstalled-active-call"); });
-        });
+        hotLoadTransaction: protectedCall ? "preserve-call-and-defer-page-hotload" : "safe-boundary"
+      }, protectedCall ? {
+        activeCallId: priorState.callId || null,
+        activeCallSourceTabId: priorState.callSourceTabId || null,
+        pendingIncoming: hasPendingCallContext(priorState),
+        callRoutePresent: callRoutePresent
+      } : {}), "info", "runtime");
+      if (protectedCall) {
+        if (stored && stored.effectifState) {
+          priorState.hotLoadUpdate = Object.assign({}, priorState.hotLoadUpdate || {}, {
+            schema: HOTLOAD_SCHEMA, phase: "deferred-protected-call",
+            deferredForCallId: protectedCallReference(priorState),
+            currentVersion: chrome.runtime.getManifest().version
+          });
+          await chrome.storage.local.set({ effectifState: cloneStateForStorage(priorState) });
+        }
+        record("HOTLOAD_INSTALL_BOUNDARY_PROTECTED_CALL_DEFERRED", {
+          callId: protectedCallReference(priorState), callRoutePresent: callRoutePresent,
+          currentVersion: chrome.runtime.getManifest().version,
+          action: "no-offscreen-close-no-page-injection-no-microphone-command"
+        }, "warn", "runtime");
+        return null;
       }
       chrome.offscreen.closeDocument().catch(function(){});
       return initialize().then(function () { return hotloadExistingCloudTabs("onInstalled"); }).then(function () { return hotloadExistingWebTabs("onInstalled"); });
@@ -3665,6 +3731,10 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       state.missedCallRecords = (state.missedCallRecords || []).concat(missed).slice(-1000);
       state.pendingCall = null;
       record("MISSED_CALL_CLASSIFIED", missed, "warn", "alarm");
+    }).then(function () {
+      return applyPendingHotloadAfterCall("pending-call-resolved");
+    }).catch(function (error) {
+      record("HOTLOAD_PENDING_CALL_RELEASE_ERROR", { error: String(error) }, "warn", "runtime");
     });
   });
   function sanitizedRequestUrl(raw) {
@@ -3861,6 +3931,11 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         tabId: tabId, status: changeInfo.status || "url-change",
         route: routeShape(url), active: !!tab.active
       }, "info", "tabs");
+      if (!isCloudCallUrl(url)) {
+        applyPendingHotloadAfterCall("cloud-safe-route-observed").catch(function (error) {
+          record("HOTLOAD_SAFE_ROUTE_RELEASE_ERROR", { tabId: tabId, error: String(error) }, "warn", "runtime");
+        });
+      }
       reconcilePlatformTelemetry(changeInfo.status === "complete" ? "tab-complete" : "tab-url-change")
         .catch(function (error) {
           record("PLATFORM_TELEMETRY_RECONCILE_ERROR", {
