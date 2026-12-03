@@ -73,7 +73,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   };
   var offscreenCreation = null;
   var captionCaptureBlock = null;
-  var eventQueue = Promise.resolve();
+  var eventQueue = Promise.resolve(), lastCommitTiming=null, eventQueueFailures=0, eventSequenceHighWater=null;
   var stateQueue = Promise.resolve();
   var cachedConfig = Object.assign({}, DEFAULT_CONFIG);
   var signalGroqQueue = Promise.resolve();
@@ -1051,6 +1051,15 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     };
     return {status:"missing", nonce:nonce};
   }
+  function reportPreparation(tabId, trigger, stage, result) {
+    var status=result&&result.status||"unconfirmed";
+    var runtimeState=status==="missing"?"ABSENT":status==="present"?(result.observerActive===true&&result.ready===true?"PREPARED":"ACTIVE_NOT_READY"):"UNVERIFIED";
+    record(stage==="probe"?"AUTO_ANSWER_PREPARATION_PROBE":"AUTO_ANSWER_PREPARATION_RESULT",{
+      tabId:tabId,trigger:trigger||"unknown",preparationStage:stage,preparationOutcome:status,runtimeState:runtimeState,
+      preparationObserverActive:status==="present"?result.observerActive===true:null,
+      preparationReady:status==="present"?result.ready===true:null
+    },runtimeState==="PREPARED"?"info":"warn","background");
+  }
   function prepareAutoAnswerRuntimeForTab(tabId, trigger) {
     if (!Number.isInteger(tabId) || tabId < 0 || !cachedConfig.autoAnswerEnabled) return Promise.resolve({status:"not-eligible"});
     if (autoAnswerPreparationFlights.has(tabId)) return autoAnswerPreparationFlights.get(tabId);
@@ -1062,6 +1071,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
         func:probePreparedProfile, args:args, injectImmediately:true});
       var probe = Array.isArray(answers) && answers.find(function (row) { return row && row.frameId === 0; });
       if (!probe || !probe.result) return {status:"probe-unavailable"};
+      reportPreparation(tabId,trigger,"probe",probe.result);
       if (probe.result.status !== "missing") {
         if (probe.result.status !== "present" || !probe.result.observerActive) {
           record("AUTO_ANSWER_PREPARATION_INCOMPLETE",{trigger:trigger||"unknown",tabId:tabId,
@@ -1089,15 +1099,12 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
         },args:args.slice(0,4),injectImmediately:true});
       var after=Array.isArray(confirmations)&&confirmations.find(function(row){return row&&row.frameId===0&&row.documentId===probe.documentId;});
       var result=after&&after.result||{status:"unconfirmed"};
-      record("AUTO_ANSWER_PREPARATION_RESULT",{trigger:trigger||"unknown",tabId:tabId,
-        status:result.status,observerActive:result.observerActive===true,ready:result.ready===true},
-        result.status==="present"&&result.observerActive?"info":"warn","background");
       return result;
     })().catch(function () {
       record("AUTO_ANSWER_PREPARATION_INCOMPLETE",{trigger:trigger||"unknown",tabId:tabId,
         reasonCode:"preparation-api-error"},"warn","background");
       return {status:"api-error"};
-    }).finally(function () { if(autoAnswerPreparationFlights.get(tabId)===flight)autoAnswerPreparationFlights.delete(tabId); });
+    }).then(function(result){reportPreparation(tabId,trigger,"result",result);return result;}).finally(function () { if(autoAnswerPreparationFlights.get(tabId)===flight)autoAnswerPreparationFlights.delete(tabId); });
     autoAnswerPreparationFlights.set(tabId,flight);
     return flight;
   }
@@ -1287,21 +1294,44 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   function inferEventOutcome(action,level){var a=String(action||"");if(level==="error"||/_ERROR$|_FAILED$/.test(a))return"error";if(/_REJECTED$|_BLOCKED$/.test(a))return"blocked";if(/_TIMEOUT$/.test(a))return"timeout";if(/_ACCEPTED$|_COMPLETED$|_PERSISTED$|_UPDATED$|_STARTED$|_CONNECTED$/.test(a))return"success";return"observed"}
   function inferEventCategory(action){var a=String(action||"");if(/^SIGNAL_/.test(a)){if(/CAPTION/.test(a))return"LIVE_CAPTION";if(/UIA/.test(a))return"UIA";if(/BRIDGE/.test(a))return"BRIDGE";if(/SESSION/.test(a))return"SESSION";if(/DIALOGUE/.test(a))return"DIALOGUE";if(/AUDIO/.test(a))return"CAPTURE";if(/PERSIST|SEGMENT/.test(a))return"STORAGE";if(/CONSOLE|LIVE_/.test(a))return"UI";return"SIGNAL"}if(/NETWORK|PORTAL|PLATFORM_SURFACE|PLATFORM_URL|PLATFORM_OFFICIAL_SYNC|PLATFORM_MIRROR/.test(a))return"PORTAL";if(/EXCHANGE/.test(a))return"BILLING";if(/TRANSCRIPTION/.test(a))return"TRANSCRIPT";if(/CALL|MISSED/.test(a))return"SESSION";if(/SOUND/.test(a))return"SOUND";return"RUNTIME"}
   function appendEvent(input, callback) {
+    var receivedEpochMs=Date.now(),receivedMonoMs=performance.now(),workerOriginMs=performance.timeOrigin;
     var capturedInput = JSON.parse(JSON.stringify(input || {}));
+    if(!capturedInput.timestamp)capturedInput.timestamp=new Date(receivedEpochMs).toISOString();
     eventQueue = eventQueue.then(async function () {
       input = capturedInput;
+      var queueStartedMonoMs=performance.now();
       var stored = await chrome.storage.local.get(["effectifEvents", "effectifEventSequence", "effectifTelemetryHealth"]);
-      var sequence = Number(stored.effectifEventSequence || 0) + 1;
+      var storageReadMs=performance.now()-queueStartedMonoMs;
+      var localSequence=Number(stored.effectifEventSequence||0),sequenceRecoveryMs=null,sequenceRecoveredAboveLocal=null;
+      if(!Number.isSafeInteger(localSequence)||localSequence<0)throw Error("event-sequence-invalid");
+      if(eventSequenceHighWater===null){
+        var recoveryStarted=performance.now();
+        // Reconcile once per worker before allocating. If the durable cursor cannot
+        // be read, fail closed rather than overwrite an event committed before a restart.
+        var latest=await KhoraTelemetryDB.getLatest("events");
+        var syncCursor=(await chrome.storage.local.get(["signalObservationSyncState"])).signalObservationSyncState||{};
+        var floors=[localSequence,latest?.sequence??0,syncCursor.ackedSequence??0,syncCursor.pendingDriveBatch?.summary?.lastSequence??0];
+        for(var cached of Array.isArray(stored.effectifEvents)?stored.effectifEvents:[])floors.push(cached?.sequence??0);
+        if(floors.some(function(n){return !Number.isSafeInteger(n)||n<0}))throw Error("event-sequence-recovery-invalid");
+        eventSequenceHighWater=Math.max(...floors);
+        sequenceRecoveredAboveLocal=eventSequenceHighWater-localSequence;
+        sequenceRecoveryMs=performance.now()-recoveryStarted;
+      }
+      var sequence=Math.max(localSequence,eventSequenceHighWater)+1;
+      if(!Number.isSafeInteger(sequence))throw Error("event-sequence-overflow");
+      eventSequenceHighWater=sequence;
       var event = Object.assign({
         schema: "khora-effectif-event/v4", id: uid(), sequence: sequence,
         timestamp: iso(), level: "info", source: "background",
         extensionVersion: chrome.runtime.getManifest().version, category: inferEventCategory(input && input.action), component: (input && input.source) || "background", phase: inferEventPhase(input && input.action), outcome: inferEventOutcome(input && input.action, input && input.level || "info"), traceId: (input && input.traceId) || uid(), operationId: (input && input.operationId) || null, parentEventId: (input && input.parentEventId) || null, attempt: Number(input && input.attempt) || 1, durationMs: input && input.durationMs != null ? Number(input.durationMs) : null, session: {}, environment: { extensionVersion: chrome.runtime.getManifest().version, userAgent: typeof navigator!=="undefined"?navigator.userAgent:"", platform: typeof navigator!=="undefined"?navigator.platform:"" }, expected: null, observed: null, reasonCode: null, metrics: {}, privacy: { rawTextStored: false, captionTextStored: false, credentialRedaction: "active" }
       }, input || {});
+      event.sequence=sequence;
       delete event.apiKey; delete event.audio; delete event.text;
       if (event.payload) {
         delete event.payload.apiKey; delete event.payload.audio;
         delete event.payload.text; delete event.payload.dialogText;
       }
+      event.context=Object.assign({},event.context||{},{ingestReceivedEpochMs:receivedEpochMs,ingestWorkerOriginMs:workerOriginMs,ingestQueueWaitMs:queueStartedMonoMs-receivedMonoMs,ingestReadMs:storageReadMs,ingestQueueFailures:eventQueueFailures,sequenceRecoveryMs,sequenceRecoveredAboveLocal,...(lastCommitTiming||{})});
       event.ingestedAt = iso();
       event.ingestDelayMs = Math.max(0, Date.parse(event.ingestedAt) - Date.parse(event.timestamp || event.ingestedAt));
       event.payload = scrub(event.payload || {}, 0);
@@ -1310,31 +1340,54 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
       try{var ep=event.payload||{};event.session=Object.assign({},event.session||{},ep.sessionId?{sessionId:ep.sessionId}:{} ,ep.sourceOrigin?{sourceOrigin:ep.sourceOrigin}:{} ,ep.sourceTabId!=null?{sourceTabId:ep.sourceTabId}:{} ,ep.sourceWindowId!=null?{sourceWindowId:ep.sourceWindowId}:{});}catch(_){}
       event.url = redactString(event.url || "");
       var health = Object.assign({ dbWrites: 0, dbErrors: 0, lastWriteAt: null }, stored.effectifTelemetryHealth || {});
+      var dbWriteStarted=performance.now(),dbSucceeded=false;
       try {
         await KhoraTelemetryDB.putEvent(event);
+        dbSucceeded=true;
         health.dbWrites += 1;
         health.lastWriteAt = event.timestamp;
       } catch (dbError) {
         health.dbErrors += 1;
         health.lastError = String(dbError);
       }
+      var dbWriteMs=performance.now()-dbWriteStarted;
       var events = Array.isArray(stored.effectifEvents) ? stored.effectifEvents : [];
       events.push(event);
       if (events.length > 500) events = events.slice(-500);
+      var ringWriteStarted=performance.now();
+      lastCommitTiming={previousPersistedSequence:sequence,previousDbWriteMs:dbWriteMs,previousDbSucceeded:dbSucceeded,previousRingSucceeded:false};
       await chrome.storage.local.set({
         effectifEvents: events, effectifLastEvent: event, effectifEventSequence: sequence,
         effectifTelemetryHealth: health
       });
+      lastCommitTiming.previousRingWriteMs=performance.now()-ringWriteStarted;lastCommitTiming.previousRingSucceeded=true;
       log(event.level, event.action || "EVENT", event.payload);
       try{if(typeof SignalObservationSync!=="undefined"&&SignalObservationSync&&SignalObservationSync.noteEvent)SignalObservationSync.noteEvent(event)}catch(_){}
       if (callback) callback(event);
       try { if(missedCallMonitor)missedCallMonitor.observe(event).catch(function(){}); } catch(_) {}
     }).catch(function (error) {
+      eventQueueFailures++;
       console.error("[SIGNAL-INTERPRETER] EVENT_LOG_ERROR", String(error));
       if (callback) callback(null);
     });
   }
-  var missedCallMonitor=SignalMissedCallObservation.createMonitor({chrome:chrome,append:appendEvent,mutate:mutateState,readWindow:function(start,end){return KhoraTelemetryDB.getIncidentWindow(start,end);},readEvent:function(sequence){return KhoraTelemetryDB.getEventBySequence(sequence);},archive:function(x){return SignalObservabilityRelay.uploadIncident(x);},readiness:function(tabId){return tabReadiness.get(tabId)||{};},callSafe:async function(tabs){var s=(await chrome.storage.local.get(["effectifState"])).effectifState||{};return !s.callId&&!s.callStartedAt&&!s.pendingCall&&!tabs.some(function(t){return /\/call(?:\/|$)/.test(new URL(t.url).pathname);});},installObserver:function(tabId){return runExtensionScript({target:{tabId:tabId},files:["missed-call-observation.js"],world:"ISOLATED"});}});
+  async function mcRecoverySafe(tabs){
+    if(!Array.isArray(tabs)||tabs.some(function(t){return t&&(potentialCallRoute(t.url)||potentialCallRoute(t.pendingUrl));}))return false;
+    try{return !hotloadSnapshotBlocked(await readHotloadSafetySnapshot("mc-observer-recovery"));}catch(_){return false;}
+  }
+  async function recoverPassiveObserver(tabId){
+    var tabs=await chrome.tabs.query({});
+    if(!(await mcRecoverySafe(tabs)))return;
+    var target=tabs.find(function(t){return t&&t.id===tabId;});
+    if(!target||target.discarded===true||target.frozen===true||target.status==="loading")return;
+    var probe=await runExtensionScript({target:{tabId:tabId},world:"ISOLATED",func:function(origin){
+      try{var u=new URL(location.href);if(u.origin!==origin||/^\/call(?:\/|$)/.test(u.pathname)||window.__SI_MC_OBSERVER_V1__)return false;window.__SI_MC_RECOVERY_PERMIT__={origin:u.origin,path:u.pathname,expiresAt:Date.now()+5000};return true;}catch(_){return false;}
+    },args:[AUTHORIZED_ORIGIN]});
+    var row=Array.isArray(probe)&&probe.find(function(x){return x&&x.frameId===0&&x.result===true&&typeof x.documentId==="string"&&x.documentId;});
+    if(!row||!(await mcRecoverySafe(await chrome.tabs.query({}))))return;
+    return runExtensionScript({target:{tabId:tabId,documentIds:[row.documentId]},files:["missed-call-observation.js"],world:"ISOLATED"});
+  }
+  var missedCallMonitor=SignalMissedCallObservation.createMonitor({chrome:chrome,append:appendEvent,mutate:mutateState,readWindow:function(start,end){return KhoraTelemetryDB.getIncidentWindow(start,end);},readEvent:function(sequence){return KhoraTelemetryDB.getEventBySequence(sequence);},archive:function(x){return SignalObservabilityRelay.uploadIncident(x);},readiness:function(tabId){return tabReadiness.get(tabId)||{};},callSafe:mcRecoverySafe,installObserver:recoverPassiveObserver});
   function record(action, payload, level, source) {
     appendEvent({ action: action, payload: payload || {}, level: level || "info", source: source || "background" });
   }
@@ -3405,6 +3458,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
         event.context = Object.assign({}, event.context || {}, {
           sourceTabId: Number(sender.tab.id),
           sourceWindowId: Number(sender.tab.windowId),
+          browserDocumentRef:typeof sender.documentId==="string"&&/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(sender.documentId)?sender.documentId:null,
           observedTabStatus: sender.tab.status || null,
           observedTabActive: !!sender.tab.active,
           observedTabUrl: String(sender.tab.url || "").replace(/\?.*$/, "").slice(0, 500)
@@ -3649,6 +3703,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     return false;
   });
   var networkRequests = new Map();
+  var causalNetworkTrace=SignalMissedCallObservation.createNetworkTrace();
   var networkWindow = new Map();
   function networkKey(item){return [item.method||"GET",item.type||"other",item.url||"",String(item.statusCode||0)].join("|");}
   function noteNetworkActivity(item){
@@ -3656,10 +3711,10 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     current.count+=1; current.totalDurationMs+=Number(item.durationMs||0); current.maxDurationMs=Math.max(current.maxDurationMs,Number(item.durationMs||0)); networkWindow.set(key,current);
   }
   function flushNetworkActivity(){
-    if(!networkWindow.size)return;
+    if(!networkWindow.size&&!causalNetworkTrace.hasData()&&!cachedConfig.observationEnabled)return;
     var entries=Array.from(networkWindow.values()).map(function(x){return Object.assign({},x,{avgDurationMs:x.count?Math.round(x.totalDurationMs/x.count):0});}).sort(function(a,b){return b.count-a.count||b.maxDurationMs-a.maxDurationMs;}).slice(0,120);
     networkWindow.clear();
-    record("NETWORK_ACTIVITY_WINDOW",{windowSeconds:15,endpointCount:entries.length,endpoints:entries},"info","webRequest");
+    record("NETWORK_ACTIVITY_WINDOW",{windowSeconds:15,endpointCount:entries.length,endpoints:entries,networkTraceEnabled:!!(cachedConfig.observationEnabled&&cachedConfig.networkTelemetryEnabled),...causalNetworkTrace.take()},"info","webRequest");
   }
 
   async function markObservabilityBuildCheckpoint(reason, previousVersion) {
@@ -3874,6 +3929,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   }
   chrome.webRequest.onBeforeRequest.addListener(function (details) {
     if (!cachedConfig.observationEnabled || !cachedConfig.networkTelemetryEnabled) return;
+    causalNetworkTrace.start(details);
     var initiator = "";
     try { initiator = new URL(details.initiator || "").origin; } catch (_) {}
     networkRequests.set(details.requestId, {
@@ -3897,11 +3953,12 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     var previous = Number(autoAnswerBootstrapAt.get(tabId) || 0);
     if (now - previous < 3000) return;
     autoAnswerBootstrapAt.set(tabId, now);
-    record("AUTO_ANSWER_BOOTSTRAP_REQUESTED", { tabId: tabId, trigger: trigger || "unknown" }, "info", "background");
+    var bootstrapMonoMs=performance.now(),bootstrapRef=crypto.randomUUID();
+    record("AUTO_ANSWER_BOOTSTRAP_REQUESTED", { tabId: tabId, trigger: trigger || "unknown", bootstrapRef,bootstrapMonoMs,bootstrapWorkerOriginMs:performance.timeOrigin }, "info", "background");
     runExtensionScript({ target: { tabId: tabId }, files: ["content.js"], world: "ISOLATED" }).then(function () {
-      record("AUTO_ANSWER_BOOTSTRAP_INJECTED", { tabId: tabId, trigger: trigger || "unknown" }, "info", "background");
+      record("AUTO_ANSWER_BOOTSTRAP_INJECTED", { tabId: tabId, trigger: trigger || "unknown",bootstrapRef,bootstrapMonoMs,bootstrapWorkerOriginMs:performance.timeOrigin,bootstrapElapsedMs:performance.now()-bootstrapMonoMs }, "info", "background");
     }).catch(function (error) {
-      record("AUTO_ANSWER_BOOTSTRAP_INJECTION_ERROR", { tabId: tabId, trigger: trigger || "unknown", error: String(error) }, "warn", "background");
+      record("AUTO_ANSWER_BOOTSTRAP_INJECTION_ERROR", { tabId: tabId, trigger: trigger || "unknown",bootstrapRef,bootstrapMonoMs,bootstrapWorkerOriginMs:performance.timeOrigin,bootstrapElapsedMs:performance.now()-bootstrapMonoMs, error: String(error) }, "warn", "background");
     });
   }
   chrome.webRequest.onBeforeRequest.addListener(function (details) {
@@ -3913,6 +3970,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     } catch (_) {}
   }, { urls: ["https://app.cloudinterpreter.com/*"] });
   chrome.webRequest.onCompleted.addListener(function (details) {
+    if(cachedConfig.observationEnabled&&cachedConfig.networkTelemetryEnabled)causalNetworkTrace.finish(details);
     var started = networkRequests.get(details.requestId); networkRequests.delete(details.requestId);
     if (!started) return;
     var durationMs = Math.max(0, Date.now() - started.at);
@@ -3932,6 +3990,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     if(details.statusCode>=400)record("NETWORK_REQUEST_ERROR",{method:started.method,type:started.type,url:started.url,tabId:started.tabId,statusCode:details.statusCode,durationMs:Math.max(0,Date.now()-started.at)},"warn","webRequest");
   }, { urls: ["https://app.cloudinterpreter.com/*"] });
   chrome.webRequest.onErrorOccurred.addListener(function (details) {
+    if(cachedConfig.observationEnabled&&cachedConfig.networkTelemetryEnabled)causalNetworkTrace.finish(details,true);
     var started = networkRequests.get(details.requestId); networkRequests.delete(details.requestId);
     if (!started) return;
     record("NETWORK_REQUEST_ERROR",{

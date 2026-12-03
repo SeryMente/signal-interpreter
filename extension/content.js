@@ -33,7 +33,7 @@
     var staleEarningsOverlay = document.getElementById("signal-interpreter-earnings-overlay"); if (staleEarningsOverlay) staleEarningsOverlay.remove();
     var staleMicReminder = document.getElementById("signal-interpreter-call-mic-reminder"); if (staleMicReminder) staleMicReminder.remove();
   }
-  var runtimeMarker = { extensionId: chrome.runtime.id, version: RUNTIME_VERSION, active: true, startedAt: new Date().toISOString(), dispose: deactivateForHotload };
+  var runtimeMarker = { extensionId: chrome.runtime.id, version: RUNTIME_VERSION, active: true, startedAt: new Date().toISOString(), startedMonoMs:typeof performance!=="undefined"&&typeof performance.now==="function"?performance.now():null, dispose: deactivateForHotload };
   window[SIGNAL_RUNTIME_MARKER] = runtimeMarker;
   try { delete window.__SIGNAL_INTERPRETER_CLOUD_V0913__; } catch (_) {}
 
@@ -111,12 +111,12 @@
   var revokedAuthorizationRequestId = null;
   chrome.storage.local.get(["signalPresenceGuard"]).then(function (stored) {
     presenceState = stored.signalPresenceGuard || { armed: false };
-    if (runtimeMarker.active) autoAnswer();
+    if (runtimeMarker.active) autoAnswer("presence-load");
   }).catch(function () { presenceState = { armed: false }; });
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local" || !changes.signalPresenceGuard) return;
     presenceState = changes.signalPresenceGuard.newValue || { armed: false };
-    if (runtimeMarker.active) autoAnswer();
+    if (runtimeMarker.active) autoAnswer("presence-change");
   });
   var route = location.pathname;
   var callRouteId = null;
@@ -899,7 +899,7 @@
         clearAuthorizationRetry(attemptId);
         return;
       }
-      autoAnswer();
+      autoAnswer("authorization-retry");
     }, delayMs);
     authorizationRetryTimers.set(attemptId, timer);
     emit("AUTO_ANSWER_RETRY_SCHEDULED", {
@@ -935,13 +935,14 @@
       if (result && result.released && reason === "connect-route-timeout" &&
           runtimeMarker.active && !currentCallId()) {
         Promise.resolve().then(function () {
-          if (runtimeMarker.active && !currentCallId()) autoAnswer();
+          if (runtimeMarker.active && !currentCallId()) autoAnswer("release-retry");
         });
       }
       return result;
     }).catch(reportFailure);
   }
   async function autoAnswer() {
+    var trigger=typeof arguments[0]==="string"?arguments[0]:"unknown";
     syncPageFavicon();
     if (currentCallId() || (!config.observationEnabled && !config.autoAnswerEnabled)) {
       clearAuthorizationRetry(incomingAttemptId);
@@ -994,12 +995,14 @@
         });
       }
       incomingAttemptId = crypto.randomUUID();
+      runtimeMarker.obsAttemptTiming={id:incomingAttemptId,detectedMonoMs:performance.now(),blockedObservations:0,authorizationRequests:0,firstReadyMonoMs:null,lastBlockedMonoMs:null};
     }
     lastIncomingDialogElement = incomingDialog;
     if (newIncoming) {
       emit("INCOMING_DIALOG_DETECTED", {
         attemptId: incomingAttemptId,
         modality: modality, connectFound: !!button,
+        runtimeAgeMs:Number.isFinite(runtimeMarker.startedMonoMs)?performance.now()-runtimeMarker.startedMonoMs:null, runtimeVersion:RUNTIME_VERSION, attemptTrigger:trigger,
         connectDisabled: button ? !!button.disabled : null,
         requestTextLength: incomingText.length,
         dialog: {
@@ -1031,19 +1034,24 @@
       lastIncomingSignature = signature;
     }
 
+    var readinessStartMonoMs=performance.now();
     var readiness = autoAnswerReadiness();
+    var readinessEndMonoMs=performance.now(),obsTiming=runtimeMarker.obsAttemptTiming;
+    if(!obsTiming||obsTiming.id!==incomingAttemptId)obsTiming=null;
     var blockReasons = readiness.blockedReasons.slice();
     if (!button) blockReasons.push("CONNECT_BUTTON_NOT_FOUND");
     else if (button.disabled) blockReasons.push("CONNECT_BUTTON_DISABLED");
     if (modality !== "OPI") blockReasons.push("MODALITY_NOT_VERIFIED_OPI");
     var blockedSignature = [incomingAttemptId, blockReasons.join(","), signature].join("|");
     if (blockReasons.length) {
+      if(obsTiming){obsTiming.blockedObservations++;obsTiming.lastBlockedMonoMs=readinessEndMonoMs;}
       clearAuthorizationRetry(incomingAttemptId);
       if (blockedSignature !== lastIncomingBlockedSignature) {
         emit("AUTO_ANSWER_BLOCKED", {
           attemptId: incomingAttemptId,
           modality: modality,
           blockedReasons: blockReasons,
+          attemptTrigger:trigger,readinessCheckMs:readinessEndMonoMs-readinessStartMonoMs,detectedToReadinessMs:obsTiming?readinessEndMonoMs-obsTiming.detectedMonoMs:null,
           readiness: readiness,
           buttonFound: !!button,
           buttonDisabled: button ? !!button.disabled : null
@@ -1058,6 +1066,7 @@
       }
       return;
     }
+    if(obsTiming&&obsTiming.firstReadyMonoMs===null)obsTiming.firstReadyMonoMs=readinessEndMonoMs;
     lastIncomingBlockedSignature = "";
     if (authorizationRetryExhausted.has(incomingAttemptId)) return;
     if (authorizationRetryTimers.has(incomingAttemptId)) return;
@@ -1072,9 +1081,15 @@
     emit("AUTO_ANSWER_AUTHORIZATION_REQUESTED", {
       attemptId: attemptIdForAuthorization,
       modality: modality,
-      verification: "prepared-or-live-read-only-checks"
+      verification: "prepared-or-live-read-only-checks", attemptTrigger:trigger,
+      readinessCheckMs:readinessEndMonoMs-readinessStartMonoMs,readyToRequestMs:authorizationStartedAt-readinessEndMonoMs,
+      detectedToRequestMs:obsTiming?authorizationStartedAt-obsTiming.detectedMonoMs:null,
+      detectedToFirstReadyMs:obsTiming&&obsTiming.firstReadyMonoMs!==null?obsTiming.firstReadyMonoMs-obsTiming.detectedMonoMs:null,
+      lastBlockedOffsetMs:obsTiming&&obsTiming.lastBlockedMonoMs!==null?obsTiming.lastBlockedMonoMs-obsTiming.detectedMonoMs:null,
+      blockedObservations:obsTiming?obsTiming.blockedObservations:null,previousAuthorizationAttempts:obsTiming?obsTiming.authorizationRequests++:null
     });
-    var grant;
+    var grant, rpc={}, rpcSendAt=performance.now();
+    rpc.rpcBeforeSendMs=rpcSendAt-authorizationStartedAt;
     try {
       grant = await chrome.runtime.sendMessage({
         type: "SIGNAL_PRESENCE_AUTHORIZE",
@@ -1084,21 +1099,33 @@
     } catch (error) {
       grant = { ok: false, error: "authorization-message-failed" };
     }
+    var rpcAuthReturned=performance.now();rpc.rpcAuthorizeRttMs=rpcAuthReturned-rpcSendAt;
+    if(grant&&grant.obsRpc){for(var k of ["handlerMs","startupMs","workerOriginMs"]){var v=grant.obsRpc[k];if(typeof v==="number"&&Number.isFinite(v)&&v>=0)rpc["rpcAuthorize"+k[0].toUpperCase()+k.slice(1)]=v;}}
+    if(grant&&["prepared","live"].includes(grant.verificationSource))rpc.rpcVerificationSource=grant.verificationSource;
+    if(grant&&typeof grant.preparedAgeMs==="number"&&Number.isFinite(grant.preparedAgeMs)&&grant.preparedAgeMs>=0)rpc.rpcPreparedAgeMs=grant.preparedAgeMs;
     var leaseGranted = !!(grant && grant.ok === true);
     if (leaseGranted) {
+      var rpcValidateSent=performance.now();rpc.rpcBetweenMs=rpcValidateSent-rpcAuthReturned;
       try {
         var validated = await chrome.runtime.sendMessage({
           type: "SIGNAL_PRESENCE_VALIDATE", requestId: authorizationRequestId, generation: grant.generation
         });
+        rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
+        if(validated&&validated.obsRpc){for(var k of ["handlerMs","startupMs","workerOriginMs"]){var v=validated.obsRpc[k];if(typeof v==="number"&&Number.isFinite(v)&&v>=0)rpc["rpcValidate"+k[0].toUpperCase()+k.slice(1)]=v;}}
         if (!validated || validated.ok !== true || validated.generation !== grant.generation ||
             validated.expiresAt !== grant.expiresAt) {
           grant = Object.assign({}, grant, { ok: false, error: "authorization-revoked-before-click" });
         }
       } catch (_) {
+        rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
         grant = Object.assign({}, grant, { ok: false, error: "authorization-validation-unavailable" });
       }
     }
-    var authorizationLatencyMs = Math.max(0, Math.round((performance.now() - authorizationStartedAt) * 1000) / 1000);
+    var rpcEnd=performance.now();
+    var authorizationLatencyMs = Math.max(0, Math.round((rpcEnd - authorizationStartedAt) * 1000) / 1000);
+    rpc.rpcMeasurementComplete=Number.isFinite(rpc.rpcAuthorizeHandlerMs)&&Number.isFinite(rpc.rpcAuthorizeStartupMs)&&(!leaseGranted||(Number.isFinite(rpc.rpcValidateHandlerMs)&&Number.isFinite(rpc.rpcValidateStartupMs)));
+    for(var hop of ["Authorize","Validate"]){var rtt=rpc["rpc"+hop+"RttMs"],handler=rpc["rpc"+hop+"HandlerMs"];if(Number.isFinite(rtt)&&Number.isFinite(handler)&&rtt>=handler)rpc["rpc"+hop+"OutsideHandlerMs"]=rtt-handler;}
+    if(Number.isFinite(rpc.rpcAuthorizeWorkerOriginMs)&&Number.isFinite(rpc.rpcValidateWorkerOriginMs))rpc.rpcWorkerRestarted=rpc.rpcAuthorizeWorkerOriginMs!==rpc.rpcValidateWorkerOriginMs;
     pendingConnect.delete(button);
     pendingAttempts.delete(attemptIdForAuthorization);
     var postAuthorizationReadiness = autoAnswerReadiness();
@@ -1128,6 +1155,7 @@
         grantGeneration: grant && grant.generation != null ? Number(grant.generation) : null,
         currentPresenceGeneration: Number(presenceState.generation || 0),
         readiness: postAuthorizationReadiness,
+        ...rpc,
         revalidationSchemaVersion: 1,
         revalidationFailureCodes: revalidationFailureCodes,
         authorizationLatencyMs: authorizationLatencyMs,
@@ -1136,7 +1164,7 @@
         preparedAgeMs: grant && grant.preparedAgeMs != null ? Number(grant.preparedAgeMs) : null
       }, "warn");
       if (attemptReplaced && runtimeMarker.active && !currentCallId()) {
-        Promise.resolve().then(function () { if (runtimeMarker.active && !currentCallId()) autoAnswer(); });
+        Promise.resolve().then(function () { if (runtimeMarker.active && !currentCallId()) autoAnswer("attempt-replaced"); });
       } else if (!grant || grant.ok !== true) {
         scheduleAuthorizationRetry(attemptIdForAuthorization, authorizationError);
       }
@@ -1162,6 +1190,7 @@
     clearAuthorizationRetry(attemptIdForAuthorization);
     emit("AUTO_ANSWER_ELIGIBLE", {
       attemptId: attemptIdForAuthorization,
+      ...rpc, rpcPostValidateMs:performance.now()-rpcEnd,
       modality: modality, decision: "click-connect",
       buttonLabel: safe(button.getAttribute("aria-label") || button.textContent).slice(0, 120),
       authorizationLatencyMs: authorizationLatencyMs,
@@ -1187,13 +1216,16 @@
       };
       clickedAttempts.add(attemptIdForAuthorization);
       if (clickedAttempts.size > 512) clickedAttempts.delete(clickedAttempts.values().next().value);
+      var clickInvokeMonoMs=performance.now();
       button.click();
+      var clickReturnMonoMs=performance.now(),dispatchProof=window[ANSWER_LEASE_MARKER]&&window[ANSWER_LEASE_MARKER].obsDispatch;
       integrity.permittedConnectClicks += 1;
       emit("CONNECT_CLICKED", {
         attemptId: attemptIdForAuthorization,
         modality: modality,
         flowId: flowId,
         expectedRoute: "/call/<ID>",
+        ...rpc, clickInvokeMonoMs,clickReturnMonoMs,clickReturned:true,dispatchCaptureSeen:!!(dispatchProof&&dispatchProof.flowId===flowId&&dispatchProof.attemptId===attemptIdForAuthorization),
         clickLatencyMs: Math.round((performance.now() - started) * 1000) / 1000,
         buttonLabel: safe(button.getAttribute("aria-label") || button.textContent).slice(0, 120),
         buttonDisabledAtClick: !!button.disabled,
@@ -2416,7 +2448,7 @@
       trackRoute("mutation");
       detectAvailability();
       syncPageFavicon();
-      autoAnswer();
+      autoAnswer("mutation");
       mediaSnapshot("mutation");
       mapScreen("mutation");
       schedulePlatformMirror("mutation");
@@ -2441,7 +2473,7 @@
     trackRoute("start");
     detectAvailability();
     syncPageFavicon();
-    autoAnswer();
+    autoAnswer("observer-start");
     mapScreen("start");
     schedulePlatformMirror("start");
     renderOverlay();
@@ -2480,7 +2512,7 @@
     else stop("disabled-or-host-mismatch");
     detectAvailability();
     syncPageFavicon();
-    autoAnswer();
+    autoAnswer("config-apply");
     renderOverlay();
     syncCallMicrophoneReminder();
     if (!isTarget() || !config.autoAnswerEnabled || currentCallId()) { if (answerWatchdog) { clearTimeout(answerWatchdog); answerWatchdog = null; } }
