@@ -19,6 +19,7 @@ function scrub(value,key,depth){
   if(/rawAudio|rawTranscript|transcriptText|captionText|utterance|innerText|textContent|outerHTML|innerHTML|inputValue|requestBody|responseBody|bodyText|htmlText|cssText|javascriptSource|audioBlob|base64/i.test(k))return"[OMITTED]";
   if(/^(?:url|href|src|initiator)$/i.test(k))return safeEventUrl(value);
   if(typeof value==="string"){
+    if(/^(?:requestRef|endpointRef|documentRef|browserDocumentRef|bootstrapRef)$/.test(k)&&/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(value))return value;
     if (/^(?:startedAt|endedAt|confirmedAt|capturedAt|createdAt|updatedAt|lastHeartbeatAt|checkpointAt|timestamp|detectedAt|clickedAt|closedAt|dialogClosedAt|classifiedAt|ratingConfirmationAt|observedAt|dispatchAt|answeredAt|contextWindowStartAt|contextWindowEndAt)$/.test(k) &&
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value) && Number.isFinite(Date.parse(value))) return value;
     if(k==="platformStamp"&&/^(?:\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}) \d{2}:\d{2}(?::\d{2})?(?: (?:Z|[+-]\d{2}:\d{2}))?$/.test(value))return value;
@@ -172,7 +173,7 @@ async function flushInternal(reason){
   var batchId=data.state.pendingDriveBatch?.batchId||("batch-"+crypto.randomUUID());
   var streamId=data.state.streamId||("stream-"+crypto.randomUUID());
   var payload=data.state.pendingDriveBatch||{
-    schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:"si-observability-taxonomy/v3",projectionRevision:5,previousAckedSequence:Number(data.state.ackedSequence||0),
+    schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:"si-observability-taxonomy/v3",projectionRevision:6,previousAckedSequence:Number(data.state.ackedSequence||0),
     batchId:batchId,streamId:streamId,createdAt:iso(),trigger:reason||"scheduled",
     extensionVersion:chrome.runtime.getManifest().version,events:data.events,summary:data.summary
   };

@@ -1,7 +1,7 @@
 /* Missed Calls: passive official notice observer and forensic monitor. No call-control actions. */
 (function(root){
 "use strict";
-const ORIGIN="https://app.cloudinterpreter.com", REV="mc-3", KEY="siMissedCallJournalV1", ALARM="si-missed-call-watchdog-v1", OUTBOX="siMCNoticeOutboxV1_";
+const ORIGIN="https://app.cloudinterpreter.com", REV="mc-4", KEY="siMissedCallJournalV1", ALARM="si-missed-call-watchdog-v1", OUTBOX="siMCNoticeOutboxV1_";
 const STAGE=/^(?:INCOMING_|CONNECT_|AUTO_ANSWER_|ANSWER_FLOW_ROUTE_CONFIRMED|CALL_ROUTE_ENTERED|MC_CONNECT_DISPATCH_OBSERVED)/;
 const TERMINAL=new Set(["ANSWER_FLOW_ROUTE_CONFIRMED","INCOMING_ATTEMPT_ANSWERED","INCOMING_ATTEMPT_UNCONFIRMED","CONNECT_FLOW_FAILED_NO_CALL_ROUTE","CONNECT_ROUTE_TIMEOUT","CONNECT_ERROR"]);
 const ALLOWED_SCREENS=new Set(["PROFILE","APPOINTMENTS","STATISTICS","CALL","RATING","OTHER"]);
@@ -43,9 +43,9 @@ function stamp(text){
     else{m=/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})(?:\s+|,\s*)(.*)$/.exec(tail);mo=m&&months.indexOf(m[2].slice(0,3).toLowerCase())+1;if(!m||!mo)return null;year=+m[3];a=mo;b=+m[1];order="YMD";rest=m[4];}
     if(!validDate(year,a,b))return null;day=year+"-"+pad(a)+"-"+pad(b);
   }
-  m=/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\s*(Z|[+-]\d{2}:\d{2})?$/i.exec(rest.trim());
+  m=/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]\s*\.?\s*M\s*\.?)?\s*(Z|[+-]\d{2}:\d{2})?$/i.exec(rest.trim());
   if(!m)return null;
-  let h=+m[1],minute=+m[2],second=m[3]===undefined?null:+m[3],amp=(m[4]||"").toUpperCase(),zone=(m[5]||"").toUpperCase();
+  let h=+m[1],minute=+m[2],second=m[3]===undefined?null:+m[3],amp=(m[4]||"").replace(/[.\s]/g,"").toUpperCase(),zone=(m[5]||"").toUpperCase();
   if(minute>59||(second!==null&&second>59)||h>23||(amp&&(h<1||h>12)))return null;
   if(amp)h=(h%12)+(amp==="PM"?12:0);
   if(zone&&zone!=="Z"&&(+zone.slice(1,3)>23||+zone.slice(4,6)>59))return null;
@@ -190,10 +190,44 @@ function startContent(win,doc,chrome){
       const b=event.target?.closest?.("button,[role=button]");if(!b||!/^Connect$/i.test((b.getAttribute("aria-label")||b.textContent||"").trim())||!b.closest('[role="dialog"]'))return;
       if(!enabled||!marker.active||!/(?:is\s+requesting\s+interpretation|requesting\s+interpretation)/i.test(b.closest('[role="dialog"]').innerText||""))return;
       const lease=win.__SIGNAL_INTERPRETER_ANSWER_LEASE__,trusted=event.isTrusted===true,fresh=!trusted&&lease?.clickAt&&Math.abs(Date.now()-Date.parse(lease.clickAt))<5000,attemptId=fresh?id(lease?.attemptId):null,flowId=fresh?id(lease?.flowId):null,dispatchMonotonicMs=win.performance.now(),dispatchAt=now(),documentTimeOriginMs=win.performance.timeOrigin;
+      if(fresh&&attemptId&&flowId)lease.obsDispatch={attemptId,flowId,dispatchMonotonicMs,trusted};
       win.setTimeout(()=>send({method:"mutation",status:"DISPATCH",scanScope:"DISPATCH",dispatch:{attemptId,flowId,dispatchMonotonicMs,dispatchAt,trusted,documentTimeOriginMs}}).catch(()=>{}),0);
     }catch(_){}
   },{capture:true,passive:true});
 }
+
+/* Metadata only. No headers, bodies, URL strings, socket messages or extra network I/O. */
+function createNetworkTrace({clock=()=>Date.now(),mono=()=>performance.now(),origin=()=>performance.timeOrigin,uuid=()=>crypto.randomUUID(),limit=96}={}){
+  const pending=new Map(),endpoints=new Map(),rows=[];let dropped=0,evicted=0,unmatched=0,repeated=0,opened=clock();
+  const epoch=()=>Number.isFinite(origin())?origin():null;
+  const validUuid=v=>typeof v==="string"&&/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(v)?v:null;
+  function classify(d){
+    const u=new URL(d.url);if(u.origin!==ORIGIN)return null;const p=u.pathname;
+    return /\/ring\.mp3$/i.test(p)?"RING_ASSET":d.type==="websocket"?"WS_HANDSHAKE":/\/(?:api\/)?trpc(?:\/|$)/i.test(p)?"RPC_HTTP":d.type==="xmlhttprequest"?"XHR_FETCH":d.type==="main_frame"?"NAVIGATION":null;
+  }
+  function add(row){if(rows.length>=limit){dropped++;return;}rows.push(row);}
+  function timing(d){return {browserEpochMs:Number.isFinite(d.timeStamp)?d.timeStamp:null,receivedEpochMs:clock(),workerMonoMs:mono(),workerOriginMs:epoch()};}
+  function start(d){try{
+    const kind=classify(d);if(!kind||!Number.isInteger(d.tabId)||d.tabId<0)return;
+    const key=d.method+" "+new URL(d.url).pathname;
+    let endpointRef=endpoints.get(key);
+    if(!endpointRef){endpointRef=uuid();if(endpoints.size>=512)endpoints.delete(endpoints.keys().next().value);endpoints.set(key,endpointRef);}
+    const previous=pending.get(d.requestId);if(previous)repeated++;
+    const row={requestRef:previous?.requestRef||uuid(),requestSegment:previous?previous.requestSegment+1:0,endpointRef,kind,tabId:d.tabId,frameId:Number.isInteger(d.frameId)?d.frameId:null,documentRef:validUuid(d.documentId),requestMethod:["GET","POST","PUT","PATCH","DELETE","OPTIONS","HEAD"].includes(d.method)?d.method:"OTHER",phase:"START",...timing(d)};
+    if(pending.size>=5000){pending.delete(pending.keys().next().value);evicted++;}
+    pending.set(d.requestId,row);add(row);
+  }catch(_) {dropped++;}}
+  function finish(d,failed=false){try{
+    const row=pending.get(d.requestId);
+    if(!row){if(classify(d)&&Number.isInteger(d.tabId)&&d.tabId>=0)unmatched++;return;}
+    pending.delete(d.requestId);
+    add({...row,phase:failed?"ERROR":"END",...timing(d),statusCode:Number.isInteger(d.statusCode)?d.statusCode:null,
+      durationBrowserMs:Number.isFinite(d.timeStamp)&&Number.isFinite(row.browserEpochMs)&&d.timeStamp>=row.browserEpochMs?d.timeStamp-row.browserEpochMs:null});
+  }catch(_){dropped++;}}
+  function take(){const at=clock(),out={networkTrace:rows.splice(0),networkTraceDropped:dropped,networkTraceEvicted:evicted,networkTraceUnmatched:unmatched,networkTraceRepeated:repeated,networkTracePending:pending.size,networkTraceStartEpochMs:opened,networkTraceEndEpochMs:at,networkTraceWorkerOriginMs:epoch()};dropped=evicted=unmatched=repeated=0;opened=at;return out;}
+  return {start,finish,take,hasData:()=>rows.length>0||dropped>0||evicted>0||unmatched>0};
+}
+
 function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,readWindow,readEvent,archive}){
   let queue=Promise.resolve(),probeBusy=false,archiveBusy=false;
   const serial=fn=>{const p=queue.then(fn,fn);queue=p.catch(()=>{});return p;};
@@ -204,7 +238,7 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
   }
   function boundedReasons(arr){return Array.isArray(arr)?arr.filter(x=>typeof x==="string"&&/^[A-Z][A-Z0-9_]{2,70}$/.test(x)).slice(0,20):[];}
   function safeScope(sender,r){
-    if(sender.id!==chrome.runtime.id||!sender.tab||sender.frameId!==0||!Number.isSafeInteger(sender.tab.id)||screen(sender.url||sender.tab.url)!==r.screen||!["mc-1","mc-2",REV].includes(r.revision)||!id(r.pageId)||!id(r.reportId)||!finiteDate(r.observedAt)||!ALLOWED_SCREENS.has(r.screen)||!methods.has(r.method))throw Error("untrusted-observer-report");
+    if(sender.id!==chrome.runtime.id||!sender.tab||sender.frameId!==0||!Number.isSafeInteger(sender.tab.id)||screen(sender.url||sender.tab.url)!==r.screen||!["mc-1","mc-2","mc-3",REV].includes(r.revision)||!id(r.pageId)||!id(r.reportId)||!finiteDate(r.observedAt)||!ALLOWED_SCREENS.has(r.screen)||!methods.has(r.method))throw Error("untrusted-observer-report");
     // Profile account is scoped using the portal path, never the raw identity in a remote record.
     const u=new URL(sender.url||sender.tab.url),account=u.pathname.match(/^\/profile\/([^/]+)/i)?.[1]||"unknown";
     return {tabId:sender.tab.id,account};
@@ -433,6 +467,11 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
       const tab=dialog?.tabId??e.tabId??e.payload?.tabId;
       const rings=ring.filter(x=>x.action==="INCOMING_RING_SIGNAL"&&(x.payload?.tabId===tab||x.tabId===tab)&&wall(x,dialog)!==null&&wall(x,dialog)<=30000);
       const p={attemptId,flowId:id(e.payload?.flowId||click?.payload?.flowId),terminalAction:e.action,terminalSequence:e.sequence,screen:dialog?screen(dialog.url||""):null,attemptOutcome:/CONFIRMED|ANSWERED/.test(e.action)&&e.action!=="INCOMING_ATTEMPT_UNCONFIRMED"?"ANSWERED":"UNCONFIRMED",contextFirstSequence:events[0]?.sequence||e.sequence,contextLastSequence:e.sequence,contextEvents:events.length,ringCandidates:rings.length,ringToDialogMs:rings.length===1?wall(rings[0],dialog):null,dialogToAuthMs:latency(dialog,auth),authToEligibleMs:latency(auth,eligible),dialogToClickMs:latency(dialog,click),clickToRouteMs:latency(click,route),clickDispatchMs:clamp(click?.payload?.clickLatencyMs,600000),dispatchObserved:!!dispatch,dispatchTrusted:dispatch?.payload?.trusted===true,authorizationLatencyMs:clamp(click?.payload?.authorizationLatencyMs??eligible?.payload?.authorizationLatencyMs,600000),timingMonotonic:mono(dialog,click)!==null,clockDeltaMs:mono(dialog,click)!==null&&wall(dialog,click)!==null?Math.abs(mono(dialog,click)-wall(dialog,click)):null,retryCount:events.filter(x=>x.action==="AUTO_ANSWER_RETRY_SCHEDULED").length,blockedCount:events.filter(x=>/AUTO_ANSWER_(?:BLOCKED|AUTHORIZATION_BLOCKED)/.test(x.action)).length,observerRevision:REV};
+      p.dispatchObserved=!!dispatch||click?.payload?.dispatchCaptureSeen===true;
+      p.causalBoundary=route?"ROUTE_OBSERVED":click?"CLICK_WITHOUT_ROUTE":dialog?"NO_CLICK_OBSERVED":"EVIDENCE_INCOMPLETE";
+      p.timingMonotonic=mono(dialog,click)!==null;
+      p.dialogToAuthMs=mono(dialog,auth);p.authToEligibleMs=mono(auth,eligible);p.dialogToClickMs=mono(dialog,click);p.clickToRouteMs=mono(click,route);
+      p.contextWindowComplete=false; // no guarantee from an attempt timeline alone
       await event("MC_ATTEMPT_TIMELINE",p,p.attemptOutcome==="ANSWERED"?"info":"warn",{tabId:tab??null});
       s.timelines[key]=true;const keys=Object.keys(s.timelines).map(Number).sort((a,b)=>a-b);for(const k of keys.slice(0,Math.max(0,keys.length-512)))delete s.timelines[k];await save(s);
     });
@@ -441,6 +480,6 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
   async function start(){installGuard();await drainOutbox();await serial(async()=>{const s=await read();await deliverPending(s);await save(s);});if(!await chrome.alarms.get(ALARM))chrome.alarms.create(ALARM,{delayInMinutes:.5,periodInMinutes:.5});}
   return {receive,probe,start,observe,archiveNext,alarm:ALARM};
 }
-root.SignalMissedCallObservation={stamp,screen,validNotice,candidate,scan,scanDocument,pollScheduler,createMonitor,REV,ALARM};
+root.SignalMissedCallObservation={stamp,screen,validNotice,candidate,scan,scanDocument,pollScheduler,createNetworkTrace,createMonitor,REV,ALARM};
 if(typeof document!=="undefined"&&typeof window!=="undefined"&&typeof chrome!=="undefined")startContent(window,document,chrome);
 })(typeof self!=="undefined"?self:globalThis);

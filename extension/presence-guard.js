@@ -699,7 +699,10 @@
   chrome.runtime.onMessage.addListener(function (message, sender, respond) {
     if (!message || (!/^SIGNAL_PRESENCE_/.test(message.type || "") &&
         !/^SIGNAL_PROFILE_WIDGET_/.test(message.type || ""))) return false;
+    var traceRpc = /^(SIGNAL_PRESENCE_AUTHORIZE|SIGNAL_PRESENCE_VALIDATE)$/.test(message.type) && sender && sender.id === chrome.runtime.id && sender.frameId === 0 && sender.tab && typeof performance !== "undefined" && typeof performance.now === "function";
+    var rpcStart = traceRpc ? performance.now() : null, rpcReady = null;
     var work = startupReady.then(function () {
+      if (traceRpc) rpcReady = performance.now();
       if (message.type === "SIGNAL_PRESENCE_CONFIG_PATCH") return handlePreferencePatch(message, sender);
       if (/^SIGNAL_PROFILE_WIDGET_/.test(message.type || "")) {
         return message.type === "SIGNAL_PROFILE_WIDGET_STATUS" ? handleQuickWidgetMessage(message, sender) :
@@ -720,7 +723,10 @@
       });
       return { ok: true, state: snapshot() };
     });
-    work.then(respond).catch(function () {
+    work.then(function(result){
+      if(traceRpc&&result&&typeof result==="object"){try{var end=performance.now();result=Object.assign({},result,{obsRpc:{handlerMs:end-rpcStart,startupMs:rpcReady===null?null:rpcReady-rpcStart,workerOriginMs:performance.timeOrigin}});}catch(_){} }
+      respond(result);
+    }).catch(function () {
       if (["SIGNAL_PRESENCE_CONFIG_PATCH", "SIGNAL_PRESENCE_STATUS", "SIGNAL_PROFILE_WIDGET_STATUS", "SIGNAL_PROFILE_WIDGET_HIDE"].includes(message.type)) {
         respond({ ok: false, error: "preference-or-status-unavailable" }); return;
       }
