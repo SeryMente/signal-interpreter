@@ -1057,7 +1057,7 @@
     emit("AUTO_ANSWER_AUTHORIZATION_REQUESTED", {
       attemptId: attemptIdForAuthorization,
       modality: modality,
-      verification: "parallel-read-only-checks"
+      verification: "prepared-or-live-read-only-checks"
     });
     var grant;
     try {
@@ -1116,7 +1116,9 @@
         revalidationSchemaVersion: 1,
         revalidationFailureCodes: revalidationFailureCodes,
         authorizationLatencyMs: authorizationLatencyMs,
-        authorizationVerificationMs: grant && Number.isFinite(Number(grant.verificationMs)) ? Number(grant.verificationMs) : null
+        authorizationVerificationMs: grant && Number.isFinite(Number(grant.verificationMs)) ? Number(grant.verificationMs) : null,
+        authorizationVerificationSource: grant && grant.verificationSource || null,
+        preparedAgeMs: grant && grant.preparedAgeMs != null ? Number(grant.preparedAgeMs) : null
       }, "warn");
       if (attemptReplaced && runtimeMarker.active && !currentCallId()) {
         Promise.resolve().then(function () { if (runtimeMarker.active && !currentCallId()) autoAnswer(); });
@@ -2507,7 +2509,7 @@
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     if (message && message.type === "SIGNAL_PRESENCE_REVOKED" && sender && sender.id === chrome.runtime.id) {
       revokedAuthorizationRequestId = String(message.requestId || "");
-      if (Number(message.generation) >= Number(presenceState.generation || 0)) {
+      if (message.disarmed !== false && Number(message.generation) >= Number(presenceState.generation || 0)) {
         presenceState = Object.assign({}, presenceState, { armed: false, generation: Number(message.generation), reason: message.reason });
       }
       return false;

@@ -9,6 +9,10 @@
   var presencePublishQueue = Promise.resolve();
   var observationPending = false, observationDirty = false;
   var activeRestores = 0;
+  // Prepared proofs remain in the service worker only. They are never restored from disk.
+  // Bound the age from the START of the browser checks, not their completion.
+  var PREPARED_TTL_MS = 1000, PREPARED_MIN_REMAINING_MS = 120;
+  var preparedProof = null, prepareFlight = null, prepareRevision = 0, preparationEnabled = false;
   function writeConfig(patch, extra) {
     var work = configWriteQueue.then(async function () {
       var current = (await chrome.storage.local.get(["effectifConfig"])).effectifConfig || {};
@@ -164,19 +168,87 @@
       return chrome.storage.session.set(patch);
     });
   }
+  function notifyLeaseRevoked(lease, why, isDisarmed) {
+    if (!lease || !chrome.tabs || typeof chrome.tabs.sendMessage !== "function") return;
+    try {
+      Promise.resolve(chrome.tabs.sendMessage(lease.tabId, {
+        type: "SIGNAL_PRESENCE_REVOKED", requestId: lease.requestId,
+        generation: generation, reason: why, disarmed: isDisarmed
+      }, { frameId: 0 })).catch(function () {});
+    } catch (_) {}
+  }
+  function invalidatePrepared(why, revoke) {
+    preparedProof = null;
+    prepareRevision++;
+    // Do not free an outstanding reservation: a prior click may already be in transit.
+    if (revoke && activeLease && !activeLease.invalidated) {
+      activeLease.invalidated = true;
+      notifyLeaseRevoked(activeLease, why || "prepared-state-invalidated", false);
+    }
+  }
+  function isPotentialCallUrl(raw) {
+    try {
+      var u = new URL(String(raw || ""));
+      return u.origin === "https://app.cloudinterpreter.com" && /^\/call(?:\/|$)/.test(u.pathname);
+    } catch (_) { return false; }
+  }
+  function preparedFor(sender) {
+    var p = preparedProof, now = Date.now();
+    if (!preparationEnabled || !p || !armed || activeRestores ||
+        p.generation !== generation || p.revision !== prepareRevision || p.threshold !== threshold ||
+        now < p.startedAt || p.expiresAt - now < PREPARED_MIN_REMAINING_MS ||
+        !p.tabIds.has(sender.tab.id) ||
+        (sender.tab.pendingUrl && !isAuthorizedProfileUrl(sender.tab.pendingUrl))) return null;
+    return p;
+  }
+  function refreshPrepared() {
+    if (!preparationEnabled || !armed || activeRestores || busy || prepareFlight) return;
+    if (activeLease && Date.now() >= activeLease.expiresAt) activeLease = null;
+    if (activeLease) return;
+    var epoch = generation, revision = prepareRevision, seconds = threshold, startedAt = Date.now();
+    var work = Promise.resolve().then(function () {
+      return Promise.all([
+        chrome.storage.local.get(["signalLabLock", "effectifConfig"]),
+        idleState(seconds),
+        chrome.tabs.query({})
+      ]);
+    }).then(function (checks) {
+      if (!armed || activeRestores || generation !== epoch || prepareRevision !== revision || threshold !== seconds) return;
+      var values = checks[0], presence = checks[1], tabs = checks[2], now = Date.now();
+      if (presence.state === "idle" || presence.state === "locked") {
+        disarm(presence.state === "idle" ? "idle-confirm-again" : "locked-confirm-again");
+        return;
+      }
+      if (!values || values.signalLabLock === true || !values.effectifConfig ||
+          values.effectifConfig.autoAnswerEnabled !== true ||
+          Number(values.effectifConfig.presenceIdleSeconds) !== seconds ||
+          presence.state !== "active" || !Array.isArray(tabs) ||
+          now < startedAt || now - startedAt >= PREPARED_TTL_MS ||
+          tabs.some(function (t) { return t && (isPotentialCallUrl(t.url) || isPotentialCallUrl(t.pendingUrl)); })) {
+        invalidatePrepared("prepared-check-unavailable-or-ineligible", true);
+        return;
+      }
+      var ids = new Set(tabs.filter(function (t) {
+        return t && Number.isInteger(t.id) && isAuthorizedProfileUrl(t.url) &&
+          (!t.pendingUrl || isAuthorizedProfileUrl(t.pendingUrl)) && t.discarded !== true && t.frozen !== true;
+      }).map(function (t) { return t.id; }));
+      if (!ids.size) { invalidatePrepared("prepared-profile-unavailable", true); return; }
+      preparedProof = {
+        generation: epoch, revision: revision, threshold: seconds,
+        startedAt: startedAt, checkedAt: now, expiresAt: startedAt + PREPARED_TTL_MS, tabIds: ids
+      };
+    }).catch(function () {
+      if (generation === epoch && prepareRevision === revision) invalidatePrepared("prepared-api-unavailable", true);
+    }).finally(function () { if (prepareFlight === work) prepareFlight = null; });
+    prepareFlight = work;
+    return work;
+  }
   function disarm(why) {
     var revoked = activeLease;
     armed = false; generation++; reason = why || "confirmation-required";
     consumed.clear(); activeLease = null;
-    // Notify the owner of an in-flight lease independently of slow storage.
-    if (revoked && chrome.tabs && typeof chrome.tabs.sendMessage === "function") {
-      try {
-        Promise.resolve(chrome.tabs.sendMessage(revoked.tabId, {
-          type: "SIGNAL_PRESENCE_REVOKED", requestId: revoked.requestId,
-          generation: generation, reason: reason
-        }, { frameId: 0 })).catch(function () {});
-      } catch (_) {}
-    }
+    invalidatePrepared(reason, false);
+    notifyLeaseRevoked(revoked, reason, true);
     clearRestoreRetry();
     clearSessionArm().catch(function () {});
     publish();
@@ -381,7 +453,7 @@
         activeLease.requestId !== String(message && message.requestId || "") ||
         activeLease.tabId !== sender.tab.id || activeLease.generation !== generation ||
         !Number.isInteger(message.generation) || message.generation !== generation ||
-        activeLease.validated || Date.now() >= activeLease.grantExpiresAt) {
+        activeLease.invalidated || activeLease.validated || Date.now() >= activeLease.grantExpiresAt) {
       return { ok: false, error: "authorization-revoked-or-expired" };
     }
     activeLease.validated = true;
@@ -419,7 +491,10 @@
     if (activeLease) return { ok: false, error: "authorization-lease-active", state: snapshot() };
     busy = true;
     try {
-      var epoch = generation, started = Date.now();
+      var epoch = generation, revision = prepareRevision, started = Date.now();
+      var prepared = preparedFor(sender);
+      if (!prepared) {
+      // Cold or invalidated proof: run every original live guard, fail closed.
       // The incoming dialog is short-lived. Run independent read-only checks in parallel,
       // then apply the same authorization gates before granting the one-use lease.
       var checks = await Promise.all([
@@ -440,17 +515,25 @@
       if (presence.state === "locked") { disarm("locked-confirm-again"); return { ok: false, error: reason, state: snapshot() }; }
       if (presence.state !== "active") return { ok: false, error: "presence-check-unavailable", state: snapshot() };
       if (activeCalls.length) return { ok: false, error: "call-already-open" };
-      if (!isAuthorizedProfileUrl(tab.url)) return { ok: false, error: "route-changed" };
+      if (!tab || !isAuthorizedProfileUrl(tab.url) ||
+          (tab.pendingUrl && !isAuthorizedProfileUrl(tab.pendingUrl)) || tab.discarded === true || tab.frozen === true) return { ok: false, error: "route-changed" };
+      } else {
+        lastPresenceCheck = { state: "active", trigger: "authorization-prepared",
+          checkedAt: new Date(prepared.checkedAt).toISOString(), error: null };
+        scheduleObservationPublish();
+      }
       var key = sender.tab.id + ":" + requestId;
-      if (consumed.has(key) || !armed || epoch !== generation || Date.now() - started > 1000) return { ok: false, error: "stale-or-used" };
+      if (consumed.has(key) || !armed || epoch !== generation || Date.now() < started || Date.now() - started > 1000 ||
+          (preparationEnabled && revision !== prepareRevision) || (prepared && Date.now() >= prepared.expiresAt)) return { ok: false, error: "stale-or-used" };
       consumed.add(key);
       if (consumed.size > 1000) { disarm("confirmation-required"); return { ok: false, error: reason }; }
-      var grantExpiresAt = Date.now() + 500;
+      var grantExpiresAt = Math.min(Date.now() + 500, prepared ? prepared.expiresAt : Infinity);
       activeLease = {
         requestId: requestId, tabId: sender.tab.id, generation: generation,
-        expiresAt: Date.now() + 15000, grantExpiresAt: grantExpiresAt, validated: false
+        expiresAt: Date.now() + 15000, grantExpiresAt: grantExpiresAt, validated: false, invalidated: false
       };
-      return { ok: true, generation: generation, expiresAt: grantExpiresAt, verificationMs: Date.now() - started, state: snapshot() };
+      return { ok: true, generation: generation, expiresAt: grantExpiresAt, verificationMs: Date.now() - started,
+        verificationSource: prepared ? "prepared" : "live", preparedAgeMs: prepared ? Date.now() - prepared.startedAt : null, state: snapshot() };
     } catch (_) {
       // An unavailable browser/storage API rejects this attempt, not the explicit session authorization.
       updatePresenceCheck({ state: "unavailable", error: "authorization-api-error" }, "authorization-exception");
@@ -471,6 +554,7 @@
   async function restorePresenceSession() {
     var epoch = generation;
     activeRestores++;
+    invalidatePrepared("session-restore", true);
     try {
       if (!chrome.storage.session || !chrome.storage.session.get) {
         await publish();
@@ -578,6 +662,40 @@
       }
     }
   });
+  // Enable the fast path only when all revocation channels are available.
+  // Any relevant tab mutation invalidates the proof even while its checks are in flight.
+  if (chrome.tabs && chrome.idle && chrome.idle.onStateChanged && chrome.storage.onChanged &&
+      ["onCreated", "onUpdated", "onRemoved", "onReplaced"].every(function (name) {
+        return chrome.tabs[name] && typeof chrome.tabs[name].addListener === "function";
+      })) {
+    chrome.tabs.onCreated.addListener(function () { invalidatePrepared("tab-created", true); });
+    chrome.tabs.onRemoved.addListener(function () { invalidatePrepared("tab-removed", true); });
+    chrome.tabs.onReplaced.addListener(function () { invalidatePrepared("tab-replaced", true); });
+    chrome.tabs.onUpdated.addListener(function (tabId, change, tab) {
+      if (!change) return;
+      var relevant = (preparedProof && preparedProof.tabIds.has(tabId)) ||
+        (activeLease && activeLease.tabId === tabId) ||
+        (tab && (isAuthorizedProfileUrl(tab.url) || isAuthorizedProfileUrl(tab.pendingUrl) ||
+          isPotentialCallUrl(tab.url) || isPotentialCallUrl(tab.pendingUrl))) ||
+        isAuthorizedProfileUrl(change.url) || isPotentialCallUrl(change.url) || isPotentialCallUrl(change.pendingUrl);
+      if (change.url !== undefined || change.pendingUrl !== undefined || change.status === "loading" ||
+          change.discarded === true || change.frozen === true) {
+        if (relevant || prepareFlight || !tab || !tab.url || change.status === "loading")
+          invalidatePrepared("tab-state-changed", !!(relevant || !tab || !tab.url));
+      }
+    });
+    chrome.storage.onChanged.addListener(function (changes, area) {
+      if (area !== "local") return;
+      var c = changes.effectifConfig;
+      var before = c && c.oldValue || {}, after = c && c.newValue || {};
+      if (changes.signalLabLock || (c && (before.autoAnswerEnabled !== after.autoAnswerEnabled ||
+          !Object.is(Number(before.presenceIdleSeconds), Number(after.presenceIdleSeconds)))))
+        invalidatePrepared("policy-changed", true);
+    });
+    preparationEnabled = true;
+    // One in-flight, read-only refresh; no polling writes or persistent grants.
+    setInterval(function () { return refreshPrepared(); }, 125);
+  }
   chrome.runtime.onMessage.addListener(function (message, sender, respond) {
     if (!message || (!/^SIGNAL_PRESENCE_/.test(message.type || "") &&
         !/^SIGNAL_PROFILE_WIDGET_/.test(message.type || ""))) return false;
