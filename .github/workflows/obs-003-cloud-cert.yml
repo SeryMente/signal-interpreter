@@ -1,0 +1,56 @@
+name: OBS-003 cloud contingency
+on:
+  push:
+    branches:
+      - ocp/observabilidad/OBS-003-cloud-cert-20261203
+    paths:
+      - 'ci/obs-003/**'
+      - '.github/workflows/obs-003-cloud-cert.yml'
+permissions:
+  contents: read
+jobs:
+  verify-product-snapshot:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: ci/obs-003
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify source map and package inventory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node -e "const fs=require('fs'),c=require('crypto'),p=require('path'),m=JSON.parse(fs.readFileSync('ci/obs-003/source-map.json'));let n=0;for(const f of m.files){const actual=c.createHash('sha256').update(fs.readFileSync(p.join('ci/obs-003/03/candidato',f.path))).digest('hex');if(actual!==f.cloudSha256||(!f.sanitized&&actual!==f.installedSha256))throw Error(f.path);n++}if(n!==53)throw Error('inventory count');console.log('SOURCE_MAP_PASS '+n+'/53')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Taxonomy, continuity and stream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($test in @('test-taxonomia.mjs','test-continuidad-regresion.mjs','test-observation-stream-v3.mjs')) {
+            node (Join-Path 'ci/obs-003/03' $test)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Product regressions
+        shell: pwsh
+        working-directory: ci/obs-003/03/candidato
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = @(Get-ChildItem tools -File -Filter '*test.mjs')
+          if ($tests.Count -ne 7) { throw 'regression suite count mismatch' }
+          foreach ($test in $tests) {
+            node $test.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Write-Output 'PRODUCT_REGRESSIONS_PASS 7/7'
+      - name: Evidence summary
+        shell: pwsh
+        run: |
+          "## OBS-003/03 cloud verification" >> $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "53 mapped package files; 10 test files; deployment identity replaced with synthetic values." >> $env:GITHUB_STEP_SUMMARY
+          "No production telemetry, Google calls, releases or deployments." >> $env:GITHUB_STEP_SUMMARY
