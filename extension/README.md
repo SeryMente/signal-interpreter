@@ -1,10 +1,10 @@
-# Signal Interpreter — runtime v0.10.59
+# Signal Interpreter — runtime v0.10.60
 
 > **Estado actual:** Live Caption, su lector Windows UI Automation, laboratorio y host Native Messaging de captions han sido retirados del runtime y del paquete. La sección **Transcripción** indica que la captura está temporalmente desactivada. El visor de historial conserva segmentos ya almacenados y anotaciones manuales; no inicia captura de audio.
 >
 > El overlay de Auto-Answer aparece solamente en My Profile, Appointments y Statistics cuando no existe una llamada activa. Puede ocultarse desde el propio overlay. La sección **Overlays** controla tanto ese panel como el resumen de ingresos, que sigue limitado a la llamada.
 >
-> Las notas de versiones anteriores que mencionan Live Caption describen comportamiento histórico y no son instrucciones operativas para v0.10.59.
+> Las notas de versiones anteriores que mencionan Live Caption describen comportamiento histórico y no son instrucciones operativas para v0.10.60.
 
 ## 0.10.52 — preflight local separado del mute de salida
 
