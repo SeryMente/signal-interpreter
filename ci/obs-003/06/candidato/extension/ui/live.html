@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Signal Interpreter · Historial de transcripción</title>
+  <link rel="icon" type="image/png" sizes="16x16" href="../icons/icon16.png">
+  <link rel="stylesheet" href="live.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span>SIGNAL INTERPRETER</span>
+      <strong>HISTORIAL</strong>
+    </div>
+    <div class="live-state"><i id="groqDot"></i><span id="groqStatus">HISTORIAL · SIN CAPTURA</span><span class="sep">·</span><span id="participantSummary">2 PARTICIPANTES</span></div>
+    <div class="toolbar">
+      <button id="toggleTools" class="tool" aria-expanded="false" title="Mostrar controles secundarios">CONTROLES</button>
+      <button id="sizeMenu" class="tool" title="Tamaño">TAMAÑO</button>
+      <button data-view="timeline" class="tool active">TIMELINE</button>
+      <button data-view="triptych" class="tool">TRÍPTICO</button>
+      <button id="focusBtn" class="tool">FOCO</button>
+      <button id="exportDiagnostic" class="tool">DESCARGAR LOG</button><button id="syncDiagnostic" class="tool">SINCRONIZAR LOG</button>
+      <button id="captureToggle" class="tool" disabled title="La captura de transcripción está desactivada temporalmente">CAPTURA DESACTIVADA</button>
+      <button id="clear" class="tool danger">LIMPIAR</button>
+    </div>
+  </header>
+
+  <nav class="session-tabs" aria-label="Sesiones por URL">
+    <div class="session-tabs-label">SESIONES</div>
+    <div id="sessionTabsList" class="session-tabs-list">
+      <span class="session-empty">Abre la consola desde una pestaña para crear una sesión.</span>
+    </div>
+  </nav>
+
+  <div id="sizeMenuPanel" class="size-panel hidden">
+    <button data-size="compact"><b>COMPACTO</b><span>430 × 700</span></button>
+    <button data-size="normal"><b>NORMAL</b><span>760 × 760</span></button>
+    <button data-size="reading"><b>LECTURA</b><span>1200 × 820</span></button>
+  </div>
+
+  <main>
+    <section class="conversation-shell">
+      <div class="conversation-head">
+        <div>
+          <span class="eyebrow">CONVERSACIÓN</span>
+          <h1 id="activeSpeakerTitle">CLIENTE</h1>
+          <small id="sessionSource" class="session-source">Sin URL de sesión</small>
+        </div>
+        <div class="head-actions">
+          <button data-speaker="CLIENTE" class="speaker-switch client active">1 · CLIENTE</button>
+          <button data-speaker="YO" class="speaker-switch me">2 · YO</button>
+          <button id="scrollLive" class="live-jump">↓ LIVE</button>
+        </div>
+      </div>
+
+      <div id="timeline" class="timeline"></div>
+
+      <div id="triptych" class="triptych hidden">
+        <section class="lane client-lane"><header><span>CLIENTE</span><b id="clientCount">0</b></header><div id="clientLane"></div></section>
+        <section class="lane me-lane"><header><span>YO</span><b id="meCount">0</b></header><div id="meLane"></div></section>
+      </div>
+    </section>
+
+    <aside class="controls">
+      <section class="status-card"><div><span>MICRÓFONO</span><b id="micText">Esperando</b></div><div><span>AUDIO DE PESTAÑA</span><b id="audioText">Esperando</b></div>
+        <div><span>TRANSCRIPCIÓN</span><b id="groqText">Desactivada temporalmente</b></div>
+        <div><span>FUENTE</span><b>Historial conservado</b></div>
+        <div><span>ENTRADA</span><b>Texto; sin adquisición de audio</b></div>
+        <div><span>SEGMENTOS</span><b id="segmentCount">0</b></div>
+      </section>
+
+      <section class="speaker-card">
+        <span class="eyebrow">ASIGNACIÓN RÁPIDA</span>
+        <p>Esta ventana conserva sesiones históricas y notas manuales. La captura de nueva transcripción está desactivada temporalmente; no se adquiere ni graba audio.</p>
+        <div class="hotkeys"><kbd>1</kbd> CLIENTE <kbd>2</kbd> YO</div>
+        <div id="participantDetection" class="detection">Transcripción automática desactivada</div>
+      </section>
+
+      <section class="composer"><div class="mic-head"><span class="eyebrow">NOTA MANUAL</span><span class="eyebrow">SIN AUDIO</span></div>
+        <div class="composer-head"><span class="eyebrow">YO</span><button id="sendYo" class="send">INSERTAR</button></div>
+        <textarea id="yo" placeholder="Escribe tu interpretación…"></textarea>
+      </section>
+
+      <section class="read-options">
+        <span class="eyebrow">LECTURA</span>
+        <label><span>Tamaño</span><input id="fontSize" type="range" min="14" max="34" step="2" value="20"><output id="fontSizeValue">20 px</output></label>
+        <label class="check"><input id="autoScroll" type="checkbox" checked><span>Seguir en vivo</span></label>
+        <label class="check"><input id="compactDensity" type="checkbox"><span>Densidad compacta</span></label>
+      </section>
+    </aside>
+  </main>
+
+  <div id="focusOverlay" class="focus-overlay hidden">
+    <div class="focus-label" id="focusLabel">CLIENTE</div>
+    <div class="focus-text" id="focusText">Esperando señal…</div>
+    <button id="focusExit">SALIR DE FOCO</button>
+  </div>
+
+  <script src="../dialogue-engine.js"></script>
+  <script src="../telemetry-db.js"></script>
+  <script src="live.js"></script>
+</body>
+</html>
