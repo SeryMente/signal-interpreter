@@ -569,7 +569,7 @@
       session: { sessionId: sessionId, pageLifecycleId: pageLifecycleId, callId: callId || null },
       context: {
         route: routeTemplate(), visibility: document.visibilityState, focused: document.hasFocus(),
-        online: navigator.onLine, monotonicMs: Math.round(performance.now()),
+        online: navigator.onLine, monotonicMs: Math.round(performance.now()*1000)/1000, documentTimeOriginMs: performance.timeOrigin,
         callId: callId || null, pageLifecycleId: pageLifecycleId
       },
       payload: eventPayload
@@ -1715,7 +1715,7 @@
     }
     var completed = Array.isArray(state.completedCalls) ? state.completedCalls.filter(function (call) { return inPeriod(call.startedAt || call.endedAt); }).length : 0;
     var unfinished = Array.isArray(state.unfinishedCalls) ? state.unfinishedCalls.filter(function (call) { return inPeriod(call.startedAt || call.endedAt); }).length : 0;
-    var missed = Array.isArray(state.missedCallRecords) ? state.missedCallRecords.filter(function (call) { return inPeriod(call.detectedAt || call.classifiedAt); }).length : 0;
+    var missed = Array.isArray(state.missedCallRecords) ? state.missedCallRecords.filter(function (call) { return call.official===true&&typeof call.platformDay==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(call.platformDay)&&inPeriod(call.platformDay+"T12:00:00"); }).length : 0;
     var active = state.callId && state.callStartedAt && inPeriod(state.callStartedAt) ? 1 : 0;
     return { completed: completed, unfinished: unfinished, missed: missed, active: active, total: completed + unfinished + missed + active };
   }
@@ -2185,14 +2185,14 @@
       chrome.storage.local.get(["effectifConfig"], function (stored) {
         var current=Object.assign({},config,stored.effectifConfig||{});
         current.overlayMinimized=current.overlayMinimized!==true;
-        chrome.storage.local.set({effectifConfig:current});
+        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_CONFIG_PATCH", patch: { overlayMinimized: current.overlayMinimized } }).catch(function () {});
       });
     });
     overlayRoot.getElementById("compact").addEventListener("click", function () {
       chrome.storage.local.get(["effectifConfig"], function (stored) {
         var current = Object.assign({}, config, stored.effectifConfig || {});
         current.overlayCompact = !current.overlayCompact;
-        chrome.storage.local.set({ effectifConfig: current });
+        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_CONFIG_PATCH", patch: { overlayCompact: current.overlayCompact } }).catch(function () {});
       });
     });
     overlayRoot.querySelectorAll("[data-period]").forEach(function (button) {
@@ -2214,7 +2214,7 @@
       button.addEventListener("click", function () {
         overlayCurrency = /^(MXN|USD)$/.test(button.getAttribute("data-currency") || "") ? button.getAttribute("data-currency") : "MXN";
         config.earningsDisplayCurrency = overlayCurrency;
-        chrome.storage.local.set({ effectifConfig: config });
+        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_CONFIG_PATCH", patch: { earningsDisplayCurrency: overlayCurrency } }).catch(function () {});
         emit("EARNINGS_OVERLAY_CURRENCY_SELECTED", { currency: overlayCurrency, callId: overlayLifecycleCallId });
         renderOverlay();
       });

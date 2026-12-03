@@ -5,6 +5,77 @@
   var armed = false, generation = 0, threshold = 0, lastContinuityAt = Date.now();
   var consumed = new Set(), busy = false, activeLease = null;
   var sessionWriteQueue = Promise.resolve(), startupReady = Promise.resolve();
+  var configWriteQueue = Promise.resolve(), policyQueue = Promise.resolve();
+  var activeRestores = 0;
+  function writeConfig(patch, extra) {
+    var work = configWriteQueue.then(async function () {
+      var current = (await chrome.storage.local.get(["effectifConfig"])).effectifConfig || {};
+      var delta = typeof patch === "function" ? patch(current) : patch;
+      if (delta === null) return null;
+      var next = Object.assign({}, current, delta || {});
+      await chrome.storage.local.set(Object.assign({}, extra || {}, { effectifConfig: next }));
+      return next;
+    });
+    configWriteQueue = work.catch(function () {});
+    return work;
+  }
+  // Generic preferences may never overwrite the authorization policy.
+  function writePreferences(patch, extra) {
+    return writeConfig(function (current) {
+      var delta = Object.assign({}, typeof patch === "function" ? patch(current) : patch);
+      delete delta.autoAnswerEnabled;
+      delete delta.presenceIdleSeconds;
+      return delta;
+    }, extra);
+  }
+  function policyOperation(fn) {
+    var work = policyQueue.then(fn);
+    policyQueue = work.catch(function () {});
+    return work;
+  }
+  async function persistArm(result, seconds) {
+    if (!result.ok) return result;
+    var epoch = result.state.generation;
+    try {
+      var committed = await writeConfig(function () {
+        return armed && generation === epoch ? { autoAnswerEnabled: true, presenceIdleSeconds: seconds } : null;
+      });
+      if (!committed || !armed || generation !== epoch) return { ok: false, error: "presence-state-changed", state: snapshot() };
+      return { ok: true, state: snapshot(), autoAnswerEnabled: true };
+    } catch (_) {
+      if (armed && generation === epoch) disarm("configuration-persistence-unavailable");
+      return { ok: false, error: "configuration-persistence-unavailable", state: snapshot() };
+    }
+  }
+  async function pausePolicy() {
+    var paused = disarm("manual-pause");
+    await writeConfig({ autoAnswerEnabled: false });
+    return { ok: true, state: paused, autoAnswerEnabled: false };
+  }
+  async function changeIdlePolicy(seconds) {
+    if (!allowedSeconds.includes(seconds)) return { ok: false, error: "choose-idle-limit", state: snapshot() };
+    var stored = await chrome.storage.local.get(["effectifConfig", "signalLabLock"]);
+    if (stored.signalLabLock === true) return { ok: false, error: "laboratory-lock", state: snapshot() };
+    var cfg = stored.effectifConfig || {};
+    if (Number(cfg.presenceIdleSeconds) === seconds)
+      return { ok: true, unchanged: true, state: snapshot(), idleSeconds: seconds, autoAnswerEnabled: cfg.autoAnswerEnabled === true && armed };
+    var changed = disarm("idle-limit-changed-confirm-again");
+    await writeConfig({ autoAnswerEnabled: false, presenceIdleSeconds: seconds });
+    return { ok: true, confirmationRequired: true, state: changed, idleSeconds: seconds, autoAnswerEnabled: false };
+  }
+  var popupPreferenceKeys = ["observationEnabled","networkTelemetryEnabled","performanceTelemetryEnabled","interactionTelemetryEnabled","telemetryRetentionDays","telemetryMaxEvents","telemetryHeartbeatSeconds","overlayEnabled","overlaysGlobalEnabled","quickAutoAnswerWidgetEnabled","volume"];
+  var overlayPreferenceKeys = ["overlayMinimized","overlayCompact","earningsDisplayCurrency"];
+  async function handlePreferencePatch(message, sender) {
+    var keys = popup(sender) ? popupPreferenceKeys : releaseSender(sender) ? overlayPreferenceKeys : null;
+    if (!keys) return { ok: false, error: "sender-not-authorized" };
+    var patch = message.patch;
+    if (!patch || typeof patch !== "object" || Array.isArray(patch) ||
+        !Object.keys(patch).length || Object.keys(patch).some(function (key) {
+          return !keys.includes(key) || !["boolean","number","string"].includes(typeof patch[key]);
+        })) return { ok: false, error: "invalid-preference-patch" };
+    await writePreferences(patch);
+    return { ok: true };
+  }
   var lastPresenceCheck = { state: "unknown", trigger: "startup", checkedAt: null, error: null };
   var RESTORE_RETRY_ALARM = "signal-presence-restore-retry";
   var restoreRetryPending = false;
@@ -99,16 +170,26 @@
     });
   }
   function popup(sender) {
+    if (!sender || sender.id !== chrome.runtime.id || sender.frameId > 0) return false;
     var manifest = chrome.runtime.getManifest ? chrome.runtime.getManifest() : null;
     var popupPath = manifest && manifest.action && manifest.action.default_popup;
-    return sender && sender.id === chrome.runtime.id && !sender.tab &&
-      typeof popupPath === "string" && popupPath.length > 0 &&
-      sender.url === chrome.runtime.getURL(popupPath);
+    if (!sender.tab) {
+      return typeof popupPath === "string" && popupPath.length > 0 &&
+        sender.url === chrome.runtime.getURL(popupPath);
+    }
+    // The portable package uses an exact extension-owned full-tab dashboard,
+    // not action.default_popup. Never accept a web page, a subframe, or another extension page.
+    if (!manifest || !manifest.background ||
+        manifest.background.service_worker !== "extension/action-router.js" ||
+        popupPath || sender.frameId !== 0 || !Number.isInteger(sender.tab.id)) return false;
+    var expected = chrome.runtime.getURL("extension/ui/popup.html");
+    var clean = function (value) { return typeof value === "string" ? value.split("#")[0] : ""; };
+    return clean(sender.url) === expected && clean(sender.tab.url) === expected;
   }
   async function arm(seconds) {
     await startupReady;
-    disarm("checking-presence");
     if (!allowedSeconds.includes(seconds)) return { ok: false, error: "choose-idle-limit", state: snapshot() };
+    disarm("checking-presence");
     var epoch = generation;
     var presence = await idleState(seconds);
     await recordPresenceCheck(presence, "explicit-arm");
@@ -149,6 +230,95 @@
     return sender && sender.id === chrome.runtime.id && sender.frameId === 0 && sender.tab &&
       Number.isInteger(sender.tab.id) && isAuthorizedProfileUrl(sender.url) &&
       isAuthorizedProfileUrl(sender.tab.url);
+  }
+  function isQuickWidgetProfileUrl(raw) {
+    try {
+      var parsed = new URL(String(raw || ""));
+      return parsed.origin === "https://app.cloudinterpreter.com" &&
+        /^\/profile(?:\/[^/]+)?(?:\/(?:appointments|statistics))?$/.test(parsed.pathname) &&
+        !parsed.username && !parsed.password;
+    } catch (_) { return false; }
+  }
+  function isQuickWidgetCallUrl(raw) {
+    try {
+      var parsed = new URL(String(raw || ""));
+      return parsed.origin === "https://app.cloudinterpreter.com" && /^\/call\/[^/]+\/?$/.test(parsed.pathname);
+    } catch (_) { return false; }
+  }
+  async function quickWidgetContext(sender) {
+    try {
+      if (!sender || sender.id !== chrome.runtime.id || !sender.tab ||
+          Number(sender.frameId || 0) !== 0 || !isQuickWidgetProfileUrl(sender.url)) return null;
+      var tab = await chrome.tabs.get(Number(sender.tab.id));
+      if (!tab || !isQuickWidgetProfileUrl(tab.url)) return null;
+      var results = await Promise.all([
+        chrome.storage.local.get(["effectifConfig", "effectifState", "signalLabLock"]),
+        chrome.tabs.query({})
+      ]);
+      if (!Array.isArray(results[1])) return null;
+      var stored = results[0] || {};
+      var cfg = stored.effectifConfig || {};
+      var state = stored.effectifState || {};
+      var lease = state.hotLoadLease || {};
+      var activeCallState = !!(
+        String(state.callId || "").trim() || state.callStartedAt || state.pendingCall ||
+        state.pendingCallEnd || lease.phase === "active-call" || String(lease.callId || "").trim()
+      );
+      var activeCallTab = results[1].some(function (item) {
+        return item && (isQuickWidgetCallUrl(item.url) || isQuickWidgetCallUrl(item.pendingUrl));
+      });
+      return {
+        tab: tab,
+        config: cfg,
+        state: state,
+        labLocked: stored.signalLabLock === true,
+        activeCall: activeCallState || activeCallTab
+      };
+    } catch (_) { return null; }
+  }
+  async function handleQuickWidgetMessage(message, sender) {
+    var context = await quickWidgetContext(sender);
+    if (!context) return { ok: false, allowed: false, visible: false, reason: "profile-route-not-authorized" };
+    if (context.activeCall) return { ok: true, allowed: false, visible: false, activeCall: true, reason: "active-call" };
+    var cfg = context.config || {};
+    if (message.type === "SIGNAL_PROFILE_WIDGET_STATUS") {
+      return {
+        ok: true,
+        allowed: true,
+        visible: cfg.quickAutoAnswerWidgetEnabled !== false && cfg.overlaysGlobalEnabled !== false,
+        activeCall: false,
+        autoAnswerEnabled: cfg.autoAnswerEnabled === true && armed === true,
+        armed: armed === true,
+        idleSeconds: Number(cfg.presenceIdleSeconds) || 300,
+        presence: snapshot(),
+        labLocked: context.labLocked
+      };
+    }
+    if (message.type === "SIGNAL_PROFILE_WIDGET_HIDE") {
+      await writePreferences({ quickAutoAnswerWidgetEnabled: false });
+      return { ok: true, hidden: true, autoAnswerEnabled: cfg.autoAnswerEnabled === true && armed === true };
+    }
+    if (context.labLocked) return { ok: false, error: "laboratory-lock", state: snapshot() };
+    if (message.type === "SIGNAL_PROFILE_WIDGET_PAUSE") {
+      return pausePolicy();
+    }
+    var seconds = Number(message.idleSeconds || cfg.presenceIdleSeconds);
+    if (!allowedSeconds.includes(seconds)) return { ok: false, error: "choose-idle-limit", state: snapshot() };
+    if (message.type === "SIGNAL_PROFILE_WIDGET_IDLE_SET") {
+      return changeIdlePolicy(seconds);
+    }
+    if (message.type === "SIGNAL_PROFILE_WIDGET_ARM") {
+      var result = await arm(seconds);
+      if (!result.ok) return result;
+      var rechecked = await quickWidgetContext(sender);
+      if (!rechecked || rechecked.activeCall || rechecked.labLocked) {
+        var revoked = disarm("active-call-detected-confirm-again");
+        await writeConfig({ autoAnswerEnabled: false });
+        return { ok: false, error: "active-call-or-safety-state-changed", state: revoked };
+      }
+      return persistArm(result, seconds);
+    }
+    return { ok: false, error: "unsupported-widget-message" };
   }
   function releaseSender(sender) {
     if (!sender || sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab ||
@@ -214,6 +384,10 @@
       var values = checks[0], presence = checks[1], activeCalls = checks[2], tab = checks[3];
       await recordPresenceCheck(presence, "authorization");
       if (values.signalLabLock === true || !values.effectifConfig || values.effectifConfig.autoAnswerEnabled !== true) return { ok: false, error: "disabled-or-lab" };
+      if (Number(values.effectifConfig.presenceIdleSeconds) !== threshold) {
+        disarm("idle-limit-changed-confirm-again");
+        return { ok: false, error: reason, state: snapshot() };
+      }
       if (presence.state === "idle") { disarm("idle-confirm-again"); return { ok: false, error: reason, state: snapshot() }; }
       if (presence.state === "locked") { disarm("locked-confirm-again"); return { ok: false, error: reason, state: snapshot() }; }
       if (presence.state !== "active") return { ok: false, error: "presence-check-unavailable", state: snapshot() };
@@ -237,15 +411,16 @@
   }
   async function toggleFromKeyboard() {
     await startupReady;
-    if (armed) return { ok: true, state: disarm("manual-pause") };
-    var stored = await chrome.storage.local.get(["effectifConfig"]);
-    var cfg = stored.effectifConfig || {};
-    var result = await arm(Number(cfg.presenceIdleSeconds));
-    if (result.ok) await chrome.storage.local.set({ effectifConfig: Object.assign({}, cfg, { autoAnswerEnabled: true }) });
-    return result;
+    return policyOperation(async function () {
+      if (armed) return pausePolicy();
+      var stored = await chrome.storage.local.get(["effectifConfig"]);
+      var seconds = Number((stored.effectifConfig || {}).presenceIdleSeconds);
+      return persistArm(await arm(seconds), seconds);
+    });
   }
   async function restorePresenceSession() {
     var epoch = generation;
+    activeRestores++;
     try {
       if (!chrome.storage.session || !chrome.storage.session.get) {
         await publish();
@@ -268,6 +443,9 @@
         disarm(current.signalLabLock === true ? "laboratory" : "settings-changed-confirm-again");
         return;
       }
+      if (Number(current.effectifConfig.presenceIdleSeconds) !== seconds) {
+        disarm("idle-limit-changed-confirm-again"); return;
+      }
       var presence = await idleState(seconds);
       await recordPresenceCheck(presence, "session-restore");
       if (presence.state === "idle" || presence.state === "locked") {
@@ -282,6 +460,14 @@
         return;
       }
       if (epoch !== generation) return;
+      var latest = await chrome.storage.local.get(["signalLabLock", "effectifConfig"]);
+      if (epoch !== generation) return;
+      if (latest.signalLabLock === true || !latest.effectifConfig || latest.effectifConfig.autoAnswerEnabled !== true) {
+        disarm(latest.signalLabLock === true ? "laboratory" : "auto-answer-disabled-confirm-again"); return;
+      }
+      if (Number(latest.effectifConfig.presenceIdleSeconds) !== seconds) {
+        disarm("idle-limit-changed-confirm-again"); return;
+      }
       clearRestoreRetry();
       threshold = seconds;
       if (Number.isInteger(saved.generation)) generation = Math.max(generation, saved.generation);
@@ -296,9 +482,9 @@
       reason = "presence-verification-pending";
       await recordPresenceCheck({ state: "unavailable", error: "session-restore-api-error" }, "session-restore-exception");
       scheduleRestoreRetry();
-    }
+    } finally { activeRestores--; }
   }
-  root.SignalPresenceGuard = { snapshot: snapshot, disarm: disarm, arm: arm, authorize: authorize, releaseAuthorization: releaseAuthorization, toggleFromKeyboard: toggleFromKeyboard };
+  root.SignalPresenceGuard = { snapshot: snapshot, disarm: disarm, arm: arm, authorize: authorize, releaseAuthorization: releaseAuthorization, toggleFromKeyboard: toggleFromKeyboard, writePreferences: writePreferences };
   startupReady = restorePresenceSession();
   if (chrome.alarms && chrome.alarms.onAlarm) chrome.alarms.onAlarm.addListener(function (alarm) {
     if (!alarm || alarm.name !== RESTORE_RETRY_ALARM) return;
@@ -330,23 +516,47 @@
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local") return;
     if (changes.signalLabLock && changes.signalLabLock.newValue === true) disarm("laboratory");
-    if (changes.effectifConfig) {
-      var after = changes.effectifConfig.newValue || {};
-      if (after.autoAnswerEnabled !== true || (armed && Number(after.presenceIdleSeconds) !== threshold)) disarm("settings-changed-confirm-again");
+    // A revocation must invalidate an in-flight session restore as well.
+    if (changes.effectifConfig && (armed || activeRestores > 0)) {
+      var before = changes.effectifConfig.oldValue || {}, after = changes.effectifConfig.newValue || {};
+      if (before.autoAnswerEnabled === true && after.autoAnswerEnabled !== true) {
+        disarm("auto-answer-disabled-confirm-again");
+      } else if (after.autoAnswerEnabled === true &&
+                 !Object.is(Number(before.presenceIdleSeconds), Number(after.presenceIdleSeconds)) &&
+                 (!armed || Number(after.presenceIdleSeconds) !== threshold)) {
+        disarm("idle-limit-changed-confirm-again");
+      }
     }
   });
   chrome.runtime.onMessage.addListener(function (message, sender, respond) {
-    if (!message || !/^SIGNAL_PRESENCE_/.test(message.type || "")) return false;
+    if (!message || (!/^SIGNAL_PRESENCE_/.test(message.type || "") &&
+        !/^SIGNAL_PROFILE_WIDGET_/.test(message.type || ""))) return false;
     var work = startupReady.then(function () {
+      if (message.type === "SIGNAL_PRESENCE_CONFIG_PATCH") return handlePreferencePatch(message, sender);
+      if (/^SIGNAL_PROFILE_WIDGET_/.test(message.type || "")) {
+        return message.type === "SIGNAL_PROFILE_WIDGET_STATUS" ? handleQuickWidgetMessage(message, sender) :
+          policyOperation(function () { return handleQuickWidgetMessage(message, sender); });
+      }
       if (message.type === "SIGNAL_PRESENCE_RELEASE") return releaseAuthorization(message, sender);
       if (message.type === "SIGNAL_PRESENCE_AUTHORIZE") return authorize(message, sender);
       if (message.type === "SIGNAL_PRESENCE_END" && profile(sender)) return { ok: true, state: disarm("session-ended-confirm-again") };
       if (!popup(sender)) return { ok: false, error: "popup-only" };
-      if (message.type === "SIGNAL_PRESENCE_ARM") return arm(Number(message.idleSeconds));
-      if (message.type === "SIGNAL_PRESENCE_PAUSE") return { ok: true, state: disarm("manual-pause") };
+      if (message.type === "SIGNAL_PRESENCE_ARM") return policyOperation(async function () {
+        var seconds = Number(message.idleSeconds);
+        return persistArm(await arm(seconds), seconds);
+      });
+      if (message.type === "SIGNAL_PRESENCE_PAUSE") return policyOperation(pausePolicy);
+      if (message.type === "SIGNAL_PRESENCE_IDLE_SET") return policyOperation(function () {
+        return changeIdlePolicy(Number(message.idleSeconds));
+      });
       return { ok: true, state: snapshot() };
     });
-    work.then(respond).catch(function () { disarm("verification-error-confirm-again"); respond({ ok: false, error: reason }); });
+    work.then(respond).catch(function () {
+      if (["SIGNAL_PRESENCE_CONFIG_PATCH", "SIGNAL_PRESENCE_STATUS", "SIGNAL_PROFILE_WIDGET_STATUS", "SIGNAL_PROFILE_WIDGET_HIDE"].includes(message.type)) {
+        respond({ ok: false, error: "preference-or-status-unavailable" }); return;
+      }
+      disarm("verification-error-confirm-again"); respond({ ok: false, error: reason });
+    });
     return true;
   });
 })(typeof self !== "undefined" ? self : globalThis);

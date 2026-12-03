@@ -101,6 +101,21 @@
     await new Promise(function(resolve,reject){request.onsuccess=function(){var cursor=request.result;if(!cursor||values.length>=max){resolve();return}values.push(cursor.value);cursor.continue()};request.onerror=function(){reject(request.error||new Error("Event cursor failed"))}});
     await done;return values;
   }
+  async function getIncidentWindow(start,end){
+    if(!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end))||start>=end)throw Error("invalid-incident-window");
+    var db=await open(),tx=db.transaction("events","readonly"),done=transactionDone(tx),idx=tx.objectStore("events").index("timestamp");
+    var range=IDBKeyRange.bound(start,end),values=requestPromise(idx.getAll(range,20001));
+    var before=requestPromise(idx.openCursor(IDBKeyRange.upperBound(start,true),"prev"));
+    var after=requestPromise(idx.openCursor(IDBKeyRange.lowerBound(end,true),"next"));
+    var v=await Promise.all([values,before,after]);await done;
+    var rows=v[0].sort(function(a,b){return a.sequence-b.sequence;});
+    return {events:rows.slice(0,20000),overflow:rows.length>20000,before:v[1]?.value||null,after:v[2]?.value||null};
+  }
+  async function getEventBySequence(sequence){var db=await open(),tx=db.transaction("events","readonly"),done=transactionDone(tx);var row=await requestPromise(tx.objectStore("events").get(sequence));await done;return row||null;}
+  async function getMetadata(key){
+    var db=await open(),tx=db.transaction("metadata","readonly"),done=transactionDone(tx);
+    var row=await requestPromise(tx.objectStore("metadata").get(key));await done;return row?.value||null;
+  }
   async function getSignalSegments(sessionId, limit) {
     var db = await open();
     var tx = db.transaction("signalSegments", "readonly");
@@ -134,7 +149,7 @@
     });
     await done;
   }
-  async function deleteBefore(storeName, indexName, cutoffIso) {
+  async function deleteBefore(storeName, indexName, cutoffIso, maxSequence) {
     var db = await open();
     var tx = db.transaction(storeName, "readwrite");
     var done = transactionDone(tx);
@@ -145,27 +160,29 @@
       request.onsuccess = function () {
         var cursor = request.result;
         if (!cursor) { resolve(); return; }
-        cursor.delete(); deleted += 1; cursor.continue();
+        if(storeName!=="events"||(Number.isSafeInteger(cursor.value.sequence)&&cursor.value.sequence<=maxSequence)){cursor.delete(); deleted += 1;}
+        cursor.continue();
       };
       request.onerror = function () { reject(request.error); };
     });
     await done;
     return deleted;
   }
-  async function trimEvents(maxEvents) {
+  async function trimEvents(maxEvents, maxSequence, protectedSince) {
     var total = await count("events");
     var excess = Math.max(0, total - Math.max(1000, Number(maxEvents) || 250000));
-    if (!excess) return 0;
+    if (!excess || maxSequence<=0) return 0;
     var db = await open();
     var tx = db.transaction("events", "readwrite");
     var done = transactionDone(tx);
-    var request = tx.objectStore("events").openCursor();
+    var request = tx.objectStore("events").openCursor(IDBKeyRange.upperBound(maxSequence));
     var deleted = 0;
     await new Promise(function (resolve, reject) {
       request.onsuccess = function () {
         var cursor = request.result;
         if (!cursor || deleted >= excess) { resolve(); return; }
-        cursor.delete(); deleted += 1; cursor.continue();
+        if(!protectedSince||cursor.value.timestamp<protectedSince){cursor.delete(); deleted += 1;}
+        cursor.continue();
       };
       request.onerror = function () { reject(request.error); };
     });
@@ -192,17 +209,33 @@
     await done;
     return deleted;
   }
+  async function confirmedEventCursor(){
+    try{
+      var s=(await chrome.storage.local.get(["signalObservationSyncState"])).signalObservationSyncState||{};
+      return s.destination==="google-drive"&&Number.isSafeInteger(s.ackedSequence)&&s.ackedSequence>0&&typeof s.lastDriveFileId==="string"&&s.lastDriveFileId&&/^[a-f0-9]{64}$/i.test(s.lastDriveSha256||"")?s.ackedSequence:0;
+    }catch(_){return 0;}
+  }
   async function prune(options) {
     options = options || {};
     var days = Math.max(7, Number(options.retentionDays) || 180);
     var cutoff = new Date(Date.now() - days * 86400000).toISOString();
-    var expiredEvents = await deleteBefore("events", "timestamp", cutoff);
+    // Retention is permitted only below the last durable, verified Drive ACK.
+    var maxSequence=await confirmedEventCursor();
+    // Preserve the rolling pre-incident window plus every unfinished dossier.
+    var protect=new Date(Date.now()-600000).toISOString();
+    try{var journal=(await chrome.storage.local.get(["siMissedCallJournalV1"])).siMissedCallJournalV1;
+      if(journal&&(!journal.notices||journal.schema!==1))maxSequence=0;
+      for(var n of Object.values(journal?.notices||{})){if(n.confirmed&&!n.archiveReceipt){var times=[Date.parse(n.firstObservedAt),Date.parse(n.payload?.contextWindowStartAt)];for(var time of times){if(Number.isFinite(time)){var start=new Date(time-120000).toISOString();if(start<protect)protect=start;}}}}
+    }catch(_){maxSequence=0;}
+    if(cutoff>protect)cutoff=protect;
+    var expiredEvents = maxSequence>0?await deleteBefore("events", "timestamp", cutoff,maxSequence):0;
     var expiredSnapshots = await deleteBefore("snapshots", "capturedAt", cutoff);
     var expiredSignalSegments = await deleteBefore("signalSegments", "timestamp", cutoff);
-    var excessEvents = await trimEvents(options.maxEvents || 250000);
+    var excessEvents = await trimEvents(options.maxEvents || 250000,maxSequence,protect);
     var excessSignalSegments = await trimSignalSegments(options.maxSignalSegments || 100000);
     return {
       cutoff: cutoff,
+      retentionAckedSequence: maxSequence,
       expiredEvents: expiredEvents,
       expiredSnapshots: expiredSnapshots,
       expiredSignalSegments: expiredSignalSegments,
@@ -252,6 +285,9 @@
     putEvents: function (events) { return putMany("events", events); },
     getEvents: function () { return getAll("events"); },
     getEventsAfter: getEventsAfter,
+    getIncidentWindow: getIncidentWindow,
+    getEventBySequence: getEventBySequence,
+    getMetadata: getMetadata,
     putSnapshot: function (snapshot) { return put("snapshots", snapshot); },
     getSnapshots: function () { return getAll("snapshots"); },
     putSignalSegment: function (segment) { return put("signalSegments", segment); },
