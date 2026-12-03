@@ -3579,6 +3579,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   chrome.alarms.create("effectif-platform-reconcile",{delayInMinutes:0.1,periodInMinutes:0.5});
   chrome.alarms.create("signal-network-window",{delayInMinutes:0.25,periodInMinutes:0.25});
   refreshExchangeRate("startup").catch(function(){});
+  if(SignalPresenceGuard&&typeof SignalPresenceGuard.refreshCallState==="function")SignalPresenceGuard.refreshCallState().catch(function(e){record("PRESENCE_CALL_STATE_REFRESH_ERROR",{trigger:"runtime-start",error:String(e)},"warn","presence");});
   chrome.alarms.onAlarm.addListener(function(alarm){
     if(!alarm)return;
     if(alarm.name==="signal-network-window"){flushNetworkActivity();hotloadHeartbeat("alarm").catch(function(error){record("HOTLOAD_HEARTBEAT_ERROR",{error:String(error)}, "warn","runtime");});return;}
@@ -3857,6 +3858,8 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     var url = changeInfo.url || tab.url || "";
     if (!/^https:\/\/app\.cloudinterpreter\.com\//.test(url)) return;
     if (changeInfo.url || changeInfo.status === "complete") {
+      if(SignalPresenceGuard&&typeof SignalPresenceGuard.invalidateHotGrant==="function"){try{var u=new URL(url);if(u.origin==="https://app.cloudinterpreter.com"&&u.pathname.indexOf("/call/")===0)SignalPresenceGuard.invalidateHotGrant("active-call-tab-opened");}catch(_){}}
+      if(SignalPresenceGuard&&typeof SignalPresenceGuard.refreshCallState==="function")SignalPresenceGuard.refreshCallState().catch(function(e){record("PRESENCE_CALL_STATE_REFRESH_ERROR",{trigger:"tab-update",tabId:tabId,error:String(e)},"warn","presence");});
       record("TAB_LIFECYCLE", {
         tabId: tabId, status: changeInfo.status || "url-change",
         route: routeShape(url), active: !!tab.active
@@ -3870,11 +3873,13 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     }
   });
   chrome.tabs.onActivated.addListener(function(activeInfo){
+    if(SignalPresenceGuard&&typeof SignalPresenceGuard.refreshCallState==="function")SignalPresenceGuard.refreshCallState().catch(function(e){record("PRESENCE_CALL_STATE_REFRESH_ERROR",{trigger:"tab-activated",tabId:activeInfo&&activeInfo.tabId||null,error:String(e)},"warn","presence");});
     reconcilePlatformTelemetry("tab-activated").catch(function(error){
       record("PLATFORM_TELEMETRY_RECONCILE_ERROR",{trigger:"tab-activated",tabId:activeInfo&&activeInfo.tabId||null,error:String(error)},"warn","background");
     });
   });
   chrome.tabs.onRemoved.addListener(function(tabId){
+    if(SignalPresenceGuard&&typeof SignalPresenceGuard.refreshCallState==="function")SignalPresenceGuard.refreshCallState().catch(function(e){record("PRESENCE_CALL_STATE_REFRESH_ERROR",{trigger:"tab-removed",tabId:tabId,error:String(e)},"warn","presence");});
     reconcilePlatformTelemetry("tab-removed").catch(function(error){
       record("PLATFORM_TELEMETRY_RECONCILE_ERROR",{trigger:"tab-removed",tabId:tabId,error:String(error)},"warn","background");
     });
