@@ -150,6 +150,111 @@
       Number.isInteger(sender.tab.id) && isAuthorizedProfileUrl(sender.url) &&
       isAuthorizedProfileUrl(sender.tab.url);
   }
+  function isQuickWidgetProfileUrl(raw) {
+    try {
+      var parsed = new URL(String(raw || ""));
+      return parsed.origin === "https://app.cloudinterpreter.com" &&
+        /^\/profile(?:\/[^/]+)?(?:\/(?:appointments|statistics))?$/.test(parsed.pathname) &&
+        !parsed.username && !parsed.password;
+    } catch (_) { return false; }
+  }
+  function isQuickWidgetCallUrl(raw) {
+    try {
+      var parsed = new URL(String(raw || ""));
+      return parsed.origin === "https://app.cloudinterpreter.com" && /^\/call\/[^/]+\/?$/.test(parsed.pathname);
+    } catch (_) { return false; }
+  }
+  async function quickWidgetContext(sender) {
+    try {
+      if (!sender || sender.id !== chrome.runtime.id || !sender.tab ||
+          Number(sender.frameId || 0) !== 0 || !isQuickWidgetProfileUrl(sender.url)) return null;
+      var tab = await chrome.tabs.get(Number(sender.tab.id));
+      if (!tab || !isQuickWidgetProfileUrl(tab.url)) return null;
+      var results = await Promise.all([
+        chrome.storage.local.get(["effectifConfig", "effectifState", "signalLabLock"]),
+        chrome.tabs.query({})
+      ]);
+      if (!Array.isArray(results[1])) return null;
+      var stored = results[0] || {};
+      var cfg = stored.effectifConfig || {};
+      var state = stored.effectifState || {};
+      var lease = state.hotLoadLease || {};
+      var activeCallState = !!(
+        String(state.callId || "").trim() || state.callStartedAt || state.pendingCall ||
+        state.pendingCallEnd || lease.phase === "active-call" || String(lease.callId || "").trim()
+      );
+      var activeCallTab = results[1].some(function (item) {
+        return item && (isQuickWidgetCallUrl(item.url) || isQuickWidgetCallUrl(item.pendingUrl));
+      });
+      return {
+        tab: tab,
+        config: cfg,
+        state: state,
+        labLocked: stored.signalLabLock === true,
+        activeCall: activeCallState || activeCallTab
+      };
+    } catch (_) { return null; }
+  }
+  async function handleQuickWidgetMessage(message, sender) {
+    var context = await quickWidgetContext(sender);
+    if (!context) return { ok: false, allowed: false, visible: false, reason: "profile-route-not-authorized" };
+    if (context.activeCall) return { ok: true, allowed: false, visible: false, activeCall: true, reason: "active-call" };
+    var cfg = context.config || {};
+    if (message.type === "SIGNAL_PROFILE_WIDGET_STATUS") {
+      return {
+        ok: true,
+        allowed: true,
+        visible: cfg.quickAutoAnswerWidgetEnabled !== false && cfg.overlaysGlobalEnabled !== false,
+        activeCall: false,
+        autoAnswerEnabled: cfg.autoAnswerEnabled === true && armed === true,
+        armed: armed === true,
+        idleSeconds: Number(cfg.presenceIdleSeconds) || 300,
+        presence: snapshot(),
+        labLocked: context.labLocked
+      };
+    }
+    if (message.type === "SIGNAL_PROFILE_WIDGET_HIDE") {
+      await chrome.storage.local.set({
+        effectifConfig: Object.assign({}, cfg, { quickAutoAnswerWidgetEnabled: false })
+      });
+      return { ok: true, hidden: true, autoAnswerEnabled: cfg.autoAnswerEnabled === true && armed === true };
+    }
+    if (context.labLocked) return { ok: false, error: "laboratory-lock", state: snapshot() };
+    if (message.type === "SIGNAL_PROFILE_WIDGET_PAUSE") {
+      var paused = disarm("manual-pause");
+      await chrome.storage.local.set({ effectifConfig: Object.assign({}, cfg, { autoAnswerEnabled: false }) });
+      return { ok: true, state: paused, autoAnswerEnabled: false };
+    }
+    var seconds = Number(message.idleSeconds || cfg.presenceIdleSeconds);
+    if (!allowedSeconds.includes(seconds)) return { ok: false, error: "choose-idle-limit", state: snapshot() };
+    if (message.type === "SIGNAL_PROFILE_WIDGET_IDLE_SET") {
+      var changed = disarm("settings-changed-confirm-again");
+      await chrome.storage.local.set({
+        effectifConfig: Object.assign({}, cfg, { autoAnswerEnabled: false, presenceIdleSeconds: seconds })
+      });
+      return { ok: true, state: changed, idleSeconds: seconds, autoAnswerEnabled: false };
+    }
+    if (message.type === "SIGNAL_PROFILE_WIDGET_ARM") {
+      var result = await arm(seconds);
+      if (!result.ok) return result;
+      var rechecked = await quickWidgetContext(sender);
+      if (!rechecked || rechecked.activeCall || rechecked.labLocked) {
+        var revoked = disarm("active-call-detected-confirm-again");
+        await chrome.storage.local.set({
+          effectifConfig: Object.assign({}, cfg, { autoAnswerEnabled: false })
+        });
+        return { ok: false, error: "active-call-or-safety-state-changed", state: revoked };
+      }
+      await chrome.storage.local.set({
+        effectifConfig: Object.assign({}, rechecked.config || cfg, {
+          autoAnswerEnabled: true,
+          presenceIdleSeconds: seconds
+        })
+      });
+      return { ok: true, state: snapshot(), autoAnswerEnabled: true };
+    }
+    return { ok: false, error: "unsupported-widget-message" };
+  }
   function releaseSender(sender) {
     if (!sender || sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab ||
         !Number.isInteger(sender.tab.id)) return false;
@@ -336,8 +441,10 @@
     }
   });
   chrome.runtime.onMessage.addListener(function (message, sender, respond) {
-    if (!message || !/^SIGNAL_PRESENCE_/.test(message.type || "")) return false;
+    if (!message || (!/^SIGNAL_PRESENCE_/.test(message.type || "") &&
+        !/^SIGNAL_PROFILE_WIDGET_/.test(message.type || ""))) return false;
     var work = startupReady.then(function () {
+      if (/^SIGNAL_PROFILE_WIDGET_/.test(message.type || "")) return handleQuickWidgetMessage(message, sender);
       if (message.type === "SIGNAL_PRESENCE_RELEASE") return releaseAuthorization(message, sender);
       if (message.type === "SIGNAL_PRESENCE_AUTHORIZE") return authorize(message, sender);
       if (message.type === "SIGNAL_PRESENCE_END" && profile(sender)) return { ok: true, state: disarm("session-ended-confirm-again") };
