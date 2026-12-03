@@ -4,6 +4,21 @@
   var SIGNAL_RUNTIME_MARKER = "__SIGNAL_INTERPRETER_CLOUD_RUNTIME__";
   var ANSWER_LEASE_MARKER = "__SIGNAL_INTERPRETER_ANSWER_LEASE__";
 
+  // Programmatic prewarming is profile-only and document-pinned. Do not let
+  // a same-document SPA navigation turn preparation into a call-page hotload.
+  var prewarm = window.__SIGNAL_INTERPRETER_PROFILE_PREWARM__;
+  if (prewarm) {
+    try { delete window.__SIGNAL_INTERPRETER_PROFILE_PREWARM__; } catch (_) { return; }
+    try {
+      var prewarmUrl=new URL(location.href);
+      if (prewarm.extensionId!==chrome.runtime.id || prewarm.version!==RUNTIME_VERSION ||
+          prewarm.origin!=="https://app.cloudinterpreter.com" ||
+          prewarm.profilePath!=="/profile/cmu2wuz1v0uwr07adbzb9djfz" ||
+          !Number.isFinite(prewarm.expiresAt) || Date.now()>=prewarm.expiresAt ||
+          prewarmUrl.origin!==prewarm.origin || prewarmUrl.username || prewarmUrl.password ||
+          (prewarmUrl.pathname!==prewarm.profilePath && prewarmUrl.pathname!==prewarm.profilePath+"/")) return;
+    } catch (_) { return; }
+  }
   var existingRuntimeMarker = window[SIGNAL_RUNTIME_MARKER];
   if (existingRuntimeMarker && existingRuntimeMarker.active) {
     if (existingRuntimeMarker.extensionId === chrome.runtime.id && existingRuntimeMarker.version === RUNTIME_VERSION) {
@@ -2600,6 +2615,9 @@
       });
     }
   }, true);
+  runtimeMarker.prewarmProbe = function () {
+    return { observerActive: !!observer && runtimeMarker.active === true, ready: autoAnswerReadiness().ready === true };
+  };
   scheduleReadinessHeartbeat();
   emitAutoAnswerReadiness("initial-route");
   installNavigationObservers();

@@ -982,6 +982,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
           injectImmediately: true
         });
         result.injected += 1;
+        if (isAuthorizedProfileUrl(liveTab.url)) prepareAutoAnswerRuntimeForTab(tabId,"profile-hotload").catch(function(){});
         record("HOTLOAD_PROFILE_AUTOANSWER_WIDGET_REHYDRATED", {
           trigger: trigger || "runtime-start", tabId: tabId,
           route: new URL(liveTab.url).pathname.replace(/^\/profile\/[^/]+/, "/profile/<ID>"),
@@ -996,6 +997,121 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     }
     record("HOTLOAD_EXISTING_TABS_SCAN_COMPLETED", Object.assign({ trigger: trigger || "runtime-start" }, result), result.errors ? "warn" : "info", "runtime");
     return { ok: result.errors === 0, result: result };
+  }
+  // A widget is not the answering runtime. Verify and prepare only the exact profile.
+  // This work never waits on the call-acceptance path and never arms or clicks.
+  var autoAnswerPreparationFlights = new Map();
+  var autoAnswerPreparationScan = null;
+  function preparedProfileTab(tab) {
+    return !!(tab && Number.isInteger(tab.id) && isAuthorizedProfileUrl(tab.url) &&
+      (!tab.pendingUrl || isAuthorizedProfileUrl(tab.pendingUrl)) &&
+      tab.status !== "loading" && tab.discarded !== true && tab.frozen !== true);
+  }
+  function potentialCallRoute(raw) {
+    try {
+      var url = new URL(String(raw || ""));
+      return url.origin === AUTHORIZED_ORIGIN && /^\/call(?:\/|$)/.test(url.pathname);
+    } catch (_) { return false; }
+  }
+  async function autoAnswerPreparationSnapshot(tabId) {
+    try {
+      var values = await Promise.all([
+        readHotloadSafetySnapshot("autoanswer-prepare"),
+        chrome.storage.local.get(["effectifConfig", "signalLabLock"]),
+        chrome.tabs.query({})
+      ]);
+      var safety = values[0], policy = values[1], tabs = values[2];
+      if (hotloadSnapshotBlocked(safety) || !policy || policy.signalLabLock === true ||
+          !policy.effectifConfig || policy.effectifConfig.autoAnswerEnabled !== true ||
+          !Array.isArray(tabs) || tabs.some(function (t) {
+            return t && (potentialCallRoute(t.url) || potentialCallRoute(t.pendingUrl));
+          })) return null;
+      var tab = tabs.find(function (t) { return t && t.id === tabId; });
+      return preparedProfileTab(tab) ? tab : null;
+    } catch (_) { return null; }
+  }
+  // Executed only in the extension's isolated world. The token pins a subsequent
+  // file injection to this exact document, route, extension and short time window.
+  function probePreparedProfile(origin, profilePath, extensionId, version, nonce) {
+    var url;
+    try { url = new URL(location.href); } catch (_) { return {status:"route-invalid"}; }
+    if (url.origin !== origin || (url.pathname !== profilePath && url.pathname !== profilePath + "/") ||
+        url.username || url.password) return {status:"route-invalid"};
+    var marker = window.__SIGNAL_INTERPRETER_CLOUD_RUNTIME__;
+    if (marker && marker.active === true) {
+      if (marker.extensionId !== extensionId || marker.version !== version) return {status:"incompatible-active"};
+      try {
+        var health = typeof marker.prewarmProbe === "function" ? marker.prewarmProbe() : null;
+        return {status:"present", observerActive:!!(health && health.observerActive), ready:!!(health && health.ready)};
+      } catch (_) { return {status:"present", observerActive:false, ready:false}; }
+    }
+    window.__SIGNAL_INTERPRETER_PROFILE_PREWARM__ = {
+      origin:origin, profilePath:profilePath, extensionId:extensionId, version:version,
+      nonce:nonce, expiresAt:Date.now()+5000
+    };
+    return {status:"missing", nonce:nonce};
+  }
+  function prepareAutoAnswerRuntimeForTab(tabId, trigger) {
+    if (!Number.isInteger(tabId) || tabId < 0 || !cachedConfig.autoAnswerEnabled) return Promise.resolve({status:"not-eligible"});
+    if (autoAnswerPreparationFlights.has(tabId)) return autoAnswerPreparationFlights.get(tabId);
+    var flight = (async function () {
+      if (!(await autoAnswerPreparationSnapshot(tabId))) return {status:"protected-or-ineligible"};
+      var nonce = crypto.randomUUID(), version = chrome.runtime.getManifest().version;
+      var args = [AUTHORIZED_ORIGIN, AUTHORIZED_PROFILE_PATH, chrome.runtime.id, version, nonce];
+      var answers = await runExtensionScript({target:{tabId:tabId}, world:"ISOLATED",
+        func:probePreparedProfile, args:args, injectImmediately:true});
+      var probe = Array.isArray(answers) && answers.find(function (row) { return row && row.frameId === 0; });
+      if (!probe || !probe.result) return {status:"probe-unavailable"};
+      if (probe.result.status !== "missing") {
+        if (probe.result.status !== "present" || !probe.result.observerActive) {
+          record("AUTO_ANSWER_PREPARATION_INCOMPLETE",{trigger:trigger||"unknown",tabId:tabId,
+            reasonCode:probe.result.status,observerActive:probe.result.observerActive===true},"warn","background");
+        }
+        return probe.result;
+      }
+      if (probe.result.nonce !== nonce || typeof probe.documentId !== "string" || !probe.documentId ||
+          !(await autoAnswerPreparationSnapshot(tabId))) return {status:"document-or-safety-changed"};
+      // The content entry checks route and token again before touching any DOM or
+      // existing runtime. Chrome rejects injection if this document was replaced.
+      await runExtensionScript({target:{tabId:tabId,documentIds:[probe.documentId]}, world:"ISOLATED",
+        files:["content.js"], injectImmediately:true});
+      // Read-only follow-up. A successful executeScript is not proof of readiness.
+      var confirmations = await runExtensionScript({target:{tabId:tabId,documentIds:[probe.documentId]},world:"ISOLATED",
+        func:function(origin, profilePath, extensionId, version) {
+          try {
+            var u=new URL(location.href),m=window.__SIGNAL_INTERPRETER_CLOUD_RUNTIME__;
+            if(u.origin!==origin || (u.pathname!==profilePath && u.pathname!==profilePath+"/") ||
+                u.username||u.password||!m||m.active!==true||m.extensionId!==extensionId||m.version!==version||
+                typeof m.prewarmProbe!=="function")return {status:"unconfirmed"};
+            var health=m.prewarmProbe();
+            return {status:"present",observerActive:health.observerActive===true,ready:health.ready===true};
+          }catch(_){return {status:"unconfirmed"};}
+        },args:args.slice(0,4),injectImmediately:true});
+      var after=Array.isArray(confirmations)&&confirmations.find(function(row){return row&&row.frameId===0&&row.documentId===probe.documentId;});
+      var result=after&&after.result||{status:"unconfirmed"};
+      record("AUTO_ANSWER_PREPARATION_RESULT",{trigger:trigger||"unknown",tabId:tabId,
+        status:result.status,observerActive:result.observerActive===true,ready:result.ready===true},
+        result.status==="present"&&result.observerActive?"info":"warn","background");
+      return result;
+    })().catch(function () {
+      record("AUTO_ANSWER_PREPARATION_INCOMPLETE",{trigger:trigger||"unknown",tabId:tabId,
+        reasonCode:"preparation-api-error"},"warn","background");
+      return {status:"api-error"};
+    }).finally(function () { if(autoAnswerPreparationFlights.get(tabId)===flight)autoAnswerPreparationFlights.delete(tabId); });
+    autoAnswerPreparationFlights.set(tabId,flight);
+    return flight;
+  }
+  function scanAutoAnswerPreparation(trigger) {
+    if (!cachedConfig.autoAnswerEnabled) return Promise.resolve();
+    if (autoAnswerPreparationScan) return autoAnswerPreparationScan;
+    var flight=chrome.tabs.query({url:[AUTHORIZED_ORIGIN+"/*"]}).then(function(tabs){
+      if(!Array.isArray(tabs))return;
+      return Promise.all(tabs.filter(preparedProfileTab).map(function(tab){
+        return prepareAutoAnswerRuntimeForTab(tab.id,trigger);
+      }));
+    }).catch(function(){}).finally(function(){if(autoAnswerPreparationScan===flight)autoAnswerPreparationScan=null;});
+    autoAnswerPreparationScan=flight;
+    return flight;
   }
   async function recoverAfterRuntimeBoundary(trigger) {
     var snapshot = await readHotloadSafetySnapshot(trigger || "runtime-boundary");
@@ -3660,7 +3776,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   refreshExchangeRate("startup").catch(function(){});
   chrome.alarms.onAlarm.addListener(function(alarm){
     if(!alarm)return;
-    if(alarm.name===missedCallMonitor.alarm){missedCallMonitor.probe().catch(function(){});return;}
+    if(alarm.name===missedCallMonitor.alarm){missedCallMonitor.probe().catch(function(){});scanAutoAnswerPreparation("coverage-watchdog").catch(function(){});return;}
     if(alarm.name==="signal-network-window"){flushNetworkActivity();hotloadHeartbeat("alarm").catch(function(error){record("HOTLOAD_HEARTBEAT_ERROR",{error:String(error)}, "warn","runtime");});return;}
     if(alarm.name==="signal-observation-sync"||alarm.name==="signal-observation-sync-retry"){
       SignalObservationSync.flush("alarm").then(function(result){
@@ -3825,9 +3941,22 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
       privacy:"request-body-and-headers-not-captured"
     },"warn","webRequest");
   }, { urls: ["https://app.cloudinterpreter.com/*"] });
+  chrome.tabs.onUpdated.addListener(function(tabId,change,tab){
+    if(change && (change.url || change.status==="complete") && preparedProfileTab(tab))
+      prepareAutoAnswerRuntimeForTab(tabId,"profile-navigation").catch(function(){});
+  });
   chrome.windows.onRemoved.addListener(function () {});
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area === "local" && (changes.effectifConfig || changes.signalPresenceGuard)) refreshAllActionIndicators().catch(function () {});
+    if (area === "local") {
+      var policyChange=changes.effectifConfig, armChange=changes.signalPresenceGuard;
+      var before=armChange&&armChange.oldValue||{},after=armChange&&armChange.newValue||{};
+      if ((policyChange && policyChange.newValue && policyChange.newValue.autoAnswerEnabled===true &&
+          (!policyChange.oldValue || policyChange.oldValue.autoAnswerEnabled!==true)) ||
+          (armChange && after.armed===true && (before.armed!==true || before.generation!==after.generation))) {
+        Promise.resolve().then(function(){return scanAutoAnswerPreparation("operator-arm");}).catch(function(){});
+      }
+    }
     if (area !== "local" || !changes.effectifConfig) return;
     var previousConfig = Object.assign({}, DEFAULT_CONFIG, changes.effectifConfig.oldValue || {});
     cachedConfig = Object.assign({}, DEFAULT_CONFIG, changes.effectifConfig.newValue || {});

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "purpose": "OCP SI-AUTO-EXT-008: prepared presence checks and preserved final one-use validation; exact 0.10.59 package",
+  "purpose": "OCP SI-AUTO-EXT-010 isolated proactive profile runtime preparation; not releaseable before OBS integration and full certification",
   "allowedPaths": [
     ".github/sprint-scope.json",
     "INSTALAR.ps1",
@@ -32,6 +32,7 @@
     "payload-sha256.json",
     "tools/autoanswer-latency-regression-test.mjs",
     "tools/autoanswer-profile-overlay-regression-test.mjs",
+    "tools/autoanswer-runtime-guard-test.mjs",
     "tools/ci-autocontestador-latency.mjs",
     "tools/dashboard-navigation-test.mjs",
     "tools/overlay-activation-regression-test.mjs",
@@ -56,8 +57,8 @@
       "manifest.json"
     ],
     "approver": "Interprete (operator)",
-    "approvedAt": "2026-12-03T22:31:19.915Z",
-    "approvalReference": "SI-AUTO-EXT-008/PROMPT.txt SHA256 7f9d3d61ebbc0aa6e0cc2f8f20a6e8b40e9d00708694c9c130d0feb3bb9476d5; prior explicit product grant SI-AUTO-EXT-006",
-    "reason": "Operator requested correction after real lost call; preserve prior guards, exact scope and rollback."
+    "approvedAt": "2026-12-03T23:19:04.554Z",
+    "approvalReference": "SI-AUTO-EXT-010/PROMPT.txt SHA256 0708ef0f5539fc2863f6c3b192f3775a7c1a3cae48218f69fc134d626debf2df; existing scoped SI-AUTO-EXT-006 product grant",
+    "reason": "Repair demonstrated absence of profile runtime; CLI/synthetic only; no operational release, no remote acceptance change."
   }
 }

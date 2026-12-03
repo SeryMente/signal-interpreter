@@ -107,3 +107,61 @@ console.log(JSON.stringify({
   result: "PASS",
   environment: "Node VM / synthetic Chrome APIs"
 }));
+
+const bg=fs.readFileSync("extension/background.js","utf8");
+const prepStart=bg.indexOf("  var autoAnswerPreparationFlights =");
+const prepEnd=bg.indexOf("  async function recoverAfterRuntimeBoundary(",prepStart);
+assert(prepStart>=0&&prepEnd>prepStart);
+const origin="https://app.cloudinterpreter.com", profilePath="/profile/cmu2wuz1v0uwr07adbzb9djfz", profile=origin+profilePath;
+function prepareHarness(options={}){
+  let injections=0,probes=0,confirmations=0,reads=0,release;
+  const tab={id:7,url:profile,status:"complete"};
+  const ctx={URL,Date,Map,Promise,AUTHORIZED_ORIGIN:origin,AUTHORIZED_PROFILE_PATH:profilePath,
+    cachedConfig:{autoAnswerEnabled:true},crypto:{randomUUID:()=>"nonce"},
+    isAuthorizedProfileUrl:s=>s===profile||s===profile+"/",
+    hotloadSnapshotBlocked:s=>!s||s.blocked===true,
+    readHotloadSafetySnapshot:async()=>({blocked:options.active===true||(options.race===true&&reads>0)}),
+    chrome:{runtime:{id:"extension-id",getManifest:()=>({version:"0.10.59"})},
+      storage:{local:{get:async()=>({effectifConfig:{autoAnswerEnabled:true},signalLabLock:options.lab===true})}},
+      tabs:{query:async()=>{reads++;return options.pendingCall?[tab,{id:8,pendingUrl:origin+"/call/test"}]:[tab]}}},
+    record(){},
+    runExtensionScript:async spec=>{
+      if(spec.files){injections++;assert.deepEqual(Array.from(spec.target.documentIds),["doc-a"]);return [];}
+      if(spec.target.documentIds){confirmations++;return [{frameId:0,documentId:"doc-a",result:{status:"present",observerActive:true,ready:true}}];}
+      probes++;if(options.hold)await new Promise(r=>release=r);
+      if(options.error)throw Error("probe unavailable");
+      if(options.present)return [{frameId:0,documentId:"doc-a",result:{status:"present",observerActive:!options.unhealthy,ready:!options.unhealthy}}];
+      return [{frameId:0,documentId:options.noDocument?null:"doc-a",result:{status:"missing",nonce:"nonce"}}];
+    }
+  };
+  vm.createContext(ctx);vm.runInContext(bg.slice(prepStart,prepEnd),ctx);
+  return {ctx,counts:()=>({injections,probes,confirmations}),release:()=>release()};
+}
+let warm=prepareHarness();let wr=await warm.ctx.prepareAutoAnswerRuntimeForTab(7,"startup");
+assert.equal(wr.ready,true);assert.deepEqual(warm.counts(),{injections:1,probes:1,confirmations:1});
+let present=prepareHarness({present:true});assert.equal((await present.ctx.prepareAutoAnswerRuntimeForTab(7,"watchdog")).ready,true);assert.equal(present.counts().injections,0);
+let unhealthy=prepareHarness({present:true,unhealthy:true});assert.equal((await unhealthy.ctx.prepareAutoAnswerRuntimeForTab(7,"watchdog")).ready,false);assert.equal(unhealthy.counts().injections,0);
+for(const opts of [{active:true},{pendingCall:true},{lab:true},{race:true},{noDocument:true},{error:true}]){
+  const x=prepareHarness(opts);await x.ctx.prepareAutoAnswerRuntimeForTab(7,"adverse");assert.equal(x.counts().injections,0,JSON.stringify(opts));
+}
+let concurrent=prepareHarness({hold:true});const f1=concurrent.ctx.prepareAutoAnswerRuntimeForTab(7,"arm"),f2=concurrent.ctx.prepareAutoAnswerRuntimeForTab(7,"watchdog");assert.equal(f1,f2);
+await new Promise(r=>setImmediate(r));concurrent.release();await f1;assert.equal(concurrent.counts().injections,1);
+const probeCtx=vm.createContext({URL,Date,window:{},location:{href:profile}});
+vm.runInContext("this.probe="+warm.ctx.probePreparedProfile.toString(),probeCtx);
+assert.equal(probeCtx.probe(origin,profilePath,"extension-id","0.10.59","nonce").status,"missing");
+assert.equal(probeCtx.window.__SIGNAL_INTERPRETER_PROFILE_PREWARM__.nonce,"nonce");
+probeCtx.location.href=origin+"/call/race";
+assert.equal(probeCtx.probe(origin,profilePath,"extension-id","0.10.59","nonce").status,"route-invalid");
+const token={origin,profilePath,extensionId:"extension-id",version:"0.10.59",nonce:"nonce",expiresAt:Date.now()+5000};
+function guardedBoot(url,permit){
+ const w={__SIGNAL_INTERPRETER_PROFILE_PREWARM__:permit};let touched=0;
+ const ctx={URL,Date,location:{href:url},window:w,chrome:{runtime:{id:"extension-id",getManifest:()=>({version:"0.10.59"})}},
+   document:{querySelectorAll:()=>{touched++;return []},getElementById:()=>null},deactivateForHotload(){}};
+ vm.runInNewContext("(function(){\n"+bootstrap+"\n}).call(this);",ctx);
+ return {w,touched};
+}
+assert.equal(guardedBoot(profile,token).w.__SIGNAL_INTERPRETER_CLOUD_RUNTIME__.active,true);
+assert.equal(guardedBoot(origin+"/call/race",token).touched,0);
+assert.equal(guardedBoot(profile,{...token,expiresAt:Date.now()-1}).touched,0);
+assert.equal(guardedBoot(profile,{...token,extensionId:"foreign"}).touched,0);
+console.log(JSON.stringify({suite:"autoanswer-proactive-preparation",checks:15,result:"PASS",synthetic:true,scope:"profile runtime only; not platform acceptance"}));
