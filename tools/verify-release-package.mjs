@@ -4,7 +4,23 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
+// Git contains historical files that are not in the portable distribution.
+const checkout=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
+let root=checkout;
+if(fs.existsSync(path.join(checkout,".git"))){
+  const declared=JSON.parse(fs.readFileSync(path.join(checkout,"payload-sha256.json"),"utf8"));
+  root=fs.mkdtempSync(path.join(process.env.RUNNER_TEMP||process.env.TEMP||process.env.TMP||checkout,"si-package-"));
+  process.on("exit",()=>fs.rmSync(root,{recursive:true,force:true}));
+  const seenPaths=new Set();
+  for(const e of declared.files){
+    assert.ok(typeof e.path==="string"&&!path.isAbsolute(e.path)&&!e.path.split(/[\\/]/).includes("..")&&!seenPaths.has(e.path.toLowerCase()));
+    seenPaths.add(e.path.toLowerCase());
+    const src=path.join(checkout,e.path),dest=path.join(root,e.path),data=fs.readFileSync(src);
+    assert.equal(createHash("sha256").update(data).digest("hex").toUpperCase(),String(e.sha256).toUpperCase());
+    fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,data);
+  }
+  fs.copyFileSync(path.join(checkout,"payload-sha256.json"),path.join(root,"payload-sha256.json"));
+}
 const read=(p)=>fs.readFileSync(path.join(root,p),"utf8");
 const exists=(p)=>fs.existsSync(path.join(root,p));
 const sha=(b)=>createHash("sha256").update(b).digest("hex").toUpperCase();
@@ -24,7 +40,7 @@ const offscreen=read("extension/offscreen.js");
 const micGuard=read("extension/mic-guard-main.js");
 
 assert.equal(manifest.name,"Signal Interpreter");
-assert.equal(manifest.version,"0.10.57");
+assert.equal(manifest.version,"0.10.58");
 assert.equal(manifest.permissions.includes("nativeMessaging"),false);
 assert.equal(manifest.background.service_worker,"extension/action-router.js");
 assert.equal(Object.hasOwn(manifest.action,"default_popup"),false);
@@ -51,11 +67,11 @@ for(const entry of inventory.files){
   assert.ok(exists(entry.path),"missing payload "+entry.path);
   assert.equal(sha(fs.readFileSync(full)),entry.sha256.toUpperCase(),"hash mismatch "+entry.path);
 }
-assert.ok(installer.includes("'0.10.57'"));
+assert.ok(installer.includes("'0.10.58'"));
 assert.ok(installer.includes("signal-interpreter-payload-sha256/v1"));
 assert.ok(installer.includes("Get-FileHash"));
 assert.ok(!/Invoke-WebRequest|Invoke-RestMethod|nativeMessaging|CaptionHost|Register-Native/i.test(installer));
-assert.ok(probar.includes("'0.10.57'"));
+assert.ok(probar.includes("'0.10.58'"));
 assert.ok(probar.includes("Get-FileHash"));
 assert.ok(exists("PREPARAR-Y-CARGAR.cmd"));
 

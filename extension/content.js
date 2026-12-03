@@ -93,6 +93,7 @@
   var authorizationRetryTimers = new Map();
   var authorizationRetryExhausted = new Set();
   var presenceState = { armed: false };
+  var revokedAuthorizationRequestId = null;
   chrome.storage.local.get(["signalPresenceGuard"]).then(function (stored) {
     presenceState = stored.signalPresenceGuard || { armed: false };
     if (runtimeMarker.active) autoAnswer();
@@ -1068,6 +1069,20 @@
     } catch (error) {
       grant = { ok: false, error: "authorization-message-failed" };
     }
+    var leaseGranted = !!(grant && grant.ok === true);
+    if (leaseGranted) {
+      try {
+        var validated = await chrome.runtime.sendMessage({
+          type: "SIGNAL_PRESENCE_VALIDATE", requestId: authorizationRequestId, generation: grant.generation
+        });
+        if (!validated || validated.ok !== true || validated.generation !== grant.generation ||
+            validated.expiresAt !== grant.expiresAt) {
+          grant = Object.assign({}, grant, { ok: false, error: "authorization-revoked-before-click" });
+        }
+      } catch (_) {
+        grant = Object.assign({}, grant, { ok: false, error: "authorization-validation-unavailable" });
+      }
+    }
     var authorizationLatencyMs = Math.max(0, Math.round((performance.now() - authorizationStartedAt) * 1000) / 1000);
     pendingConnect.delete(button);
     pendingAttempts.delete(attemptIdForAuthorization);
@@ -1083,9 +1098,10 @@
       buttonInDialog: !!(incomingDialog && button && incomingDialog.contains(button)),
       buttonVisible: !!(button && visibleElement(button))
     });
+    if (revokedAuthorizationRequestId === authorizationRequestId) revalidationFailureCodes.push("AUTHORIZATION_REVOKED_IN_TRANSIT");
     if (revalidationFailureCodes.length > 0) {
       var attemptReplaced = incomingAttemptId !== attemptIdForAuthorization;
-      if (grant && grant.ok === true) await releasePresenceAuthorization(authorizationRequestId,
+      if (leaseGranted) await releasePresenceAuthorization(authorizationRequestId,
         attemptReplaced ? "incoming-attempt-replaced-before-click" : "post-authorization-revalidation-failed",
         attemptIdForAuthorization);
       var authorizationError = grant && grant.error || "post-authorization-revalidation-failed";
@@ -2489,6 +2505,13 @@
     }
   });
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+    if (message && message.type === "SIGNAL_PRESENCE_REVOKED" && sender && sender.id === chrome.runtime.id) {
+      revokedAuthorizationRequestId = String(message.requestId || "");
+      if (Number(message.generation) >= Number(presenceState.generation || 0)) {
+        presenceState = Object.assign({}, presenceState, { armed: false, generation: Number(message.generation), reason: message.reason });
+      }
+      return false;
+    }
      if (message && message.type === "EFFECTIF_SCREENSHOT_PREPARE") {
        if (overlayHost && overlayHost.isConnected) {
          screenshotOverlayPreviousVisibility=overlayHost.style.visibility;

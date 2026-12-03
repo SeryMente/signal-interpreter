@@ -7,7 +7,7 @@ const guard=read("extension/presence-guard.js");
 const widget=read("extension/quick-autoanswer-widget.js");
 const content=read("extension/content.js");
 const popup=read("extension/ui/popup.js");
-assert.equal(m.version,"0.10.57");
+assert.equal(m.version,"0.10.58");
 const entry=m.content_scripts.find(x=>x.js?.includes("extension/quick-autoanswer-widget.js"));
 assert.ok(entry);
 assert.deepEqual(entry.matches,["https://app.cloudinterpreter.com/profile/*"]);

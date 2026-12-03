@@ -6,6 +6,8 @@
   var consumed = new Set(), busy = false, activeLease = null;
   var sessionWriteQueue = Promise.resolve(), startupReady = Promise.resolve();
   var configWriteQueue = Promise.resolve(), policyQueue = Promise.resolve();
+  var presencePublishQueue = Promise.resolve();
+  var observationPending = false, observationDirty = false;
   var activeRestores = 0;
   function writeConfig(patch, extra) {
     var work = configWriteQueue.then(async function () {
@@ -84,13 +86,16 @@
   var reason = "confirmation-required";
   var allowedSeconds = [60, 180, 300, 600];
   function snapshot() { return { armed: armed, generation: generation, idleSeconds: threshold, reason: reason, lastPresenceCheck: Object.assign({}, lastPresenceCheck) }; }
-  function recordPresenceCheck(result, trigger) {
+  function updatePresenceCheck(result, trigger) {
     lastPresenceCheck = {
       state: result && result.state || "unavailable",
       trigger: String(trigger || "unknown").slice(0, 60),
       checkedAt: new Date().toISOString(),
       error: result && result.error ? String(result.error).slice(0, 120) : null
     };
+  }
+  function recordPresenceCheck(result, trigger) {
+    updatePresenceCheck(result, trigger);
     return publish();
   }
   function clearRestoreRetry() {
@@ -118,7 +123,26 @@
   }
   function publish() {
     // Only arm state, never input, captions or desktop content, is persisted locally.
-    return chrome.storage.local.set({ signalPresenceGuard: snapshot() }).catch(function () {});
+    var work = presencePublishQueue.then(function () {
+      return chrome.storage.local.set({ signalPresenceGuard: snapshot() });
+    });
+    presencePublishQueue = work.catch(function () {});
+    return presencePublishQueue;
+  }
+  // Coalesce observation writes without making authorization wait on local storage.
+  function scheduleObservationPublish() {
+    observationDirty = true;
+    if (observationPending) return;
+    observationPending = true;
+    (async function () {
+      while (observationDirty) {
+        observationDirty = false;
+        await publish();
+      }
+    })().catch(function () {}).finally(function () {
+      observationPending = false;
+      if (observationDirty) scheduleObservationPublish();
+    });
   }
   function queueSessionWrite(task) {
     var next = sessionWriteQueue.then(task);
@@ -141,8 +165,18 @@
     });
   }
   function disarm(why) {
+    var revoked = activeLease;
     armed = false; generation++; reason = why || "confirmation-required";
     consumed.clear(); activeLease = null;
+    // Notify the owner of an in-flight lease independently of slow storage.
+    if (revoked && chrome.tabs && typeof chrome.tabs.sendMessage === "function") {
+      try {
+        Promise.resolve(chrome.tabs.sendMessage(revoked.tabId, {
+          type: "SIGNAL_PRESENCE_REVOKED", requestId: revoked.requestId,
+          generation: generation, reason: reason
+        }, { frameId: 0 })).catch(function () {});
+      } catch (_) {}
+    }
     clearRestoreRetry();
     clearSessionArm().catch(function () {});
     publish();
@@ -340,6 +374,19 @@
     return allowedPage(sender.url) && allowedPage(sender.tab.url) &&
       normalizedPage(sender.url) === normalizedPage(sender.tab.url);
   }
+  // Final worker-side check after the first grant crosses the IPC boundary.
+  async function validateAuthorization(message, sender) {
+    await startupReady;
+    if (!profile(sender) || !armed || !activeLease ||
+        activeLease.requestId !== String(message && message.requestId || "") ||
+        activeLease.tabId !== sender.tab.id || activeLease.generation !== generation ||
+        !Number.isInteger(message.generation) || message.generation !== generation ||
+        activeLease.validated || Date.now() >= activeLease.grantExpiresAt) {
+      return { ok: false, error: "authorization-revoked-or-expired" };
+    }
+    activeLease.validated = true;
+    return { ok: true, generation: generation, expiresAt: activeLease.grantExpiresAt };
+  }
   async function releaseAuthorization(message, sender) {
     await startupReady;
     continuity();
@@ -382,7 +429,8 @@
         chrome.tabs.get(sender.tab.id)
       ]);
       var values = checks[0], presence = checks[1], activeCalls = checks[2], tab = checks[3];
-      await recordPresenceCheck(presence, "authorization");
+      updatePresenceCheck(presence, "authorization");
+      scheduleObservationPublish();
       if (values.signalLabLock === true || !values.effectifConfig || values.effectifConfig.autoAnswerEnabled !== true) return { ok: false, error: "disabled-or-lab" };
       if (Number(values.effectifConfig.presenceIdleSeconds) !== threshold) {
         disarm("idle-limit-changed-confirm-again");
@@ -397,14 +445,16 @@
       if (consumed.has(key) || !armed || epoch !== generation || Date.now() - started > 1000) return { ok: false, error: "stale-or-used" };
       consumed.add(key);
       if (consumed.size > 1000) { disarm("confirmation-required"); return { ok: false, error: reason }; }
+      var grantExpiresAt = Date.now() + 500;
       activeLease = {
         requestId: requestId, tabId: sender.tab.id, generation: generation,
-        expiresAt: Date.now() + 15000
+        expiresAt: Date.now() + 15000, grantExpiresAt: grantExpiresAt, validated: false
       };
-      return { ok: true, generation: generation, expiresAt: Date.now() + 500, verificationMs: Date.now() - started, state: snapshot() };
+      return { ok: true, generation: generation, expiresAt: grantExpiresAt, verificationMs: Date.now() - started, state: snapshot() };
     } catch (_) {
       // An unavailable browser/storage API rejects this attempt, not the explicit session authorization.
-      recordPresenceCheck({ state: "unavailable", error: "authorization-api-error" }, "authorization-exception").catch(function () {});
+      updatePresenceCheck({ state: "unavailable", error: "authorization-api-error" }, "authorization-exception");
+      scheduleObservationPublish();
       return { ok: false, error: "authorization-verification-unavailable", state: snapshot() };
     }
     finally { busy = false; }
@@ -447,7 +497,7 @@
         disarm("idle-limit-changed-confirm-again"); return;
       }
       var presence = await idleState(seconds);
-      await recordPresenceCheck(presence, "session-restore");
+      updatePresenceCheck(presence, "session-restore");
       if (presence.state === "idle" || presence.state === "locked") {
         disarm(presence.state === "idle" ? "idle-confirm-again" : "locked-confirm-again");
         return;
@@ -476,7 +526,7 @@
       lastContinuityAt = Date.now();
       consumed.clear();
       activeLease = null;
-      await publish();
+      scheduleObservationPublish();
     } catch (_) {
       armed = false;
       reason = "presence-verification-pending";
@@ -537,6 +587,7 @@
         return message.type === "SIGNAL_PROFILE_WIDGET_STATUS" ? handleQuickWidgetMessage(message, sender) :
           policyOperation(function () { return handleQuickWidgetMessage(message, sender); });
       }
+      if (message.type === "SIGNAL_PRESENCE_VALIDATE") return validateAuthorization(message, sender);
       if (message.type === "SIGNAL_PRESENCE_RELEASE") return releaseAuthorization(message, sender);
       if (message.type === "SIGNAL_PRESENCE_AUTHORIZE") return authorize(message, sender);
       if (message.type === "SIGNAL_PRESENCE_END" && profile(sender)) return { ok: true, state: disarm("session-ended-confirm-again") };
