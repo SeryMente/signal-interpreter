@@ -265,67 +265,118 @@
   function proofMatches(value,row,stream){
     return value?.schema===1&&value.streamId===stream&&value.sequence===row.sequence&&validEventId(row.id)&&value.eventId===row.id&&value.eventTimestamp===row.timestamp&&typeof value.batchId==="string"&&!!value.batchId&&typeof value.fileId==="string"&&!!value.fileId&&validDigest(value.sha256);
   }
-  // Retire event and its proof atomically, never touching current ring or newer rows.
-  // A stale ring snapshot is conservative while the single writer advances sequence.
-  async function deleteVerifiedEvents(fence,cutoff,limit,byTime){
-    if(fence.maxSequence<=0||limit<=0)return {deleted:0,deferred:0};
-    var db=await open(),tx=db.transaction(["events","metadata"],"readwrite"),done=transactionDone(tx),store=tx.objectStore("events"),meta=tx.objectStore("metadata"),deleted=0,deferred=0;
-    done.catch(function(){});
-    var request=byTime?store.index("timestamp").openCursor(IDBKeyRange.upperBound(cutoff,true)):store.openCursor(IDBKeyRange.upperBound(fence.maxSequence));
+  // Keep each events/metadata write transaction bounded. Maintenance is hourly;
+  // the 128-row chunk is a measured candidate, not a latency SLA. The snapshot
+  // of the ring's lower fence stays conservative while the recorder advances.
+  // Re-read only the unfinished-incident journal between chunks. A new journal
+  // can narrow the cutoff, never expand it within a maintenance pass.
+  var RETENTION_CHUNK_ROWS=128,pruneFlight=null;
+  async function narrowIncidentProtection(fence){
     try{
+      var journal=(await chrome.storage.local.get(["siMissedCallJournalV1"])).siMissedCallJournalV1;
+      if(journal&&(!journal.notices||journal.schema!==1))throw Error("invalid-missed-call-journal");
+      for(var n of Object.values(journal?.notices||{})){
+        if(n.confirmed&&!n.archiveReceipt){
+          var times=[Date.parse(n.firstObservedAt),Date.parse(n.payload?.contextWindowStartAt)];
+          for(var time of times)if(Number.isFinite(time)){
+            var start=new Date(time-120000).toISOString();if(start<fence.protect)fence.protect=start;
+          }
+        }
+      }
+      return true;
+    }catch(_){fence.maxSequence=0;fence.status="JOURNAL_UNKNOWN";return false;}
+  }
+  async function deleteVerifiedChunk(fence,cutoff,limit,byTime,resume){
+    var result={deleted:0,deferred:0,examined:0,resume:resume,more:false};
+    if(fence.maxSequence<=0||limit<=0)return result;
+    var upper=byTime?cutoff:fence.maxSequence;
+    if(resume&&(byTime?indexedDB.cmp(resume.key,upper)>=0:indexedDB.cmp(resume.primary,upper)>=0))return result;
+    var range=resume?IDBKeyRange.bound(byTime?resume.key:resume.primary,upper,!byTime,byTime):IDBKeyRange.upperBound(upper,byTime);
+    var db=await open(),tx=db.transaction(["events","metadata"],"readwrite"),done=transactionDone(tx),store=tx.objectStore("events"),meta=tx.objectStore("metadata");
+    done.catch(function(){});
+    try{
+      var request=byTime?store.index("timestamp").openCursor(range):store.openCursor(range);
       await new Promise(function(resolve,reject){
         request.onerror=function(){reject(request.error||Error("retention-cursor-failed"));};
         request.onsuccess=function(){
-          var cursor=request.result;if(!cursor||deleted>=limit){resolve();return;}
+          var cursor=request.result;if(!cursor){resolve();return;}
+          // Inclusive timestamp boundary; use primary key to resume within ties.
+          // Previously deleted rows need not still exist for continuePrimaryKey.
+          if(byTime&&resume&&indexedDB.cmp(cursor.key,resume.key)===0){
+            var order=indexedDB.cmp(cursor.primaryKey,resume.primary);
+            if(order<0){cursor.continuePrimaryKey(resume.key,resume.primary);return;}
+            if(order===0){cursor.continue();return;}
+          }
           var row=cursor.value;
-          if(!Number.isSafeInteger(row?.sequence)||row.sequence<=0||row.sequence>fence.maxSequence||(cutoff&&!(row.timestamp<cutoff))){cursor.continue();return;}
+          result.examined++;result.resume={key:cursor.key,primary:cursor.primaryKey};
+          function next(){
+            if(result.deleted>=limit||result.examined>=RETENTION_CHUNK_ROWS){
+              result.more=result.deleted<limit;resolve();
+            }else cursor.continue();
+          }
+          if(!Number.isSafeInteger(row?.sequence)||row.sequence<=0||row.sequence>fence.maxSequence||(cutoff&&!(row.timestamp<cutoff))){next();return;}
           var key=retentionProofKey(fence.stream,row.sequence),p=meta.get(key);
           p.onerror=function(){reject(p.error||Error("retention-proof-read-failed"));};
           p.onsuccess=function(){
-            try{if(proofMatches(p.result?.value,row,fence.stream)){cursor.delete();meta.delete(key);deleted++;}else{deferred++;}cursor.continue();}
+            try{if(proofMatches(p.result?.value,row,fence.stream)){cursor.delete();meta.delete(key);result.deleted++;}else result.deferred++;next();}
             catch(error){reject(error);}
           };
         };
       });
-      await done;return {deleted:deleted,deferred:deferred};
+      await done;return result;
     }catch(error){try{tx.abort()}catch(_){}await done.catch(function(){});throw error;}
   }
-  async function prune(options) {
-    options = options || {};
-    var days = Math.max(7, Number(options.retentionDays) || 180);
-    var cutoff = new Date(Date.now() - days * 86400000).toISOString();
-    // Retention is permitted only below the last durable, verified Drive ACK.
-    var fence=await retentionFence(),maxSequence=fence.maxSequence;
-    // Preserve the rolling pre-incident window plus every unfinished dossier.
-    var protect=new Date(Date.now()-600000).toISOString();
-    try{var journal=(await chrome.storage.local.get(["siMissedCallJournalV1"])).siMissedCallJournalV1;
-      if(journal&&(!journal.notices||journal.schema!==1)){maxSequence=0;fence.status="JOURNAL_UNKNOWN";}
-      for(var n of Object.values(journal?.notices||{})){if(n.confirmed&&!n.archiveReceipt){var times=[Date.parse(n.firstObservedAt),Date.parse(n.payload?.contextWindowStartAt)];for(var time of times){if(Number.isFinite(time)){var start=new Date(time-120000).toISOString();if(start<protect)protect=start;}}}}
-    }catch(_){maxSequence=0;fence.status="JOURNAL_UNKNOWN";}
-    if(cutoff>protect)cutoff=protect;
-    fence.maxSequence=maxSequence;
+  async function deleteVerifiedEvents(fence,cutoff,limit,byTime){
+    var deleted=0,deferred=0,resume=null,first=true;
+    while(fence.maxSequence>0&&deleted<limit){
+      if(!first&&!(await narrowIncidentProtection(fence)))break;
+      first=false;
+      var guardedCutoff=cutoff<fence.protect?cutoff:fence.protect;
+      var batch=await deleteVerifiedChunk(fence,guardedCutoff,limit-deleted,byTime,resume);
+      deleted+=batch.deleted;deferred+=batch.deferred;
+      if(!batch.more||!batch.examined)break;
+      resume=batch.resume;
+      // transactionDone has released the write locks before the next journal
+      // read and transaction. Already queued ingestion may run between chunks.
+    }
+    return {deleted:deleted,deferred:deferred};
+  }
+  async function pruneInternal(options) {
+    options=options||{};
+    var days=Math.max(7,Number(options.retentionDays)||180);
+    var cutoff=new Date(Date.now()-days*86400000).toISOString();
+    var fence=await retentionFence();
+    fence.protect=new Date(Date.now()-600000).toISOString();
+    await narrowIncidentProtection(fence);
+    if(cutoff>fence.protect)cutoff=fence.protect;
     var expired=await deleteVerifiedEvents(fence,cutoff,Number.MAX_SAFE_INTEGER,true);
-    var expiredEvents=expired.deleted;
-    var expiredSnapshots = await deleteBefore("snapshots", "capturedAt", cutoff);
-    var expiredSignalSegments = await deleteBefore("signalSegments", "timestamp", cutoff);
+    if(cutoff>fence.protect)cutoff=fence.protect;
+    var expiredSnapshots=await deleteBefore("snapshots","capturedAt",cutoff);
+    var expiredSignalSegments=await deleteBefore("signalSegments","timestamp",cutoff);
     var total=await count("events"),excess=Math.max(0,total-Math.max(1000,Number(options.maxEvents)||250000));
-    var trimmed=await deleteVerifiedEvents(fence,protect,excess,false);
-    var excessEvents=trimmed.deleted;
-    var excessSignalSegments = await trimSignalSegments(options.maxSignalSegments || 100000);
+    if(excess&&fence.maxSequence>0)await narrowIncidentProtection(fence);
+    var trimmed=await deleteVerifiedEvents(fence,fence.protect,excess,false);
+    var excessSignalSegments=await trimSignalSegments(options.maxSignalSegments||100000);
     return {
-      cutoff: cutoff,
-      retentionAckedSequence: maxSequence,
-      retentionRemoteCursor: fence.ack,
-      retentionFenceStatus: fence.status,
-      retentionFirstRingSequence: fence.firstRingSequence,
-      retentionDeferredExpired: expired.deferred,
-      retentionDeferredExcess: trimmed.deferred,
-      expiredEvents: expiredEvents,
-      expiredSnapshots: expiredSnapshots,
-      expiredSignalSegments: expiredSignalSegments,
-      excessEvents: excessEvents,
-      excessSignalSegments: excessSignalSegments
+      cutoff:cutoff,
+      retentionAckedSequence:fence.maxSequence,
+      retentionRemoteCursor:fence.ack,
+      retentionFenceStatus:fence.status,
+      retentionFirstRingSequence:fence.firstRingSequence,
+      retentionDeferredExpired:expired.deferred,
+      retentionDeferredExcess:trimmed.deferred,
+      expiredEvents:expired.deleted,
+      expiredSnapshots:expiredSnapshots,
+      expiredSignalSegments:expiredSignalSegments,
+      excessEvents:trimmed.deleted,
+      excessSignalSegments:excessSignalSegments
     };
+  }
+  function prune(options){
+    if(pruneFlight)return pruneFlight;
+    var run=pruneInternal(options);pruneFlight=run;
+    run.finally(function(){if(pruneFlight===run)pruneFlight=null;}).catch(function(){});
+    return run;
   }
   async function stats() {
     var results = await Promise.all([
