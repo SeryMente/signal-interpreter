@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
+          ref: e7d755cdac90359342932755f83af49953d01595
           fetch-depth: 0
           persist-credentials: false
       - name: Validate scope and reversibility without integrating
@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           base=ca8f98237ef9e013fbb110382668a7b9c76e68ab
-          head=808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
+          head=e7d755cdac90359342932755f83af49953d01595
           test "$(git rev-parse HEAD)" = "$head"
           git merge-base --is-ancestor "$base" "$head"
           git diff --name-only "$base" "$head" > "$RUNNER_TEMP/actual-paths"
