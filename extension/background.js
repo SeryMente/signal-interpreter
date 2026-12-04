@@ -1296,6 +1296,48 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   function inferEventPhase(action){var a=String(action||"");if(/_REQUESTED$|_QUEUED$/.test(a))return"start";if(/_STARTED$|_CONNECTED$|_SENT$/.test(a))return"started";if(/_COMPLETED$|_UPDATED$|_PERSISTED$|_ACCEPTED$/.test(a))return"completed";if(/_ERROR$|_FAILED$/.test(a))return"error";if(/_REJECTED$|_BLOCKED$/.test(a))return"blocked";if(/_TIMEOUT$/.test(a))return"timeout";if(/_ABORTED$/.test(a))return"aborted";return"event"}
   function inferEventOutcome(action,level){var a=String(action||"");if(level==="error"||/_ERROR$|_FAILED$/.test(a))return"error";if(/_REJECTED$|_BLOCKED$/.test(a))return"blocked";if(/_TIMEOUT$/.test(a))return"timeout";if(/_ACCEPTED$|_COMPLETED$|_PERSISTED$|_UPDATED$|_STARTED$|_CONNECTED$/.test(a))return"success";return"observed"}
   function inferEventCategory(action){var a=String(action||"");if(/^SIGNAL_/.test(a)){if(/CAPTION/.test(a))return"LIVE_CAPTION";if(/UIA/.test(a))return"UIA";if(/BRIDGE/.test(a))return"BRIDGE";if(/SESSION/.test(a))return"SESSION";if(/DIALOGUE/.test(a))return"DIALOGUE";if(/AUDIO/.test(a))return"CAPTURE";if(/PERSIST|SEGMENT/.test(a))return"STORAGE";if(/CONSOLE|LIVE_/.test(a))return"UI";return"SIGNAL"}if(/NETWORK|PORTAL|PLATFORM_SURFACE|PLATFORM_URL|PLATFORM_OFFICIAL_SYNC|PLATFORM_MIRROR/.test(a))return"PORTAL";if(/EXCHANGE/.test(a))return"BILLING";if(/TRANSCRIPTION/.test(a))return"TRANSCRIPT";if(/CALL|MISSED/.test(a))return"SESSION";if(/SOUND/.test(a))return"SOUND";return"RUNTIME"}
+  // Ring custody metadata uses the existing storage read/write. It classifies
+  // only events written under this contract; legacy entries are never assumed durable.
+  function readRingCustody(raw,ring){
+    var seqs=ring.map(function(e){return e&&e.sequence}),last=seqs.length?seqs[seqs.length-1]:0,known=new Set(seqs);
+    var ordered=seqs.every(function(n,i){return Number.isSafeInteger(n)&&n>0&&(!i||n>seqs[i-1])});
+    var valid=ordered&&raw&&raw.schema===1&&raw.throughSequence===last&&
+      (raw.trackedFromSequence===null||Number.isSafeInteger(raw.trackedFromSequence)&&raw.trackedFromSequence>0&&raw.trackedFromSequence<=last)&&
+      Array.isArray(raw.ringOnly)&&raw.ringOnly.length<=500&&new Set(raw.ringOnly).size===raw.ringOnly.length&&
+      raw.ringOnly.every(function(n){return Number.isSafeInteger(n)&&known.has(n)&&raw.trackedFromSequence!==null&&n>=raw.trackedFromSequence})&&
+      Number.isSafeInteger(raw.blockedCount)&&raw.blockedCount>=0;
+    return {schema:1,ordered:ordered,trackedFromSequence:valid?raw.trackedFromSequence:null,throughSequence:last,
+      ringOnly:valid?raw.ringOnly.slice():[],blockedCount:valid?raw.blockedCount:0,
+      lastBlockedSequence:valid&&Number.isSafeInteger(raw.lastBlockedSequence)?raw.lastBlockedSequence:null,
+      lastBlockedAt:valid&&typeof raw.lastBlockedAt==="string"?raw.lastBlockedAt:null};
+  }
+  function ringCustodyRecord(custody,state){
+    return {schema:1,trackedFromSequence:custody.trackedFromSequence,throughSequence:custody.throughSequence,
+      ringOnly:custody.ringOnly,blockedCount:custody.blockedCount,lastBlockedSequence:custody.lastBlockedSequence,
+      lastBlockedAt:custody.lastBlockedAt,state:state};
+  }
+  async function prepareRingEviction(custody,ring){
+    if(ring.length<500&&custody.ordered)return;
+    // Never overwrite the only known copy, and never infer remote membership from a cursor.
+    // A legacy/uncertain oldest row must have an exact durable DB copy before eviction.
+    var oldest=ring[0],seq=oldest&&oldest.sequence;
+    try{
+      if(!custody.ordered||ring.length>500||!Number.isSafeInteger(seq)||seq<=0)throw Error("ring-custody-invalid");
+      if(custody.trackedFromSequence===null||seq<custody.trackedFromSequence||custody.ringOnly.includes(seq)){
+        var repaired=await KhoraTelemetryDB.ensureEventCopy(oldest);
+        if(!repaired||!(repaired.status==="present"||repaired.status==="restored"))throw Error("ring-custody-repair-unverified");
+      }
+      custody.ringOnly=custody.ringOnly.filter(function(n){return n!==seq});
+    }catch(error){
+      custody.blockedCount=Math.min(Number.MAX_SAFE_INTEGER,custody.blockedCount+1);
+      custody.lastBlockedSequence=Number.isSafeInteger(seq)&&seq>0?seq:null;custody.lastBlockedAt=iso();
+      lastCommitTiming=Object.assign({},lastCommitTiming||{},{previousRingSucceeded:false});
+      // On exceptional saturation, keep the old ring and reject the new observation before allocating a sequence.
+      // Failure to persist the degradation record must not be reported as success.
+      try{await chrome.storage.local.set({effectifRingCustodyV1:ringCustodyRecord(custody,"BLOCKED")});}catch(_){}
+      throw Error("ring-custody-eviction-blocked: "+String(error&&error.message||error));
+    }
+  }
   function appendEvent(input, callback) {
     var receivedEpochMs=Date.now(),receivedMonoMs=performance.now(),workerOriginMs=performance.timeOrigin;
     var capturedInput = JSON.parse(JSON.stringify(input || {}));
@@ -1304,7 +1346,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     eventQueue = eventQueue.then(async function () {
       input = capturedInput;
       var queueStartedMonoMs=performance.now();eventQueueOldestMono=receivedMonoMs;
-      var stored = await chrome.storage.local.get(["effectifEvents", "effectifEventSequence", "effectifTelemetryHealth"]);
+      var stored = await chrome.storage.local.get(["effectifEvents", "effectifEventSequence", "effectifTelemetryHealth", "effectifRingCustodyV1"]);
       var storageReadMs=performance.now()-queueStartedMonoMs;
       var localSequence=Number(stored.effectifEventSequence||0),sequenceRecoveryMs=null,sequenceRecoveredAboveLocal=null;
       if(!Number.isSafeInteger(localSequence)||localSequence<0)throw Error("event-sequence-invalid");
@@ -1321,6 +1363,9 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
         sequenceRecoveredAboveLocal=eventSequenceHighWater-localSequence;
         sequenceRecoveryMs=performance.now()-recoveryStarted;
       }
+      var events=Array.isArray(stored.effectifEvents)?stored.effectifEvents:[];
+      var ringCustody=readRingCustody(stored.effectifRingCustodyV1,events);
+      await prepareRingEviction(ringCustody,events);
       var sequence=Math.max(localSequence,eventSequenceHighWater)+1;
       if(!Number.isSafeInteger(sequence))throw Error("event-sequence-overflow");
       eventSequenceHighWater=sequence;
@@ -1355,14 +1400,17 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
         health.lastError = String(dbError);
       }
       var dbWriteMs=performance.now()-dbWriteStarted;
-      var events = Array.isArray(stored.effectifEvents) ? stored.effectifEvents : [];
       events.push(event);
       if (events.length > 500) events = events.slice(-500);
+      if(ringCustody.trackedFromSequence===null)ringCustody.trackedFromSequence=sequence;
+      ringCustody.throughSequence=sequence;
+      if(!dbSucceeded)ringCustody.ringOnly.push(sequence);
+      var custodyState=events.some(function(e){return e.sequence<ringCustody.trackedFromSequence})?"LEGACY_UNVERIFIED":ringCustody.ringOnly.length?"RING_ONLY":"TRACKED";
       var ringWriteStarted=performance.now();
       lastCommitTiming={previousPersistedSequence:sequence,previousDbWriteMs:dbWriteMs,previousDbSucceeded:dbSucceeded,previousRingSucceeded:false};
       await chrome.storage.local.set({
         effectifEvents: events, effectifLastEvent: event, effectifEventSequence: sequence,
-        effectifTelemetryHealth: health
+        effectifTelemetryHealth: health, effectifRingCustodyV1:ringCustodyRecord(ringCustody,custodyState)
       });
       lastCommitTiming.previousRingWriteMs=performance.now()-ringWriteStarted;lastCommitTiming.previousRingSucceeded=true;
       log(event.level, event.action || "EVENT", event.payload);
@@ -3582,7 +3630,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
           observedTabUrl: String(sender.tab.url || "").replace(/\?.*$/, "").slice(0, 500)
         });
       }
-      appendEvent(event, function () { sendResponse({ ok: true }); });
+      appendEvent(event, function (persisted) { sendResponse(persisted?{ok:true}:{ok:false,reasonCode:"observation-write-failed"}); });
       if (event.action === "PLATFORM_SESSION_STARTED" || event.action === "PLATFORM_SESSION_ENDED") handleSession(event);
       if (event.action === "AVAILABILITY_STATE") {
         var eventTabId = sender.tab && sender.tab.id;

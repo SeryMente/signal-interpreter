@@ -58,6 +58,20 @@
     await transactionDone(tx);
     return value;
   }
+  // Atomic check/add: never overwrite a conflicting event at the same sequence.
+  async function ensureEventCopy(value) {
+    if(!value||!Number.isSafeInteger(value.sequence)||value.sequence<=0)throw Error("invalid-ring-event");
+    var db=await open(),tx=db.transaction("events","readwrite"),done=transactionDone(tx),store=tx.objectStore("events");
+    done.catch(function(){});
+    try{
+      var existing=await requestPromise(store.get(value.sequence));
+      if(existing!==undefined&&existing!==null){
+        if(JSON.stringify(existing)!==JSON.stringify(value))throw Error("ring-event-identity-conflict");
+        await done;return {status:"present"};
+      }
+      await requestPromise(store.add(value));await done;return {status:"restored"};
+    }catch(error){try{tx.abort()}catch(_){}await done.catch(function(){});throw error;}
+  }
   async function putMany(storeName, values) {
     if (!values || !values.length) return 0;
     var db = await open();
@@ -287,6 +301,7 @@
     getEventsAfter: getEventsAfter,
     getIncidentWindow: getIncidentWindow,
     getEventBySequence: getEventBySequence,
+    ensureEventCopy: ensureEventCopy,
     getMetadata: getMetadata,
     putSnapshot: function (snapshot) { return put("snapshots", snapshot); },
     getSnapshots: function () { return getAll("snapshots"); },
