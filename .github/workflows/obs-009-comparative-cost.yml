@@ -14,12 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6315f686c8ec9eead08bf4b7fbf5b307b2939f18
+          ref: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
           path: base
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
+          ref: e7d755cdac90359342932755f83af49953d01595
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -28,8 +28,8 @@ jobs:
       - name: Verify exact revisions
         shell: pwsh
         run: |
-          if ((git -C base rev-parse HEAD) -ne '6315f686c8ec9eead08bf4b7fbf5b307b2939f18') { throw 'wrong base' }
-          if ((git -C candidate rev-parse HEAD) -ne '808afd75ea5a852bbf57e18fb7f72dd9968ad0e4') { throw 'wrong candidate' }
+          if ((git -C base rev-parse HEAD) -ne '808afd75ea5a852bbf57e18fb7f72dd9968ad0e4') { throw 'wrong base' }
+          if ((git -C candidate rev-parse HEAD) -ne 'e7d755cdac90359342932755f83af49953d01595') { throw 'wrong candidate' }
           foreach ($repo in @('base','candidate')) {
             $items = (Get-Content "$repo/payload-sha256.json" -Raw | ConvertFrom-Json).files
             foreach ($item in $items) {
@@ -76,15 +76,15 @@ jobs:
                for(let i=0;i<rows.length;i+=200){const t=performance.now();await db.putEvents(rows.slice(i,i+200));insertion.push(performance.now()-t)}
                const setupMs=performance.now()-t0;
                const proofTimes=[];let proofRows=0;
-               if(mode==='candidate'){for(let i=spec.legacy;i<rows.length;i+=200){const t=performance.now(),r=await proof(rows.slice(i,i+200),'batch-'+rep+'-'+i);proofTimes.push(performance.now()-t);proofRows+=r.recorded;}}
+               {for(let i=spec.legacy;i<rows.length;i+=200){const t=performance.now(),r=await proof(rows.slice(i,i+200),'batch-'+rep+'-'+i);proofTimes.push(performance.now()-t);proofRows+=r.recorded;}}
                const writes=[];for(let i=0;i<30;i++){let x={sequence:spec.n+i+1,id:'warm-'+i,timestamp:recent,action:'FIXTURE'};let t=performance.now();await db.putEvent(x);writes.push(performance.now()-t);}
                calls.read=0;txCounts={readwrite:0,readonly:0};blockDurations=[];writer=null;writerWait=null;writerStart=null;newRow={sequence:spec.n+100,id:'concurrent',timestamp:recent,action:'FIXTURE'};
                capture=true;const start=performance.now();const p=await db.prune({retentionDays:7,maxEvents:250000});const pruneMs=performance.now()-start;
                if(writer)await writer;capture=false;
                const survivors=await db.getEvents();const oldRows=survivors.filter(x=>x.sequence<=spec.n-spec.ring).length;
                if(!survivors.some(x=>x.sequence===spec.n)||!survivors.some(x=>x.sequence===newRow.sequence))throw Error('ring/concurrent writer lost');
-               if(mode==='candidate'&&oldRows!==spec.legacy)throw Error('candidate legacy custody violated '+oldRows);
-               if(mode==='base'&&oldRows!==0)throw Error('baseline expected historical cursor-only deletion '+oldRows);
+               if(oldRows!==spec.legacy)throw Error('legacy custody violated '+oldRows);
+               if(p.expiredEvents!==spec.n-spec.ring-spec.legacy||p.retentionDeferredExpired!==spec.legacy)throw Error('retention counts mismatch');
                result.push({profile:spec.name,rep:rep+1,setupMs,insertBatchMs:dist(insertion),singleWriteMs:dist(writes),proofBatchMs:proofTimes.length?dist(proofTimes):null,proofRows,pruneMs,concurrentWriteWaitMs:writerWait,transactionMs:dist(blockDurations),transactions:txCounts,storageReads:calls.read,expired:p.expiredEvents,deferred:p.retentionDeferredExpired??null,oldRowsRetained:oldRows,unsafeLegacyDeleted:spec.legacy-oldRows,fixtureInputBytes:new TextEncoder().encode(JSON.stringify(rows)).length});
              }
            }
@@ -107,8 +107,22 @@ jobs:
            clearTimeout(timer);child.kill();server.close();return out;
           }
           const results=[];
-          for(const mode of ['base','candidate']){const r=await run(mode);results.push(r);console.log('OBS14_BENCH='+JSON.stringify(r));if(!r.ok){process.exitCode=1;break;}}
-          console.log('OBS14_COMPARISON='+JSON.stringify({profiles:3,replications:3,measurement:'real IndexedDB, isolated synthetic, baseline not equivalent for legacy disposition',absoluteCostBudget:'UNKNOWN; no operational budget or audio certification',results:results.map(r=>({mode:r.mode,ok:r.ok,profiles:r.results?.length}))}));
+          for(const mode of ['base','candidate']){const r=await run(mode);results.push(r);console.log('OBS15_BENCH='+JSON.stringify(r));if(!r.ok){process.exitCode=1;break;}}
+          const base=results.find(r=>r.mode==='base'),candidate=results.find(r=>r.mode==='candidate');
+          if(base?.ok&&candidate?.ok){
+            const summaries=['ordinary','burst','legacy-pressure'].map(profile=>{
+              const a=base.results.filter(r=>r.profile===profile),b=candidate.results.filter(r=>r.profile===profile);
+              const med=rows=>rows.map(x=>x.concurrentWriteWaitMs).sort((x,y)=>x-y)[1];
+              const before=med(a),after=med(b),equivalent=a.every((r,i)=>r.expired===b[i].expired&&r.deferred===b[i].deferred&&r.oldRowsRetained===b[i].oldRowsRetained&&r.unsafeLegacyDeleted===0&&b[i].unsafeLegacyDeleted===0);
+              return {profile,beforeMs:before,afterMs:after,reductionPct:before>0?100*(before-after)/before:null,equivalent};
+            });
+            // Comparative decision declared before running: preserve disposition,
+            // reduce median concurrent writer wait at least 75% under burst/legacy;
+            // ordinary wait must not increase. No absolute operational SLA.
+            const pass=summaries.every(x=>x.equivalent&&(x.profile==='ordinary'?x.afterMs<=x.beforeMs:x.reductionPct>=75));
+            console.log('OBS15_COMPARISON='+JSON.stringify({profiles:3,replications:3,decision:pass?'PASS_COMPARATIVE':'FAIL_COMPARATIVE',summaries,absoluteCostBudget:'UNKNOWN; no operational budget or audio certification'}));
+            if(!pass)process.exitCode=1;
+          }else{process.exitCode=1;}
           '@
           $file = Join-Path $env:RUNNER_TEMP 'obs14-benchmark.mjs'
           [IO.File]::WriteAllText($file,$source,[Text.UTF8Encoding]::new($false))
