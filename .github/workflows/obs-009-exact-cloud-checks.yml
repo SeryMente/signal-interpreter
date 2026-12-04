@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cbe3fd7e7a5bd320a2ae6d8b12590b1f969c1c16
+          ref: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
           persist-credentials: false
           fetch-depth: 1
       - uses: actions/setup-node@v4
@@ -24,8 +24,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne 'cbe3fd7e7a5bd320a2ae6d8b12590b1f969c1c16') { throw 'Unexpected checkout SHA' }
-          if ((Get-FileHash payload-sha256.json).Hash.ToLowerInvariant() -ne '801510d83fe369e4dd0274fda4e9d8cfc42b6a8e5f4510b7763897448e6c7319') { throw 'Inventory hash mismatch' }
+          if ((git rev-parse HEAD) -ne '808afd75ea5a852bbf57e18fb7f72dd9968ad0e4') { throw 'Unexpected checkout SHA' }
+          if ((Get-FileHash payload-sha256.json).Hash.ToLowerInvariant() -ne '2546d7482b3b1ae4f5029fcd59f112a3564fbd2a669bfb3df62d3692cc0eb4fa') { throw 'Inventory hash mismatch' }
           $entries = (Get-Content payload-sha256.json -Raw | ConvertFrom-Json).files
           if ($entries.Count -ne 61) { throw 'Inventory count mismatch' }
           foreach ($entry in $entries) {
@@ -127,7 +127,7 @@ jobs:
           # separate materialization, not an exemption for tracked obsolete files.
           $residue = @('extension/live-caption-overlay.js','extension/live-caption-core.js','extension/live-caption-bridge.js','extension/manifest.json','extension/native/SignalInterpreter.CaptionHost.cs','.github/workflows/native-caption-host.yml') | Where-Object { Test-Path -LiteralPath $_ }
           if ($residue.Count -gt 0) { Write-Output ('FULL_TREE_RESIDUE=FAIL '+($residue -join ', ')); $failed++ } else { Write-Output 'FULL_TREE_RESIDUE=PASS' }
-          "Product SHA: cbe3fd7e7a5bd320a2ae6d8b12590b1f969c1c16; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
+          "Product SHA: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
           if ($failed -ne 0) { exit 1 }
       - name: Real IndexedDB retention and ring-fence tests in headless Chromium
         if: always()
@@ -176,6 +176,7 @@ jobs:
            check((await db.getMetadata(key(1)))===null&&(await db.getMetadata(key(3)))===null,'event and proof deletion atomic');
            await rejects(()=>db.ensureEventCopy(row(1),{knownRingOnly:false}),'ring-legacy-disposition-unverified');
            check(!(await db.getEventBySequence(1)),'legacy deletion is not resurrected');
+           const legacy=await db.verifyLegacyRingCopies([row(1),row(2),row(4,'mismatch')]);check(legacy.verified===1&&legacy.missing===1&&legacy.conflicts===1,'legacy batch verification is read only and classifies missing or conflicting copies');
            stored.effectifEvents=[row(6),row(7)];stored.effectifEventSequence=7;stored.signalObservationSyncState.ackedSequence=7;
            p=await db.prune({retentionDays:7});
            check(p.expiredEvents===1&&!!await db.getEventBySequence(6),'monotonic fence allows old ring row after rotation');
@@ -188,7 +189,7 @@ jobs:
            await db.putEvent(row(8));await proof([row(8)],'future');stored.signalObservationSyncState.ackedSequence=8;
            p=await db.prune({retentionDays:7});check(!!await db.getEventBySequence(8),'newer than ring floor remains');
            stored.effectifEvents=[row(9)];stored.effectifEventSequence=9;await db.putEvent(row(9));stored.signalObservationSyncState.ackedSequence=9;
-           stored.siMissedCallJournalV1={schema:0};p=await db.prune({retentionDays:7});check(p.expiredEvents===0&&!!await db.getEventBySequence(8),'invalid missed-call journal blocks deletion');
+           stored.siMissedCallJournalV1={schema:0};p=await db.prune({retentionDays:7});check(p.expiredEvents===0&&p.retentionFenceStatus==='JOURNAL_UNKNOWN'&&!!await db.getEventBySequence(8),'invalid missed-call journal blocks deletion');
            stored.siMissedCallJournalV1={schema:1,notices:{}};p=await db.prune({retentionDays:7});check(!await db.getEventBySequence(8),'verified event eligible after valid fence and journal');
            await rejects(()=>proof([row(10)],'invalid',{verified:false}),'retention-proof-invalid');
            check((await db.getMetadata(key(10)))===null,'invalid receipt never persisted');
