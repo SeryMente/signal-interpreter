@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
+          ref: e7d755cdac90359342932755f83af49953d01595
           persist-credentials: false
           fetch-depth: 1
       - uses: actions/setup-node@v4
@@ -24,8 +24,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne '808afd75ea5a852bbf57e18fb7f72dd9968ad0e4') { throw 'Unexpected checkout SHA' }
-          if ((Get-FileHash payload-sha256.json).Hash.ToLowerInvariant() -ne '2546d7482b3b1ae4f5029fcd59f112a3564fbd2a669bfb3df62d3692cc0eb4fa') { throw 'Inventory hash mismatch' }
+          if ((git rev-parse HEAD) -ne 'e7d755cdac90359342932755f83af49953d01595') { throw 'Unexpected checkout SHA' }
+          if ((Get-FileHash payload-sha256.json).Hash.ToLowerInvariant() -ne 'a2c35fb5a98d4097aa8ab10e3a8826014e4a747a8c9eff9d41d19ba87e966622') { throw 'Inventory hash mismatch' }
           $entries = (Get-Content payload-sha256.json -Raw | ConvertFrom-Json).files
           if ($entries.Count -ne 61) { throw 'Inventory count mismatch' }
           foreach ($entry in $entries) {
@@ -127,7 +127,7 @@ jobs:
           # separate materialization, not an exemption for tracked obsolete files.
           $residue = @('extension/live-caption-overlay.js','extension/live-caption-core.js','extension/live-caption-bridge.js','extension/manifest.json','extension/native/SignalInterpreter.CaptionHost.cs','.github/workflows/native-caption-host.yml') | Where-Object { Test-Path -LiteralPath $_ }
           if ($residue.Count -gt 0) { Write-Output ('FULL_TREE_RESIDUE=FAIL '+($residue -join ', ')); $failed++ } else { Write-Output 'FULL_TREE_RESIDUE=PASS' }
-          "Product SHA: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
+          "Product SHA: e7d755cdac90359342932755f83af49953d01595; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
           if ($failed -ne 0) { exit 1 }
       - name: Real IndexedDB retention and ring-fence tests in headless Chromium
         if: always()
@@ -202,6 +202,24 @@ jobs:
            check(p.expiredEvents===0&&p.excessEvents===3&&p.retentionDeferredExcess===1,'capacity retention skips gaps and preserves time policy');
            check((await db.stats()).events===1000&&!!await db.getEventBySequence(2)&&!!await db.getEventBySequence(1003),'capacity trim exact and ring preserved');
            const batch=Array.from({length:200},(_,i)=>row(2000+i,'bench-'+i,recent));t=performance.now();await proof(batch,'bench');let batchMs=performance.now()-t;
+           // A long tied timestamp must resume after skipped and deleted rows without repeats.
+           await db.clear();
+           const many=Array.from({length:460},(_,i)=>row(i+1,'chunk-'+(i+1),i<450?old:recent));
+           await db.putEvents(many);stored.effectifEvents=many.slice(-10);stored.effectifEventSequence=460;stored.signalObservationSyncState.ackedSequence=460;
+           for(let i=0;i<450;i+=100)await proof(many.slice(i,Math.min(i+100,450)).filter(e=>e.sequence%3!==0),'chunk-'+i);
+           const f1=db.prune({retentionDays:7}),f2=db.prune({retentionDays:7});check(f1===f2,'concurrent prune calls coalesce');
+           p=await f1;check(p.expiredEvents===300&&p.retentionDeferredExpired===150,'multi-chunk timestamp ties preserve exact counts');
+           check(JSON.stringify(await seqs())===JSON.stringify(many.filter(e=>e.sequence>450||e.sequence%3===0).map(e=>e.sequence)),'no duplicated or skipped scan positions at timestamp boundaries');
+           check(await db.getMetadata(key(1))===null&&await db.getEventBySequence(3)!==null,'atomic deletion and deferred legacy across chunks');
+           // A newly confirmed unfinished incident appearing between chunks narrows protection.
+           await db.clear();await db.putEvents(many);
+           for(let i=0;i<450;i+=100)await proof(many.slice(i,Math.min(i+100,450)),'journal-'+i);
+           const getOriginal=window.chrome.storage.local.get;let journalReads=0;
+           window.chrome.storage.local.get=async function(keys){if(keys.includes('siMissedCallJournalV1')&&++journalReads===2)stored.siMissedCallJournalV1={schema:1,notices:{fixture:{confirmed:true,firstObservedAt:old}}};return getOriginal(keys)};
+           p=await db.prune({retentionDays:7});window.chrome.storage.local.get=getOriginal;
+           check(p.expiredEvents===128&&!!await db.getEventBySequence(129),'new incident between chunks protects remaining rows');
+           stored.siMissedCallJournalV1={schema:1,notices:{}};p=await db.prune({retentionDays:7});
+           check(p.expiredEvents===322&&(await db.stats()).events===10,'next authorized maintenance resumes safely');
            await fetch('/result',{method:'POST',body:JSON.stringify({ok:true,checks:out,proofMs,batch200Ms:batchMs,engine:navigator.userAgent})});
           }catch(error){await fetch('/result',{method:'POST',body:JSON.stringify({ok:false,checks:out,error:String(error.stack||error)})});}
           })();
