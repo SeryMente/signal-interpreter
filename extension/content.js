@@ -877,7 +877,7 @@
   function scheduleAuthorizationRetry(attemptId, reasonCode) {
     if (!attemptId || !runtimeMarker.active || incomingAttemptId !== attemptId ||
         currentCallId() || !presenceState.armed || !isAutoAnswerReady() ||
-        !["authorization-busy", "authorization-lease-active", "authorization-message-failed"].includes(reasonCode)) return false;
+        !["authorization-busy", "authorization-lease-active", "authorization-message-failed", "authorization-ipc-timeout"].includes(reasonCode)) return false;
     if (authorizationRetryExhausted.has(attemptId)) return false;
     if (authorizationRetryTimers.has(attemptId)) return true;
     var delays = [250, 500, 1000, 2000, 4000, 4000, 4000];
@@ -907,7 +907,7 @@
     });
     return true;
   }
-  function releasePresenceAuthorization(requestId, reason, attemptId) {
+  function releasePresenceAuthorization(requestId, reason, attemptId, cancelGeneration) {
     if (!requestId) return Promise.resolve({ ok: false, error: "missing-request-id" });
     var releaseAttemptId = attemptId || incomingAttemptId || null;
     var reportFailure = function () {
@@ -922,7 +922,8 @@
     try {
       request = chrome.runtime.sendMessage({
         type: "SIGNAL_PRESENCE_RELEASE",
-        requestId: requestId
+        requestId: requestId,
+        ...(Number.isInteger(cancelGeneration) ? {cancelBeforeClick:true,generation:cancelGeneration} : {})
       });
     } catch (_) { return Promise.resolve(reportFailure()); }
     return Promise.resolve(request).then(function (result) {
@@ -940,6 +941,42 @@
       }
       return result;
     }).catch(reportFailure);
+  }
+  // Bound each message wait, not the duration of an offer or server adjudication.
+  // A late reply cannot continue the click path. Raw messages are not cancellable.
+  function boundedAnswerRpc(message, attemptId, generationAtSend) {
+    var limit=400, count=Number(runtimeMarker.answerRpcPending||0);
+    if(count>=2)return Promise.resolve({ok:false,error:"authorization-ipc-quarantined"});
+    var started=performance.now(), authorizing=message.type==="SIGNAL_PRESENCE_AUTHORIZE";
+    runtimeMarker.answerRpcPending=count+1;
+    return new Promise(function(resolve){
+      var finished=false,timer=null,raw;
+      function finish(value){if(finished)return;finished=true;if(timer!==null)clearTimeout(timer);resolve(value);}
+      function expire(){
+        if(finished)return;
+        finish({ok:false,error:"authorization-ipc-timeout"});
+        // Cancel only this exact never-clicked request. If the reply arrives late,
+        // also release any orphan grant; neither callback can click.
+        if(authorizing)releasePresenceAuthorization(message.requestId,"authorization-ipc-timeout",attemptId,generationAtSend);
+      }
+      function decrement(){runtimeMarker.answerRpcPending=Math.max(0,Number(runtimeMarker.answerRpcPending||0)-1);}
+      try{raw=chrome.runtime.sendMessage(message);}catch(_){
+        decrement();finish({ok:false,error:"authorization-message-failed"});return;
+      }
+      timer=setTimeout(expire,limit);
+      Promise.resolve(raw).then(function(result){
+        decrement();
+        if(!finished&&performance.now()-started>=limit)expire();
+        if(finished){if(authorizing&&result&&result.ok===true)releasePresenceAuthorization(message.requestId,"authorization-ipc-late-grant",attemptId);return;}
+        finish(result);
+      },function(){
+        decrement();
+        if(!finished){
+          finish({ok:false,error:"authorization-message-failed"});
+          if(authorizing)releasePresenceAuthorization(message.requestId,"authorization-message-failed",attemptId,generationAtSend);
+        }
+      });
+    });
   }
   async function autoAnswer() {
     var trigger=typeof arguments[0]==="string"?arguments[0]:"unknown";
@@ -1073,6 +1110,10 @@
     var attemptIdForAuthorization = incomingAttemptId;
     if (!runtimeMarker.active || clickedAttempts.has(attemptIdForAuthorization) ||
         pendingAttempts.has(attemptIdForAuthorization) || pendingConnect.has(button)) return;
+    if (Number(runtimeMarker.answerRpcPending||0)>=2) {
+      if(runtimeMarker.answerRpcQuarantineAttempt!==attemptIdForAuthorization){runtimeMarker.answerRpcQuarantineAttempt=attemptIdForAuthorization;emit("AUTO_ANSWER_AUTHORIZATION_BLOCKED",{attemptId:attemptIdForAuthorization,modality:modality,reasonCode:"authorization-ipc-quarantined"},"warn");}
+      return;
+    }
     var fingerprint = safe(incomingText) + "|" + modality;
     pendingAttempts.add(attemptIdForAuthorization);
     pendingConnect.add(button);
@@ -1091,11 +1132,11 @@
     var grant, rpc={}, rpcSendAt=performance.now();
     rpc.rpcBeforeSendMs=rpcSendAt-authorizationStartedAt;
     try {
-      grant = await chrome.runtime.sendMessage({
+      grant = await boundedAnswerRpc({
         type: "SIGNAL_PRESENCE_AUTHORIZE",
         modality: modality,
         requestId: authorizationRequestId
-      });
+      }, attemptIdForAuthorization, presenceState.generation);
     } catch (error) {
       grant = { ok: false, error: "authorization-message-failed" };
     }
@@ -1107,14 +1148,14 @@
     if (leaseGranted) {
       var rpcValidateSent=performance.now();rpc.rpcBetweenMs=rpcValidateSent-rpcAuthReturned;
       try {
-        var validated = await chrome.runtime.sendMessage({
+        var validated = await boundedAnswerRpc({
           type: "SIGNAL_PRESENCE_VALIDATE", requestId: authorizationRequestId, generation: grant.generation
-        });
+        }, attemptIdForAuthorization, grant.generation);
         rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
         if(validated&&validated.obsRpc){for(var k of ["handlerMs","startupMs","workerOriginMs"]){var v=validated.obsRpc[k];if(typeof v==="number"&&Number.isFinite(v)&&v>=0)rpc["rpcValidate"+k[0].toUpperCase()+k.slice(1)]=v;}}
         if (!validated || validated.ok !== true || validated.generation !== grant.generation ||
             validated.expiresAt !== grant.expiresAt) {
-          grant = Object.assign({}, grant, { ok: false, error: "authorization-revoked-before-click" });
+          grant = Object.assign({}, grant, { ok: false, error: validated && ["authorization-ipc-timeout","authorization-ipc-quarantined","authorization-message-failed"].includes(validated.error) ? validated.error : "authorization-revoked-before-click" });
         }
       } catch (_) {
         rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
@@ -1143,7 +1184,7 @@
     if (revokedAuthorizationRequestId === authorizationRequestId) revalidationFailureCodes.push("AUTHORIZATION_REVOKED_IN_TRANSIT");
     if (revalidationFailureCodes.length > 0) {
       var attemptReplaced = incomingAttemptId !== attemptIdForAuthorization;
-      if (leaseGranted) await releasePresenceAuthorization(authorizationRequestId,
+      if (leaseGranted) releasePresenceAuthorization(authorizationRequestId,
         attemptReplaced ? "incoming-attempt-replaced-before-click" : "post-authorization-revalidation-failed",
         attemptIdForAuthorization);
       var authorizationError = grant && grant.error || "post-authorization-revalidation-failed";
@@ -1172,7 +1213,7 @@
     }
     var currentText = normalized(incomingDialog.innerText || incomingDialog.textContent);
     if (!/Audio interpreting/i.test(currentText) || /Video interpreting/i.test(currentText)) {
-      await releasePresenceAuthorization(authorizationRequestId, "dialog-modality-changed-after-authorization", attemptIdForAuthorization);
+      releasePresenceAuthorization(authorizationRequestId, "dialog-modality-changed-after-authorization", attemptIdForAuthorization);
       emit("AUTO_ANSWER_AUTHORIZATION_BLOCKED", {
         attemptId: attemptIdForAuthorization, modality: modality,
         reasonCode: "dialog-modality-changed-after-authorization"
@@ -1180,7 +1221,7 @@
       return;
     }
     if (labSafetyLock) {
-      await releasePresenceAuthorization(authorizationRequestId, "lab-safety-lock-before-click", attemptIdForAuthorization);
+      releasePresenceAuthorization(authorizationRequestId, "lab-safety-lock-before-click", attemptIdForAuthorization);
       emit("AUTO_ANSWER_BLOCKED", {
         attemptId: attemptIdForAuthorization, modality: modality,
         blockedReasons: ["LAB_SAFETY_LOCK_CHANGED_BEFORE_CLICK"]

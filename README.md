@@ -5,13 +5,13 @@
 
 Asistente independiente para interpretación médica en tiempo real sobre Cloud Interpreter.
 
-> **Runtime vigente 0.10.61:** la sección Transcripción informa que la captura está desactivada temporalmente. Se retiraron Live Caption, su host Native Messaging, el puente Windows UI Automation, el laboratorio y el overlay de subtítulos. El visor Historial de transcripción conserva sesiones ya almacenadas y notas manuales, pero no captura audio.
+> **Runtime vigente 0.10.62:** la sección Transcripción informa que la captura está desactivada temporalmente. Se retiraron Live Caption, su host Native Messaging, el puente Windows UI Automation, el laboratorio y el overlay de subtítulos. El visor Historial de transcripción conserva sesiones ya almacenadas y notas manuales, pero no captura audio.
 >
 > El overlay Auto-Answer se muestra en My Profile, Appointments y Statistics únicamente cuando no hay una llamada activa. Tiene un switch dentro del propio panel. El menú Overlays controla el panel Auto-Answer y el overlay de ingresos; Mostrar ambos overlays restaura ambos. El overlay de ingresos sigue limitado a llamadas.
 >
-> Las notas de versiones anteriores que aparecen más abajo son archivo histórico; no describen el runtime activo 0.10.61.
+> Las notas de versiones anteriores que aparecen más abajo son archivo histórico; no describen el runtime activo 0.10.62.
 
-## Uso portable — Windows + Chrome · versión 0.10.61
+## Uso portable — Windows + Chrome · versión 0.10.62
 
 El ZIP de `main` contiene la extensión cargable: `manifest.json` está en la **raíz** de la carpeta extraída, no dentro de `extension/`.
 
@@ -21,11 +21,11 @@ El ZIP de `main` contiene la extensión cargable: `manifest.json` está en la **
 4. Comprueba que Chrome muestra la versión `0.10.53`. El atajo global del micrófono es `Ctrl+Shift+.` (`Ctrl+Shift+Period`); el control del popup funciona también desde la pantalla de espera.
 5. La prueba en vivo corresponde al operador: confirma que Live Caption nativo de Windows/Chrome está activo y verifica los segmentos inglés/español, la continuidad del overlay y el comportamiento de presencia en una sesión controlada. La prueba del protocolo Native Messaging y el recibo `INSTALACION-RESULTADO.json` **no prueban** captions reales ni aceptación de una llamada.
 
-### Prueba local del micrófono · 0.10.61
+### Prueba local del micrófono · 0.10.62
 
 La captura local mediante `getUserMedia()` permanece habilitada para comprobar el dispositivo y su nivel de señal. El mute fail-closed se aplica cuando una pista entra en un emisor WebRTC; la prueba local no se añade a la llamada ni envía audio.
 
-### Protección de micrófono y recuperación de emergencia · 0.10.61
+### Protección de micrófono y recuperación de emergencia · 0.10.62
 
 - El guardián comparte el estado de mute entre reinyecciones y enruta las órdenes a todos los frames de la pestaña.
 - Al entrar en llamada, la activación exige encontrar y verificar una pista WebRTC saliente real; un frame sin pista no invalida otro frame que sí la tenga.
@@ -47,7 +47,7 @@ En My Profile o en la pantalla de espera, abre el popup y pulsa **Probar salida*
 
 ### Transcripción
 
-La captura automática de transcripción permanece desactivada temporalmente en 0.10.61. No se carga Live Caption ni un host Native Messaging de captions y no se adquiere audio para transcribir. El historial almacenado de sesiones y las notas manuales continúan accesibles mediante Historial de transcripción y notas.
+La captura automática de transcripción permanece desactivada temporalmente en 0.10.62. No se carga Live Caption ni un host Native Messaging de captions y no se adquiere audio para transcribir. El historial almacenado de sesiones y las notas manuales continúan accesibles mediante Historial de transcripción y notas.
 
 El relay de observabilidad utiliza su endpoint HTTPS de Vercel y no depende de un host Native Messaging de captions. Las pruebas locales de micrófono, mute y salida acústica son herramientas distintas y permanecen separadas de la transcripción.
 

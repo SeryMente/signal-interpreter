@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "purpose": "OCP SI-AUTO-EXT-013 0.10.61: bounded cold authorization and metaobservability; no remote acceptance change",
+  "purpose": "OCP SI-AUTO-EXT-014 0.10.62: recover stalled content IPC without relaxing final validation",
   "allowedPaths": [
     ".github/sprint-scope.json",
     "INSTALAR.ps1",
@@ -57,8 +57,8 @@
       "manifest.json"
     ],
     "approver": "Interprete (operator)",
-    "approvedAt": "2026-12-04T00:36:47.435Z",
-    "approvalReference": "SI-AUTO-EXT-013/MANDATO-OPERADOR.txt SHA256 28ccc9585bd839f2d1c68979dc4c9d2ac2c7ad6baacca6c5239db72c4474333c; OBS-AUTO-05 PROMPT.txt SHA256 a00eb91345321bdf2311858bb3f81d7920286732f13940430b8d9ecf2f6a40d4; existing Auto grant",
-    "reason": "Repair reproduced internal hang; preserve guard and final revalidation; certify exact scope; no new grant or merge."
+    "approvedAt": "2026-12-04T00:54:43.771Z",
+    "approvalReference": "SI-AUTO-EXT-014/MANDATO-OPERADOR.txt SHA256 7d72d2d35a0cb9d4613a5139102e631adf2b1c172d48150ec0487d251dc13b65; operator PROMPT.txt SHA256 f49fe2f43753a05a921da43b5ad61a4db0d089334f3b07f15d6db26ce4c08421; existing Auto grant",
+    "reason": "Repair reproduced content IPC hang; exact cancellation, final validation, two bounded outstanding answer RPCs; preserve prior candidate and scope."
   }
 }

@@ -534,6 +534,16 @@
     var requestId = String(message && message.requestId || "");
     if (!requestId) return { ok: false, error: "request-id-required" };
     if (activeLease && Date.now() >= activeLease.expiresAt) activeLease = null;
+    if(message.cancelBeforeClick===true){
+      if(!profile(sender)||!armed||!Number.isInteger(message.generation)||message.generation!==generation)
+        return {ok:false,error:"authorization-cancel-ineligible"};
+      // A release can overtake a delayed AUTHORIZE. Tombstone only the exact
+      // sender/request in the same generation; a different lease is untouched.
+      consumed.add(sender.tab.id+":"+requestId);
+      if(consumed.size>1000){disarm("confirmation-required");return {ok:false,error:reason};}
+      if(!activeLease||activeLease.requestId!==requestId||activeLease.tabId!==sender.tab.id)
+        return {ok:true,released:false,cancelled:true,reason:"authorization-request-cancelled"};
+    }
     if (!activeLease) return { ok: true, released: false, reason: "no-active-lease" };
     if (activeLease.requestId !== requestId || activeLease.tabId !== sender.tab.id) {
       return { ok: false, error: "lease-mismatch" };
@@ -560,6 +570,7 @@
     busy = true; coldAuthTabId = sender.tab.id;
     try {
       var epoch = generation, revision = prepareRevision, started = Date.now();
+      if(consumed.has(sender.tab.id+":"+requestId))return {ok:false,error:"stale-or-used",state:snapshot()};
       var prepared = preparedFor(sender);
       if(prepared)preflightStats.hits++;else preflightStats.misses++;
       if (!prepared) {

@@ -121,7 +121,7 @@ function prepareHarness(options={}){
     isAuthorizedProfileUrl:s=>s===profile||s===profile+"/",
     hotloadSnapshotBlocked:s=>!s||s.blocked===true,
     readHotloadSafetySnapshot:async()=>({blocked:options.active===true||(options.race===true&&reads>0)}),
-    chrome:{runtime:{id:"extension-id",getManifest:()=>({version:"0.10.61"})},
+    chrome:{runtime:{id:"extension-id",getManifest:()=>({version:"0.10.62"})},
       storage:{local:{get:async()=>({effectifConfig:{autoAnswerEnabled:true},signalLabLock:options.lab===true})}},
       tabs:{query:async()=>{reads++;return options.pendingCall?[tab,{id:8,pendingUrl:origin+"/call/test"}]:[tab]}}},
     record(){},
@@ -148,14 +148,14 @@ let concurrent=prepareHarness({hold:true});const f1=concurrent.ctx.prepareAutoAn
 await new Promise(r=>setImmediate(r));concurrent.release();await f1;assert.equal(concurrent.counts().injections,1);
 const probeCtx=vm.createContext({URL,Date,window:{},location:{href:profile}});
 vm.runInContext("this.probe="+warm.ctx.probePreparedProfile.toString(),probeCtx);
-assert.equal(probeCtx.probe(origin,profilePath,"extension-id","0.10.61","nonce").status,"missing");
+assert.equal(probeCtx.probe(origin,profilePath,"extension-id","0.10.62","nonce").status,"missing");
 assert.equal(probeCtx.window.__SIGNAL_INTERPRETER_PROFILE_PREWARM__.nonce,"nonce");
 probeCtx.location.href=origin+"/call/race";
-assert.equal(probeCtx.probe(origin,profilePath,"extension-id","0.10.61","nonce").status,"route-invalid");
-const token={origin,profilePath,extensionId:"extension-id",version:"0.10.61",nonce:"nonce",expiresAt:Date.now()+5000};
+assert.equal(probeCtx.probe(origin,profilePath,"extension-id","0.10.62","nonce").status,"route-invalid");
+const token={origin,profilePath,extensionId:"extension-id",version:"0.10.62",nonce:"nonce",expiresAt:Date.now()+5000};
 function guardedBoot(url,permit){
  const w={__SIGNAL_INTERPRETER_PROFILE_PREWARM__:permit};let touched=0;
- const ctx={URL,Date,location:{href:url},window:w,chrome:{runtime:{id:"extension-id",getManifest:()=>({version:"0.10.61"})}},
+ const ctx={URL,Date,location:{href:url},window:w,chrome:{runtime:{id:"extension-id",getManifest:()=>({version:"0.10.62"})}},
    document:{querySelectorAll:()=>{touched++;return []},getElementById:()=>null},deactivateForHotload(){}};
  vm.runInNewContext("(function(){\n"+bootstrap+"\n}).call(this);",ctx);
  return {w,touched};

@@ -40,7 +40,7 @@ const offscreen=read("extension/offscreen.js");
 const micGuard=read("extension/mic-guard-main.js");
 
 assert.equal(manifest.name,"Signal Interpreter");
-assert.equal(manifest.version,"0.10.61");
+assert.equal(manifest.version,"0.10.62");
 assert.equal(manifest.permissions.includes("nativeMessaging"),false);
 assert.equal(manifest.background.service_worker,"extension/action-router.js");
 assert.equal(Object.hasOwn(manifest.action,"default_popup"),false);
@@ -67,11 +67,11 @@ for(const entry of inventory.files){
   assert.ok(exists(entry.path),"missing payload "+entry.path);
   assert.equal(sha(fs.readFileSync(full)),entry.sha256.toUpperCase(),"hash mismatch "+entry.path);
 }
-assert.ok(installer.includes("'0.10.61'"));
+assert.ok(installer.includes("'0.10.62'"));
 assert.ok(installer.includes("signal-interpreter-payload-sha256/v1"));
 assert.ok(installer.includes("Get-FileHash"));
 assert.ok(!/Invoke-WebRequest|Invoke-RestMethod|nativeMessaging|CaptionHost|Register-Native/i.test(installer));
-assert.ok(probar.includes("'0.10.61'"));
+assert.ok(probar.includes("'0.10.62'"));
 assert.ok(probar.includes("Get-FileHash"));
 assert.ok(exists("PREPARAR-Y-CARGAR.cmd"));
 
