@@ -140,24 +140,28 @@ function startContent(win,doc,chrome){
   function send(payload){
     const msg={type:"SI_MC_REPORT_V1",report:{...payload,reportId:marker.pageId+"-"+(++seq),pageId:marker.pageId,screen:screen(win.location.href),revision:REV,observedAt:now(),monotonicMs:Math.round(win.performance.now()*1000)/1000,online:win.navigator.onLine,visibility:doc.visibilityState,mutationActive:!!observer,pollActive:!!interval,pollGapMs,sendFailures,mainRuntimeActive:win.__SIGNAL_INTERPRETER_CLOUD_RUNTIME__?.active===true}};
     // Serial durable acknowledgement; retry failed positive evidence without changing its ID.
-    const positive=Array.isArray(payload.notices)&&payload.notices.length>0,storageKey=OUTBOX+msg.report.reportId;
+    const positive=Array.isArray(payload.notices)&&payload.notices.length>0,storageKey=OUTBOX+msg.report.reportId,measure=payload.method==="watchdog",enqueuedAt=measure?win.performance.now():0;
     if(!positive&&payload.status!=="DISPATCH"&&queued>1){sendFailures++;return Promise.resolve({ok:false,coalesced:true});}
     const staged=positive?chrome.storage.local.set({[storageKey]:{report:msg.report,url:win.location.origin+win.location.pathname}}).catch(()=>{sendFailures++;}):Promise.resolve();
-    const deliver=async()=>{await staged;for(let i=0;i<3;i++){try{const r=await chrome.runtime.sendMessage(msg);if(r?.ok){lastSend=Date.now();if(positive)await chrome.storage.local.remove(storageKey).catch(()=>{});return r;}throw Error("not-acknowledged");}catch(_){sendFailures++;if(i<2)await new Promise(r=>win.setTimeout(r,250*(i+1)));}}return {ok:false};};
+    const deliver=async()=>{const started=measure?win.performance.now():0;const measured=r=>measure?{...r,probeQueueMs:Math.max(0,started-enqueuedAt),probeDeliveryMs:Math.max(0,win.performance.now()-started)}:r;await staged;for(let i=0;i<3;i++){try{const r=await chrome.runtime.sendMessage(msg);if(r?.ok){lastSend=Date.now();if(positive)await chrome.storage.local.remove(storageKey).catch(()=>{});return measured(r);}throw Error("not-acknowledged");}catch(_){sendFailures++;if(i<2)await new Promise(r=>win.setTimeout(r,250*(i+1)));}}return measured({ok:false});};
     queued++;const result=flight.then(deliver,deliver);flight=result.finally(()=>{queued--;});return result;
   }
   async function run(method,roots,force=false){
     if(!marker.active||!enabled||!screen(win.location.href))return Promise.resolve({ok:false});
+    const measure=method==="watchdog",scanStarted=measure?win.performance.now():0,sharedScan=!!fullFlight;
     let out;if(roots?.length){out=scan(doc,win,roots);}else{if(!fullFlight){const start=Date.now();pollGapMs=lastPoll?Math.max(0,start-lastPoll):0;lastPoll=start;fullFlight=scanDocument(doc,win).finally(()=>{fullFlight=null;});}out=await fullFlight;}
-    const at=Date.now();
+    const at=Date.now(),scanWait=measure?Math.max(0,win.performance.now()-scanStarted):null;
     if(roots?.length&&out.scanComplete&&!out.notices.length&&!out.unresolved&&!out.scanError)return Promise.resolve({ok:true,partial:true});
 
     const status=out.scanError||!out.scanComplete||out.unresolved||pollGapMs>8000?"INDETERMINATE":out.notices.length?"NOTICE_VISIBLE":"OBSERVED_NO_NOTICE";
     const key=JSON.stringify([status,out.notices.map(x=>x.stampText+"|"+(x.nativeId||"")).sort(),out.unresolved]);
     if(force||key!==lastState||at-lastReport>=30000){
       const chunks=[];for(let i=0;i<out.notices.length;i+=20)chunks.push(out.notices.slice(i,i+20));if(!chunks.length)chunks.push([]);
+      const reportStarted=measure?win.performance.now():0;
       const replies=await Promise.all(chunks.map(notices=>send({...out,notices,method,status,scanScope:roots?.length?"MUTATION":"DOCUMENT"})));
-      const ok=replies.every(r=>r?.ok);if(ok){lastState=key;lastReport=at;}return {ok,status};
+      const ok=replies.every(r=>r?.ok);if(ok){lastState=key;lastReport=at;}
+      if(measure){const max=k=>{const a=replies.map(r=>r?.[k]).filter(Number.isFinite);return a.length?Math.max(...a):null;};return {ok,status,probeTiming:{probeScanWaitMs:scanWait,probeReportedScanMs:out.scanDurationMs,probeSharedScan:sharedScan,probeReportWaitMs:Math.max(0,win.performance.now()-reportStarted),probeReportCount:replies.length,probeReportCoalesced:replies.filter(r=>r?.coalesced===true).length,probeQueueMaxMs:max("probeQueueMs"),probeDeliveryMaxMs:max("probeDeliveryMs")}};}
+      return {ok,status};
     }
     return {ok:true,status};
   }
@@ -178,7 +182,7 @@ function startContent(win,doc,chrome){
   chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(message?.type!=="SI_MC_PROBE_V1"||sender.id!==chrome.runtime.id)return false;
     if(!enabled||!marker.active){reply({ok:false,reason:"observer-disabled"});return false;}
-    const started=win.performance.now();run("watchdog",null,true).then(r=>reply({ok:!!r?.ok,status:r?.status||"INDETERMINATE",pageId:marker.pageId,lastReportAt:lastReport,lastAckAt:lastSend,revision:REV,probeHandlerMs:Math.max(0,win.performance.now()-started)}),()=>reply({ok:false,reason:"observer-error"}));return true;
+    const started=win.performance.now();run("watchdog",null,true).then(r=>reply({ok:!!r?.ok,status:r?.status||"INDETERMINATE",pageId:marker.pageId,lastReportAt:lastReport,lastAckAt:lastSend,revision:REV,probeHandlerMs:Math.max(0,win.performance.now()-started),...r?.probeTiming}),()=>reply({ok:false,reason:"observer-error"}));return true;
   });
   chrome.storage.local.get(["effectifConfig"]).then(r=>{enabled=r.effectifConfig?.observationEnabled!==false;if(enabled)arm();}).catch(()=>{});
   chrome.storage.onChanged.addListener((c,a)=>{if(a!=="local"||!c.effectifConfig)return;enabled=c.effectifConfig.newValue?.observationEnabled!==false;if(enabled)arm();else{observer?.disconnect();observer=null;interval?.stop();interval=null;}});
@@ -230,7 +234,7 @@ function createNetworkTrace({clock=()=>Date.now(),mono=()=>performance.now(),ori
 }
 
 function reportFreshness(observedAt,at){const ts=Date.parse(observedAt),age=at-ts;return {sourceEpochMs:Number.isFinite(ts)?ts:null,sourceAgeMs:Number.isFinite(age)&&age>=0?age:null,fresh:Number.isFinite(age)&&age>=0&&age<=8000};}
-function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,readWindow,readEvent,archive}){
+function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,readWindow,readEvent,archive,topology,topologyBegin}){
   let queue=Promise.resolve(),probeBusy=false,archiveBusy=false,probeStartedAt=null,probeCompletedAt=null,probeLastResult=null,probeSkipped=0,probeFailures=0;
   function metaSnapshot(){const at=Date.now();return {probeBusy,probeAgeMs:probeStartedAt===null?null:at>=probeStartedAt?at-probeStartedAt:null,probeLastCompletionAgeMs:probeCompletedAt===null?null:at>=probeCompletedAt?at-probeCompletedAt:null,probeSkipped,probeFailures,probeLastResult};}
   const serial=fn=>{const p=queue.then(fn,fn);queue=p.catch(()=>{});return p;};
@@ -431,7 +435,9 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
     if(probeBusy){probeSkipped++;return;}probeBusy=true;probeStartedAt=Date.now();
     try{
       await drainOutbox();
+      let topologyTicket;try{if(typeof topologyBegin==="function")topologyTicket=topologyBegin();}catch(_){}
       const tabs=await chrome.tabs.query({url:[ORIGIN+"/*"]}),eligible=tabs.filter(t=>screen(t.url));
+      try{if(typeof topology==="function")topology(tabs,topologyTicket);}catch(_){}
       const config=(await chrome.storage.local.get(["effectifConfig"])).effectifConfig||{};
       await Promise.all(eligible.map(t=>guardTab(t.id,t,config.observationEnabled!==false).catch(()=>{})));
       const safe=callSafe?await callSafe(tabs):false;
@@ -442,8 +448,11 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
           const ping=async()=>{let timer;const start=clock();try{return await Promise.race([chrome.tabs.sendMessage(t.id,{type:"SI_MC_PROBE_V1"},{frameId:0}),new Promise(r=>{timer=setTimeout(()=>r(null),3500);})]);}catch(_){return null;}finally{clearTimeout(timer);rtt=Math.max(0,clock()-start);}};
           let answer=await ping();
           if(!answer&&safe&&installObserver&&screen(t.url)!=="CALL"){await installObserver(t.id);answer=await ping();}
-          const handler=clamp(answer?.probeHandlerMs,1e6);
-          return {tabId:t.id,screen:screen(t.url),ok:answer?.ok===true&&answer.revision===REV,status:answer?.status||"INDETERMINATE",pageId:answer?.pageId||null,probeRoundtripMs:rtt,probeHandlerMs:handler,probeOutsideHandlerMs:handler!==null&&rtt>=handler?rtt-handler:null};
+          const handler=clamp(answer?.probeHandlerMs,1e6),probeTiming={};
+          for(const k of ["probeScanWaitMs","probeReportedScanMs","probeReportWaitMs","probeReportCount","probeReportCoalesced","probeQueueMaxMs","probeDeliveryMaxMs"]){const n=clamp(answer?.[k],1e6);if(n!==null)probeTiming[k]=n;}
+          if(typeof answer?.probeSharedScan==="boolean")probeTiming.probeSharedScan=answer.probeSharedScan;
+          if(handler!==null&&Number.isFinite(probeTiming.probeScanWaitMs)&&Number.isFinite(probeTiming.probeReportWaitMs)&&handler>=probeTiming.probeScanWaitMs+probeTiming.probeReportWaitMs)probeTiming.probeHandlerResidualMs=handler-probeTiming.probeScanWaitMs-probeTiming.probeReportWaitMs;
+          return {probeTiming,tabId:t.id,screen:screen(t.url),ok:answer?.ok===true&&answer.revision===REV,status:answer?.status||"INDETERMINATE",pageId:answer?.pageId||null,probeRoundtripMs:rtt,probeHandlerMs:handler,probeOutsideHandlerMs:handler!==null&&rtt>=handler?rtt-handler:null};
         }catch(_){return {tabId:t.id,screen:screen(t.url),ok:false};}
       }));
       await serial(async()=>{
@@ -451,7 +460,7 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
         const live=new Set(eligible.map(t=>String(t.id)));for(const k of Object.keys(s.coverage))if(!live.has(k))delete s.coverage[k];
         const covered=x=>{const row=s.coverage[x.tabId];return x.ok&&["OBSERVED_NO_NOTICE","NOTICE_VISIBLE"].includes(x.status)&&["OBSERVED_NO_NOTICE","NOTICE_VISIBLE"].includes(row?.status)&&row?.pageId===x.pageId&&row?.revision===REV&&Number.isFinite(row.at)&&at>=row.at&&at-row.at<=8000;};
         const responsive=outcomes.filter(x=>x.ok).length,good=outcomes.filter(covered).length,bad=eligible.length-good;
-        probeLastResult={at,eligible:eligible.length,covered:good,responsive,lagMs:Math.max(0,gap-30000),tabs:outcomes.map(x=>({tabId:x.tabId,covered:covered(x),responsive:x.ok===true,documentRef:s.coverage[x.tabId]?.documentRef||null,sourceAt:s.coverage[x.tabId]?.at??null,probeRoundtripMs:x.probeRoundtripMs??null,probeHandlerMs:x.probeHandlerMs??null,probeOutsideHandlerMs:x.probeOutsideHandlerMs??null}))};
+        probeLastResult={at,eligible:eligible.length,covered:good,responsive,lagMs:Math.max(0,gap-30000),tabs:outcomes.map(x=>({tabId:x.tabId,covered:covered(x),responsive:x.ok===true,documentRef:s.coverage[x.tabId]?.documentRef||null,sourceAt:s.coverage[x.tabId]?.at??null,probeRoundtripMs:x.probeRoundtripMs??null,probeHandlerMs:x.probeHandlerMs??null,probeOutsideHandlerMs:x.probeOutsideHandlerMs??null,probeTiming:x.probeTiming||{}}))};
         await event("MC_WATCHDOG_COVERAGE",{observerRevision:REV,observerState:eligible.length&&bad===0&&gap<=90000?"PROBE_RESPONSIVE":"INDETERMINATE",tabCount:eligible.length,responsiveTabs:responsive,coveredTabs:good,uncoveredTabs:bad,coverageGapMs:Math.max(0,gap-30000),probeErrors:eligible.length-responsive,observedAt:now()},!eligible.length||bad||gap>90000?"warn":"info");
         for(const x of outcomes.filter(x=>!x.ok)){const old=s.coverage[x.tabId],since=old?.blindSince||old?.failedSinceAt||at;await event("MC_OBSERVER_HEALTH",{observerRevision:REV,screen:x.screen,observerState:"INDETERMINATE",method:"watchdog",coverageGapMs:old?.at?Math.max(0,at-old.at):Math.max(0,at-since),observedAt:now()},"warn",{tabId:x.tabId});s.coverage[x.tabId]={...old,screen:x.screen,status:"INDETERMINATE",blindSince:since,failedSinceAt:since,reportedAt:at};}
         s.lastProbeAt=at;await deliverPending(s,true);await save(s);

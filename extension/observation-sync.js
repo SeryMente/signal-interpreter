@@ -176,7 +176,7 @@ async function flushInternal(reason){
   var batchId=data.state.pendingDriveBatch?.batchId||("batch-"+crypto.randomUUID());
   var streamId=data.state.streamId||("stream-"+crypto.randomUUID());
   var payload=data.state.pendingDriveBatch||{
-    schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:"si-observability-taxonomy/v3",projectionRevision:7,previousAckedSequence:Number(data.state.ackedSequence||0),
+    schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:"si-observability-taxonomy/v3",projectionRevision:10,previousAckedSequence:Number(data.state.ackedSequence||0),
     batchId:batchId,streamId:streamId,createdAt:iso(),trigger:reason||"scheduled",
     extensionVersion:chrome.runtime.getManifest().version,events:data.events,summary:data.summary
   };

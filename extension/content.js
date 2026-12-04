@@ -1592,6 +1592,37 @@
     slowest.sort(function (a, b) { return b.durationMs - a.durationMs; });
     return { newResources: fresh.length, byType: byType, totalDurationMs: Math.round(totalDuration), transferBytes: transferBytes, slowest: slowest.slice(0, 12) };
   }
+  // Passive, bounded point sample on the existing performance heartbeat.
+  // No layout measurement, events, polling, writes, capture or media access.
+  function observationSurfacePoint() {
+    var sample = { schema:"si-surface-point/v1", scope:"UNKNOWN", surfaces:[] };
+    var start = null;
+    try {
+      if (window.top !== window) { sample.scope="OUTSIDE_TOP_FRAME"; return sample; }
+      if (!document.documentElement) { sample.scope="DOCUMENT_NOT_READY"; return sample; }
+      start = performance.now();
+      sample.scope="TOP_DOCUMENT_POINT";
+      if (["visible","hidden","prerender"].indexOf(document.visibilityState)>=0) sample.documentVisibility=document.visibilityState;
+      if (["loading","interactive","complete"].indexOf(document.readyState)>=0) sample.documentReadyState=document.readyState;
+      [["EARNINGS","signal-interpreter-earnings-overlay"],["MIC_REMINDER","signal-interpreter-call-mic-reminder"],["QUICK_WIDGET","signal-interpreter-quick-autoanswer-widget"]].forEach(function (entry) {
+        var row={surface:entry[0],presence:"UNKNOWN"};
+        try {
+          var host=document.getElementById(entry[1]);
+          if (!host) row.presence="ABSENT_AT_SAMPLE";
+          else {
+            row.presence=host.isConnected===true?"CONNECTED_AT_SAMPLE":host.isConnected===false?"DISCONNECTED_AT_SAMPLE":"UNKNOWN";
+            if(typeof host.hidden==="boolean")row.hiddenAttribute=host.hidden;
+            var display=host.style&&host.style.display,visibility=host.style&&host.style.visibility;
+            if(["","none","block","flex","inline","inline-block","grid","inline-flex","contents"].indexOf(display)>=0)row.inlineDisplay=display===""?"UNSPECIFIED":display;
+            if(["","hidden","visible","collapse"].indexOf(visibility)>=0)row.inlineVisibility=visibility===""?"UNSPECIFIED":visibility;
+          }
+        } catch (_) { row={surface:entry[0],presence:"UNKNOWN"}; }
+        sample.surfaces.push(row);
+      });
+    } catch (_) { sample={schema:"si-surface-point/v1",scope:"UNKNOWN",surfaces:[]}; }
+    if(start!==null){try{var elapsed=performance.now()-start;if(Number.isFinite(elapsed)&&elapsed>=0)sample.sampleElapsedMs=Math.round(elapsed*1000)/1000;}catch(_){}}
+    return sample;
+  }
   function performanceSnapshot(reason, associatedCallId) {
     if (!config.observationEnabled || !config.performanceTelemetryEnabled) return;
     var navigation = performance.getEntriesByType("navigation")[0];
@@ -1612,6 +1643,7 @@
     };
     mutationAggregate = { batches: 0, addedNodes: 0, removedNodes: 0, attributes: 0, textChanges: 0 };
     portalStructureSnapshot("heartbeat", false);
+    payload.surfacePoint=observationSurfacePoint();
     emit("PERFORMANCE_HEARTBEAT", payload);
   }
   function startRichTelemetry() {

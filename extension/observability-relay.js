@@ -240,7 +240,7 @@ async function projectTaxonomy(batch,forensic=false){
     if(v==null||!["string","number"].includes(typeof v)||String(v).length===0||/^\[(?:REDACTED|PHONE|EMAIL|OMITTED|MAX_DEPTH)\]$/.test(String(v)))return null;
     const key=String(v).slice(0,512);if(!memo.has(key))memo.set(key,await hash(salt+":"+key));return memo.get(key);
   }
-  const mc7=batch.projectionRevision===7,mc6=batch.projectionRevision===6||mc7,mc5=batch.projectionRevision===5||mc6,mc4=batch.projectionRevision===4||mc5,mc=batch.projectionRevision===3||mc4;
+  const mc10=batch.projectionRevision===10,mc9=batch.projectionRevision===9||mc10,mc8=batch.projectionRevision===8||mc9,mc7=batch.projectionRevision===7||mc8,mc6=batch.projectionRevision===6||mc7,mc5=batch.projectionRevision===5||mc6,mc4=batch.projectionRevision===4||mc5,mc=batch.projectionRevision===3||mc4;
   const events=[],counts=Object.fromEntries(DOMAIN_NAMES.map(x=>[x,0])),byAction={},aggregateIndex=new Map();
   let previous=0,aggregated=0,unknown=0;
   for(const e of batch.events){
@@ -298,6 +298,28 @@ async function projectTaxonomy(batch,forensic=false){
         if(Array.isArray(p.metaRows))details.metaRows=await Promise.all(p.metaRows.slice(0,20).map(async v=>{const o={};for(const k of ["tabId","documentRef"]){const h=await opaque(v[k]);if(h)o[k]=h;}for(const k of ["readinessAgeMs","coverageAgeMs","probeRoundtripMs","probeHandlerMs","probeOutsideHandlerMs","preflightAgeMs","preflightRemainingMs","preflightGeneration","preflightRevision","preflightFlightAgeMs","preflightRawPending","preflightStarts","preflightCompleted","preflightTimeouts","preflightHits","preflightMisses","preflightInvalidations","preflightLastCompletionAgeMs","preflightStorageMs","preflightIdleMs","preflightTabsMs","preflightTimerGapMs","preflightWorkerOriginMs","coldAuthPending","coldAuthStarts","coldAuthTimeouts","coldAuthQuarantined","coldAuthLastElapsedMs"])if(typeof v[k]==="number"&&Number.isFinite(v[k])&&v[k]>=0)o[k]=v[k];for(const k of ["runtimeFresh","sameDocument","preflightValid","preflightArmed","preflightBusy"])if(typeof v[k]==="boolean")o[k]=v[k];for(const [k,a] of Object.entries({capabilityState:["DEMONSTRATED_LOCAL","DEGRADED","UNKNOWN","UNAVAILABLE"],capabilityReason:["RUNTIME_OR_CLOCK_UNKNOWN","INTENTIONALLY_DISARMED","LOCAL_GUARD_BLOCKED","FRESH_LOCAL_PREDICATES","PREFLIGHT_NOT_FRESH_OR_GENERATION","RUNTIME_ABSENT_AT_PROBE"],notificationCoverage:["FRESH_SAMPLE","INDETERMINATE","UNKNOWN"],transportState:["UNKNOWN"],adjudicationState:["NO_OBSERVABLE"],preflightState:["DISARMED","UNAVAILABLE","FRESH","PENDING_OR_QUARANTINED","STALE","UNKNOWN"],preflightLastOutcome:["UNKNOWN","RUNNING","INVALIDATED","INELIGIBLE","COMPLETED","TIMEOUT","API_ERROR"],preflightLastInvalidation:["prepared-check-timeout","prepared-api-unavailable","prepared-check-unavailable-or-ineligible","prepared-profile-unavailable","tab-created","tab-removed","tab-replaced","tab-state-changed","policy-changed","session-restore"]}))if(a.includes(v[k]))o[k]=v[k];return o;}));
       }
     }
+    if(mc8&&raw==="OBSERVABILITY_CAPACITY_SAMPLE"&&p.metaSchema==="capacity-v1"){
+      if(["COHERENT_POINT_SAMPLE","INDETERMINATE"].includes(p.metaScopeState))details.metaScopeState=p.metaScopeState;
+      if(Number.isSafeInteger(p.metaCachedOutside)&&p.metaCachedOutside>=0)details.metaCachedOutside=p.metaCachedOutside;
+      if(typeof p.metaCacheOverflow==="boolean")details.metaCacheOverflow=p.metaCacheOverflow;
+      if(Array.isArray(details.metaRows))for(let i=0;i<details.metaRows.length;i++){const v=p.metaRows[i],o=details.metaRows[i];for(const k of ["probeScanWaitMs","probeReportedScanMs","probeReportWaitMs","probeReportCount","probeReportCoalesced","probeQueueMaxMs","probeDeliveryMaxMs","probeHandlerResidualMs"])if(typeof v?.[k]==="number"&&Number.isFinite(v[k])&&v[k]>=0)o[k]=v[k];if(typeof v?.probeSharedScan==="boolean")o.probeSharedScan=v.probeSharedScan;}
+    }
+    if(mc8&&raw==="OBSERVABILITY_CAPACITY_SAMPLE"&&p.topologySchema==="call-topology-v1"){
+      details.topologySchema="call-topology-v1";
+      for(const k of ["topologyWorkerOriginMs","topologyEpoch","topologySnapshotEpochMs","topologySnapshotAgeMs","topologySnapshotThroughSeq","topologyEventsLost","topologyThroughSeq","topologyRaceCount","topologyTabCount","topologyCallTabs","topologyCallWindows","topologyDistinctRoutes","topologyRepeatedRouteTabs","topologyUnidentifiedCallTabs","topologyRowOverflow"])if(typeof p[k]==="number"&&Number.isFinite(p[k])&&p[k]>=0)details[k]=p[k];
+      if(["UNKNOWN","STALE","FRESH_POINT_SAMPLE","INDETERMINATE_RACE","CHANGED_SINCE_SAMPLE"].includes(p.topologySnapshotState))details.topologySnapshotState=p.topologySnapshotState;
+      if(["LOSS_RECORDED","WORKER_LOCAL_ONLY"].includes(p.topologyHistoryState))details.topologyHistoryState=p.topologyHistoryState;
+      const screens=["CALL","CALL_UNIDENTIFIED","PROFILE","APPOINTMENTS","STATISTICS","RATING","OTHER","OUTSIDE"];
+      const topMemo=new Map();const topOpaque=v=>{if(v==null||!["string","number"].includes(typeof v))return opaque(v);const k=String(v).slice(0,512);if(!topMemo.has(k))topMemo.set(k,opaque(v));return topMemo.get(k);};
+      const projectRow=async v=>{const o={};if(!v||typeof v!=="object")return o;
+        for(const k of ["tabId","windowId","openerTabId","callId"]){const h=await topOpaque(v[k]);if(h)o[k]=h;}
+        for(const k of ["screen","previousScreen"])if(screens.includes(v[k]))o[k]=v[k];
+        for(const k of ["active","frozen","discarded"])if(typeof v[k]==="boolean")o[k]=v[k];
+        for(const k of ["topologyEventSeq","eventEpochMs","eventMonoMs"])if(typeof v[k]==="number"&&Number.isFinite(v[k])&&v[k]>=0)o[k]=v[k];
+        if(["CREATED","FIRST_SEEN","CHANGED","LEFT_PORTAL","REMOVED","MOVED","REPLACED","ABSENT_AT_SNAPSHOT"].includes(v.kind))o.kind=v.kind;return o;};
+      if(Array.isArray(p.topologyRows))details.topologyRows=await Promise.all(p.topologyRows.slice(0,20).map(projectRow));
+      if(Array.isArray(p.topologyEvents))details.topologyEvents=await Promise.all(p.topologyEvents.slice(0,32).map(projectRow));
+    }
     const metric=cleanFields(e.metrics);if(Object.keys(metric).length)details.metrics={...(details.metrics||{}),...metric};
     const expected=cleanFields(e.expected);if(Object.keys(expected).length)details.expected=expected;
     const observed=cleanFields(e.observed);if(Object.keys(observed).length)details.observed=observed;
@@ -312,6 +334,64 @@ async function projectTaxonomy(batch,forensic=false){
     if(raw==="NETWORK_REQUEST_ERROR"){const endpoint=await endpointSummary(p,opaque);if(endpoint)details.network=endpoint;}
     if(raw==="PERFORMANCE_HEARTBEAT"&&Array.isArray(p.resources?.slowest))details.slowestResources=(await Promise.all(p.resources.slowest.slice(0,12).map(x=>endpointSummary(x,opaque)))).filter(Boolean);
     if(raw==="MEDIA_HEALTH"&&Array.isArray(p.media))details.media=p.media.slice(0,16).map(x=>cleanFields(x));
+    // Revision 9: retain only typed, already-emitted diagnostic facts. No new
+    // runtime listener, platform query, media operation or UI mutation.
+    if(mc10&&raw==="PERFORMANCE_HEARTBEAT"&&p.surfacePoint?.schema==="si-surface-point/v1"){
+      const q=p.surfacePoint,s={schema:"si-surface-point/v1",scope:"UNKNOWN",surfaces:[]};
+      if(["TOP_DOCUMENT_POINT","OUTSIDE_TOP_FRAME","DOCUMENT_NOT_READY","UNKNOWN"].includes(q.scope))s.scope=q.scope;
+      if(["visible","hidden","prerender"].includes(q.documentVisibility))s.documentVisibility=q.documentVisibility;
+      if(["loading","interactive","complete"].includes(q.documentReadyState))s.documentReadyState=q.documentReadyState;
+      if(typeof q.sampleElapsedMs==="number"&&Number.isFinite(q.sampleElapsedMs)&&q.sampleElapsedMs>=0&&q.sampleElapsedMs<=60000)s.sampleElapsedMs=q.sampleElapsedMs;
+      if(s.scope==="TOP_DOCUMENT_POINT"&&Array.isArray(q.surfaces)){
+        const allowed=["EARNINGS","MIC_REMINDER","QUICK_WIDGET"];
+        for(const id of allowed){const rows=q.surfaces.filter(v=>v&&v.surface===id);const row={surface:id,presence:"UNKNOWN"};
+          if(rows.length===1){const v=rows[0];if(["ABSENT_AT_SAMPLE","CONNECTED_AT_SAMPLE","DISCONNECTED_AT_SAMPLE","UNKNOWN"].includes(v.presence))row.presence=v.presence;
+            if(row.presence==="CONNECTED_AT_SAMPLE"||row.presence==="DISCONNECTED_AT_SAMPLE"){
+              if(typeof v.hiddenAttribute==="boolean")row.hiddenAttribute=v.hiddenAttribute;
+              if(["UNSPECIFIED","none","block","flex","inline","inline-block","grid","inline-flex","contents"].includes(v.inlineDisplay))row.inlineDisplay=v.inlineDisplay;
+              if(["UNSPECIFIED","hidden","visible","collapse"].includes(v.inlineVisibility))row.inlineVisibility=v.inlineVisibility;
+            }
+          }s.surfaces.push(row);
+        }
+      }details.surfacePoint=s;
+    }
+    if(mc10&&raw==="PLATFORM_INTEGRITY_CHECK"){
+      const q=p.counters,obs={scope:"CONTENT_COUNTERS_PARTIAL",independentVerification:"UNKNOWN",counters:{}};
+      for(const k of ["extensionDomWrites","extensionMediaApiCalls","extensionTrackMutations","permittedConnectClicks","forbiddenPlatformActions"])if(Number.isSafeInteger(q?.[k])&&q[k]>=0)obs.counters[k]=q[k];
+      details.integrityEvidence=obs;
+    }
+    if(mc9&&/^(?:EARNINGS_OVERLAY_|CALL_MICROPHONE_REMINDER_|GLOBAL_OVERLAYS_)/.test(raw)){
+      const o={};
+      for(const k of ["documentVisible","overlayEnabled","lifecycleActive","hostConnected","shadowRootReady","lifecycleCallMatchesRoute","observerActive","autoAnswerEnabled","observationEnabled","controlsReady","independentOfObserver"])if(typeof p[k]==="boolean")o[k]=p[k];
+      for(const k of ["hostWidth","hostHeight","attempt","intervalMs"])if(Number.isSafeInteger(p[k])&&p[k]>=0&&p[k]<=1000000)o[k]=p[k];
+      for(const [k,values] of Object.entries({documentReadyState:["loading","interactive","complete","unknown"],visibilityState:["visible","hidden","prerender","unknown"],hostDisplay:["default","unmounted","none","block","flex","inline","inline-block","grid","inline-flex","contents"]}))if(values.includes(p[k]))o[k]=p[k];
+      if(typeof p.runtimeVersion==="string"&&/^\d{1,5}(?:\.\d{1,5}){1,3}$/.test(p.runtimeVersion))o.runtimeVersion=p.runtimeVersion;
+      for(const k of ["activeRoute","previousRoute","currentRoute"]){const c=routeClass(p[k]);if(c)o[k]=c;}
+      if(typeof p.requestedCallId==="string"||typeof p.requestedCallId==="number"){const v=await opaque(p.requestedCallId);if(v)correlation.requestedCallId=v;}
+      // Visibility is a source-reported DOM state, not measured unobscured pixels.
+      if(raw==="EARNINGS_OVERLAY_VISIBLE"||raw==="EARNINGS_OVERLAY_NOT_VISIBLE")o.visibilityEvidence="SOURCE_REPORTED_DOM";
+      if(raw==="GLOBAL_OVERLAYS_ENABLED"||raw==="GLOBAL_OVERLAYS_DISABLED")o.globalOverlayPreference=raw==="GLOBAL_OVERLAYS_ENABLED"?"ENABLED":"DISABLED";
+      if(Object.keys(o).length)details.overlayEvidence=o;
+    }
+    if(mc9&&/^(?:EXTENSION_MICROPHONE_|CALL_START_MICROPHONE_|CALL_ENDED_MICROPHONE_|CALL_MICROPHONE_REMINDER_|PLATFORM_AVAILABILITY_MICROPHONE_)/.test(raw)){
+      const o={};
+      for(const k of ["desired","requestedMuted","muted","activeCall","activeCapture","captureVerified","outputVerified","recoveredBaseline","verified","inactive"])if(typeof p[k]==="boolean")o[k]=p[k];
+      if(typeof p.source==="string"){const allowed=["overlay-button","keyboard-command","keyboard-content-fallback","mouse-chord-global","call-start-safe","call-start-mic-reminder","call-ended","availability","heartbeat-reaffirm-muted","heartbeat","pre-call-toggle","pre-call-platform-mirror","background","ui","toggle","manual","unknown","emergency-release","emergency-hotkey-broadcast"];o.commandSource=allowed.includes(p.source)?p.source:"UNCLASSIFIED";}
+      // Output verification is the functional command's own evidence, not a
+      // measurement of acoustic reception at either endpoint.
+      if(raw==="EXTENSION_MICROPHONE_OUTPUT_VERIFIED"||raw==="EXTENSION_MICROPHONE_OUTPUT_HEARTBEAT_VERIFIED"||raw==="CALL_MICROPHONE_REMINDER_ACTIVATION_VERIFIED")o.verificationEvidence="SOURCE_REPORTED_OUTPUT_STATE";
+      if(Object.keys(o).length)details.microphoneEvidence=o;
+    }
+    if(mc8&&raw==="MEDIA_HEALTH"&&Array.isArray(p.media)){
+      details.mediaEvidence="DOM_ATTACHED_DIRECTION_UNKNOWN";
+      details.audioQualityInbound="UNVERIFIED";details.audioQualityOutbound="UNVERIFIED";
+      details.media=p.media.slice(0,16).map(v=>{const o=cleanFields(v);if(["audio","video"].includes(v?.tag))o.tag=v.tag;if(typeof v?.hasSrcObject==="boolean")o.hasSrcObject=v.hasSrcObject;
+        if(Array.isArray(v?.tracks))o.tracks=v.tracks.slice(0,16).map(t=>{const r={};if(["audio","video"].includes(t?.kind))r.kind=t.kind;if(["live","ended"].includes(t?.readyState))r.readyState=t.readyState;
+          for(const k of ["enabled","muted","echoCancellation","noiseSuppression","autoGainControl"])if(typeof t?.[k]==="boolean")r[k]=t[k];
+          for(const k of ["sampleRate","channelCount"])if(Number.isSafeInteger(t?.[k])&&t[k]>0&&t[k]<=1000000)r[k]=t[k];return r;});return o;});
+      details.mediaOverflow=Math.max(0,p.media.length-16);
+    }
+
     if(raw==="PLATFORM_SURFACE_SNAPSHOT"&&p.platformSurface&&typeof p.platformSurface==="object"){
       const surface=p.platformSurface,c=surface.controls||{};
       details.surfaceCounts={};
@@ -407,7 +487,7 @@ async function freezeObservation(s,batch){
   }
   if(saved&&(!prior?.verified||prior.logicalId!==saved.batchId))fail("previous-projection-unverified");
   const safe=await (batch.taxonomyVersion===TAXONOMY_VERSION?projectTaxonomy(batch):safeBatch(batch));
-  if(batch.projectionRevision===2||batch.projectionRevision===3||batch.projectionRevision===4||batch.projectionRevision===5||batch.projectionRevision===6||batch.projectionRevision===7){
+  if(batch.projectionRevision===2||batch.projectionRevision===3||batch.projectionRevision===4||batch.projectionRevision===5||batch.projectionRevision===6||batch.projectionRevision===7||batch.projectionRevision===8||batch.projectionRevision===9||batch.projectionRevision===10){
     const ack=batch.previousAckedSequence;
     if(!Number.isSafeInteger(ack)||ack<0||ack>=batch.events[0].sequence)fail("invalid-previous-ack");
     let previous=ack,missing=0;const ranges=[];
@@ -418,9 +498,17 @@ async function freezeObservation(s,batch){
     if(batch.projectionRevision>=3&&/^\d+(?:\.\d+){1,3}$/.test(batch.extensionVersion||""))safe.extensionVersion=batch.extensionVersion;
     safe.summary.previousAckedSequence=ack;safe.summary.missingSequences=missing;safe.summary.sequenceGaps=ranges;
   }
-  const body=JSON.stringify(safe),digest=await hash(body);
-  // A previous-version pending record must keep its exact original bytes.
-  if(prior?.logicalId===batch.batchId&&prior.sha256!==digest)fail("pending-record-content-mismatch");
+  let body=JSON.stringify(safe),digest=await hash(body);
+  // Older releases projected the runtime version before freezing. Reconstruct
+  // only that historical field, and only when the stored receipt proves every byte.
+  // Never infer identity from a matching logical ID alone or overwrite a record.
+  if(prior?.logicalId===batch.batchId&&prior.sha256!==digest){
+    const version=batch.extensionVersion;
+    if(prior.subject!==s.subject||!(/^[a-f0-9]{64}$/i.test(prior.sha256||""))||typeof version!=="string"||!/^\d+(?:\.\d+){1,3}$/.test(version)||safe.extensionVersion===version)fail("pending-record-content-mismatch");
+    const restored={...safe,extensionVersion:version},candidateBody=JSON.stringify(restored),candidateDigest=await hash(candidateBody);
+    if(candidateDigest!==prior.sha256)fail("pending-record-content-mismatch");
+    safe.extensionVersion=version;body=candidateBody;digest=candidateDigest;
+  }
   await stillBound(s);
   await set(OBS_PROJECTION,{subject:s.subject,batchId:batch.batchId,inputSha,sha256:digest,body});
   return {safe,body};
@@ -635,7 +723,7 @@ async function uploadIncident(input){
     const incidentRef=await hash(salt+":"+input.incidentId);
     const rows=input.events.slice().sort((a,b)=>a.sequence-b.sequence),parts=[];
     for(let i=0;i<rows.length;i+=200){
-      const subset=rows.slice(i,i+200),batch={schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:TAXONOMY_VERSION,projectionRevision:7,batchId:"batch-"+crypto.randomUUID(),streamId:input.streamId,createdAt:input.observedAt,extensionVersion:chrome.runtime.getManifest().version,trigger:"manual",events:subset.map(global.SignalObservationSync.safeEvent)};
+      const subset=rows.slice(i,i+200),batch={schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:TAXONOMY_VERSION,projectionRevision:10,batchId:"batch-"+crypto.randomUUID(),streamId:input.streamId,createdAt:input.observedAt,extensionVersion:chrome.runtime.getManifest().version,trigger:"manual",events:subset.map(global.SignalObservationSync.safeEvent)};
       const p=await projectTaxonomy(batch,true);
       const body=JSON.stringify({schema:"signal-interpreter-incident-evidence/v1",incidentId:incidentRef,streamId:p.streamId||null,partIndex:parts.length,events:p.events,firstSequence:p.summary.firstSequence,lastSequence:p.summary.lastSequence});
       parts.push({logicalId:incidentRef+"-part-"+parts.length,body,sha256:await hash(body),firstSequence:p.summary.firstSequence,lastSequence:p.summary.lastSequence,count:p.events.length,receipt:null});

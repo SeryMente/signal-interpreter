@@ -1391,7 +1391,66 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     if(!row||!(await mcRecoverySafe(await chrome.tabs.query({}))))return;
     return runExtensionScript({target:{tabId:tabId,documentIds:[row.documentId]},files:["missed-call-observation.js"],world:"ISOLATED"});
   }
-  var missedCallMonitor=SignalMissedCallObservation.createMonitor({chrome:chrome,append:appendEvent,mutate:mutateState,readWindow:function(start,end){return KhoraTelemetryDB.getIncidentWindow(start,end);},readEvent:function(sequence){return KhoraTelemetryDB.getEventBySequence(sequence);},archive:function(x){return SignalObservabilityRelay.uploadIncident(x);},readiness:function(tabId){return tabReadiness.get(tabId)||{};},callSafe:mcRecoverySafe,installObserver:recoverPassiveObserver});
+  // Passive, bounded topology history. No tabs/windows queries or mutations here.
+  function createCallTopology(chrome,enabled,clock=()=>Date.now(),mono=()=>performance.now(),workerOrigin=performance.timeOrigin){
+    const LIMIT=32,ROW_LIMIT=20,MAP_LIMIT=64,known=new Map(),hints=new Map();let history=[],seq=0,lost=0,snapshotAt=null,rows=[],counts=null,epoch=0,raceCount=0,snapshotRace=false,snapshotThroughSeq=null;
+    const number=x=>Number.isSafeInteger(x)&&x>=0?x:null;
+    function reset(){known.clear();hints.clear();history=[];snapshotAt=null;rows=[];counts=null;snapshotRace=false;snapshotThroughSeq=null;epoch++;}
+    function active(){if(enabled())return true;if(known.size||hints.size||history.length||snapshotAt!==null)reset();return false;}
+    function classify(raw){
+      try{const u=new URL(raw);if(u.origin!=="https://app.cloudinterpreter.com")return null;const p=u.pathname,m=/^\/call\/([^/?#]+)\/?$/i.exec(p);
+      if(/^\/(?:auth|login|signin)(?:\/|$)/i.test(p))return null;
+      return {screen:m?"CALL":/^\/call(?:\/|$)/i.test(p)?"CALL_UNIDENTIFIED":/^\/(?:rating|rate)(?:\/|$)/i.test(p)?"RATING":/\/(?:appointments?|scheduled)(?:\/|$)/i.test(p)?"APPOINTMENTS":/\/(?:statistics|logs)(?:\/|$)/i.test(p)?"STATISTICS":/^\/profile(?:\/|$)/i.test(p)?"PROFILE":"OTHER",callId:m&&m[1].length<=128&&/^[a-zA-Z0-9_-]+$/.test(m[1])?m[1]:null};}catch(_){return null;}
+    }
+    function row(tab,route){return {tabId:number(tab.id),windowId:number(tab.windowId),openerTabId:number(tab.openerTabId)??hints.get(tab.id)?.openerTabId??known.get(tab.id)?.openerTabId??null,screen:route.screen,callId:route.callId,active:tab.active===true,frozen:typeof tab.frozen==="boolean"?tab.frozen:null,discarded:typeof tab.discarded==="boolean"?tab.discarded:null};}
+    function bounded(map,key,value){if(!map.has(key)&&map.size>=MAP_LIMIT){map.delete(map.keys().next().value);lost++;}map.set(key,value);}
+    function push(kind,r,old){
+      const e={topologyEventSeq:++seq,eventEpochMs:clock(),eventMonoMs:mono(),kind,...r,previousScreen:old?.screen??null};
+      if(history.length===LIMIT){history.shift();lost++;}history.push(e);
+    }
+    function remember(tab,kind){
+      if(!active()||number(tab?.id)===null)return;
+      const old=known.get(tab.id),route=classify(tab.url)||(!tab.url?classify(tab.pendingUrl):null);
+      if(!route){if(old&&typeof tab.url==="string"&&tab.url.length){push("LEFT_PORTAL",{...old,screen:"OUTSIDE",callId:null},old);known.delete(tab.id);}else if(old){lost++;seq++;}return;}
+      const next=row(tab,route);
+      if(!old||old.screen!==next.screen||old.callId!==next.callId||old.windowId!==next.windowId||old.openerTabId!==next.openerTabId||old.frozen!==next.frozen||old.discarded!==next.discarded||old.active!==next.active){
+        push(kind==="CREATED"?"CREATED":!old?"FIRST_SEEN":"CHANGED",next,old);
+      }
+      bounded(known,tab.id,next);hints.delete(tab.id);
+    }
+    function created(tab){if(!active()||number(tab?.id)===null)return;
+      if(classify(tab.url)||(!tab.url&&classify(tab.pendingUrl)))remember(tab,"CREATED");
+      else if(known.has(tab.openerTabId)&&(!tab.url||tab.url==="about:blank"))bounded(hints,tab.id,{openerTabId:number(tab.openerTabId)});
+    }
+    function updated(id,change,tab){if(!active())return;if(!change||!["url","status","frozen","discarded","openerTabId"].some(k=>Object.prototype.hasOwnProperty.call(change,k)))return;remember({...tab,id,url:change.url??tab?.url},"CHANGED");}
+    function removed(id){if(!active())return;const old=known.get(id);if(old){push("REMOVED",old,old);known.delete(id);}hints.delete(id);}
+    function moved(id,info){if(!active())return;const old=known.get(id);if(old){const next={...old,windowId:number(info?.newWindowId)};push("MOVED",next,old);bounded(known,id,next);}}
+    function replaced(added,removedId){if(!active())return;const old=known.get(removedId);if(old){push("REPLACED",old,old);known.delete(removedId);}hints.delete(removedId);/* new tab is unknown until native update/snapshot */}
+    const register=(ev,fn)=>{if(ev&&typeof ev.addListener==="function")ev.addListener((...args)=>{try{fn(...args);}catch(_){lost++;seq++;}});};
+    register(chrome.tabs.onCreated,created);register(chrome.tabs.onUpdated,updated);register(chrome.tabs.onRemoved,removed);register(chrome.tabs.onAttached,moved);register(chrome.tabs.onReplaced,replaced);
+    register(chrome.storage?.onChanged,(changes,area)=>{if(area==="local"&&changes.effectifConfig&&changes.effectifConfig.oldValue?.observationEnabled!==changes.effectifConfig.newValue?.observationEnabled)reset();});
+    function beginSnapshot(){return active()?{seq,epoch,startedAt:clock()}:null;}
+    function snapshot(tabs,ticket=beginSnapshot()){
+      if(!active()||!Array.isArray(tabs)||!ticket)return;
+      // Native updates may arrive during an asynchronous tabs.query. Never replace
+      // newer observations with its potentially older point sample.
+      if(ticket.epoch!==epoch||ticket.seq!==seq){raceCount++;snapshotRace=true;snapshotAt=null;rows=[];counts=null;return;}
+      snapshotRace=false;const next=[],seen=new Set(),routes=new Map(),windows=new Set();let callTabs=0,unidentified=0;
+      for(const tab of tabs){const r=classify(tab?.url);if(!r||number(tab.id)===null||seen.has(tab.id))continue;seen.add(tab.id);remember(tab,"SNAPSHOT");const v=row(tab,r);if(v.screen==="CALL"||v.screen==="CALL_UNIDENTIFIED"){callTabs++;if(v.windowId!==null)windows.add(v.windowId);if(v.callId!==null)routes.set(v.callId,(routes.get(v.callId)||0)+1);else unidentified++;}
+        if(next.length<ROW_LIMIT)next.push(v);}
+      // The query is a point sample, not proof of the time or cause of disappearance.
+      for(const [id,old] of known){if(!seen.has(id)){push("ABSENT_AT_SNAPSHOT",old,old);known.delete(id);}}
+      rows=next;counts={topologyTabCount:seen.size,topologyCallTabs:callTabs,topologyCallWindows:windows.size,topologyDistinctRoutes:routes.size,topologyRepeatedRouteTabs:[...routes.values()].reduce((n,v)=>n+Math.max(0,v-1),0),topologyUnidentifiedCallTabs:unidentified,topologyRowOverflow:Math.max(0,seen.size-next.length)};snapshotAt=ticket.startedAt;snapshotThroughSeq=seq;
+    }
+    function sample(){
+      if(!active())return null;const now=clock(),age=snapshotAt!==null&&now>=snapshotAt?now-snapshotAt:null;
+      return {topologySchema:"call-topology-v1",topologyWorkerOriginMs:workerOrigin,topologyEpoch:epoch,topologySnapshotEpochMs:snapshotAt,topologySnapshotAgeMs:age,topologySnapshotState:snapshotRace?"INDETERMINATE_RACE":age===null?"UNKNOWN":seq!==snapshotThroughSeq?"CHANGED_SINCE_SAMPLE":age>35000?"STALE":"FRESH_POINT_SAMPLE",topologySnapshotThroughSeq:snapshotThroughSeq,topologyRaceCount:raceCount,topologyHistoryState:lost?"LOSS_RECORDED":"WORKER_LOCAL_ONLY",topologyEventsLost:lost,topologyThroughSeq:seq,...counts,topologyRows:rows.map(x=>({...x})),topologyEvents:history.map(x=>({...x}))};
+    }
+    function ack(through,atEpoch){if(atEpoch===epoch)history=history.filter(x=>x.topologyEventSeq>through);}
+    return {beginSnapshot,snapshot,sample,ack};
+  }
+  var callTopology=createCallTopology(chrome,()=>cachedConfig.observationEnabled===true);
+  var missedCallMonitor=SignalMissedCallObservation.createMonitor({chrome:chrome,topologyBegin:()=>callTopology.beginSnapshot(),topology:(tabs,ticket)=>callTopology.snapshot(tabs,ticket),append:appendEvent,mutate:mutateState,readWindow:function(start,end){return KhoraTelemetryDB.getIncidentWindow(start,end);},readEvent:function(sequence){return KhoraTelemetryDB.getEventBySequence(sequence);},archive:function(x){return SignalObservabilityRelay.uploadIncident(x);},readiness:function(tabId){return tabReadiness.get(tabId)||{};},callSafe:mcRecoverySafe,installObserver:recoverPassiveObserver});
   function evaluateCapacity(row, now, version){
     var rd=row.readiness||{},pf=row.preflight||{},mc=row.coverage||{},prep=row.preparation||{};
     var age=Number.isFinite(rd.sourceAt)&&now>=rd.sourceAt?now-rd.sourceAt:null;
@@ -1406,7 +1465,18 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     else if(prepared){state="DEMONSTRATED_LOCAL";why="FRESH_LOCAL_PREDICATES";}
     else if(runtimeFresh&&rd.ready===true){state="DEGRADED";why="PREFLIGHT_NOT_FRESH_OR_GENERATION";}
     else if(prep.runtimeState==="ABSENT"&&Number.isFinite(prep.at)&&now>=prep.at&&now-prep.at<=5000){state="UNAVAILABLE";why="RUNTIME_ABSENT_AT_PROBE";}
-    return {capabilityState:state,capabilityReason:why,runtimeFresh,readinessAgeMs:age,coverageAgeMs:coverageAge,sameDocument,notificationCoverage:covered?"FRESH_SAMPLE":mc.responsive===true?"INDETERMINATE":"UNKNOWN",transportState:"UNKNOWN",adjudicationState:"NO_OBSERVABLE",documentRef:rd.documentRef||null,probeRoundtripMs:mc.probeRoundtripMs??null,probeHandlerMs:mc.probeHandlerMs??null,probeOutsideHandlerMs:mc.probeOutsideHandlerMs??null,...pf};
+    return {capabilityState:state,capabilityReason:why,runtimeFresh,readinessAgeMs:age,coverageAgeMs:coverageAge,sameDocument,notificationCoverage:covered?"FRESH_SAMPLE":mc.responsive===true?"INDETERMINATE":"UNKNOWN",transportState:"UNKNOWN",adjudicationState:"NO_OBSERVABLE",documentRef:rd.documentRef||null,probeRoundtripMs:mc.probeRoundtripMs??null,probeHandlerMs:mc.probeHandlerMs??null,probeOutsideHandlerMs:mc.probeOutsideHandlerMs??null,...(mc.probeTiming||{}),...pf};
+  }
+  function resolveMetaScope(probe,topology,readiness,preparation,now){
+    const ids=new Set(), live=new Set((probe.tabs||[]).map(x=>x.tabId).filter(Number.isInteger));
+    const point=new Set((topology?.topologyRows||[]).map(x=>x.tabId).filter(Number.isInteger));
+    const samePoint=topology?.topologySnapshotState==="FRESH_POINT_SAMPLE"&&topology.topologyRowOverflow===0&&probe.eligible===point.size&&probe.eligible===live.size&&topology.topologyTabCount===point.size&&[...point].every(x=>live.has(x))&&Number.isFinite(probe.at)&&now>=probe.at&&now-probe.at<=35000&&Number.isFinite(topology.topologySnapshotEpochMs)&&probe.at>=topology.topologySnapshotEpochMs&&probe.at-topology.topologySnapshotEpochMs<=10000;
+    for(const x of live)ids.add(x);
+    let cachedOutside=0,overflow=false;
+    const cached=new Set();
+    // Bounded work even if a historical cache has grown unexpectedly.
+    for(const source of [readiness,preparation]){let inspected=0;for(const x of source.keys()){if(++inspected>64){overflow=true;break;}if(!Number.isInteger(x)||live.has(x)||cached.has(x))continue;cached.add(x);cachedOutside++;if(!samePoint&&ids.size<20)ids.add(x);}}
+    return {ids,state:samePoint?"COHERENT_POINT_SAMPLE":"INDETERMINATE",cachedOutside,cacheOverflow:overflow,tabOverflow:Math.max(0,Number.isSafeInteger(probe.eligible)?probe.eligible-live.size:0)+(samePoint?0:Math.max(0,live.size+cachedOutside-ids.size))};
   }
   var lastMetaSampleAt=0,metaSampleOutstanding=false,metaSuppressed=0;
   function sampleMeta(){
@@ -1414,10 +1484,8 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     if(metaSampleOutstanding||now>=lastMetaSampleAt&&now-lastMetaSampleAt<15000){metaSuppressed++;return;}
     lastMetaSampleAt=now;
     try{
-      var monitor=missedCallMonitor.metaSnapshot(),probe=monitor.probeLastResult||{},tabIds=new Set();
-      for(var x of probe.tabs||[])if(Number.isInteger(x.tabId))tabIds.add(x.tabId);
-      for(var tabId of tabReadiness.keys())if(tabIds.size<20)tabIds.add(tabId);
-      for(var tabId of preparationMetaByTab.keys())if(tabIds.size<20)tabIds.add(tabId);
+      var monitor=missedCallMonitor.metaSnapshot(),probe=monitor.probeLastResult||{},topology=callTopology.sample();
+      var scope=resolveMetaScope(probe,topology,tabReadiness,preparationMetaByTab,now),tabIds=scope.ids;
       var version=chrome.runtime.getManifest().version,rows=[];
       for(var tabId of Array.from(tabIds).slice(0,20)){
         var rd=tabReadiness.get(tabId)||{},mc=(probe.tabs||[]).find(function(x){return x.tabId===tabId;})||{},pf=SignalPresenceGuard.preflightMeta(tabId);
@@ -1425,16 +1493,17 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
       }
       var sync=SignalObservationSync.metaSnapshot(),commit=lastCommitTiming||{},pendingAge=eventQueueDepth&&eventQueueOldestMono!==null?Math.max(0,performance.now()-eventQueueOldestMono):null;
       var payload={metaSchema:"capacity-v1",metaWorkerOriginMs:performance.timeOrigin,metaSampleEpochMs:now,metaSuppressed,
-        metaTabCount:tabIds.size,metaTabOverflow:Math.max(0,tabIds.size-rows.length),metaRows:rows,
+        metaTabCount:tabIds.size,metaTabOverflow:Math.max(0,tabIds.size-rows.length,scope.tabOverflow),metaRows:rows,metaScopeState:scope.state,metaCachedOutside:scope.cachedOutside,metaCacheOverflow:scope.cacheOverflow,
         metaProbeBusy:monitor.probeBusy,metaProbeAgeMs:monitor.probeAgeMs,metaProbeCompletionAgeMs:monitor.probeLastCompletionAgeMs,metaProbeSkipped:monitor.probeSkipped,metaProbeFailures:monitor.probeFailures,
         metaProbeEligible:probe.eligible??null,metaProbeCovered:probe.covered??null,metaProbeResponsive:probe.responsive??null,metaProbeSchedulerLagMs:probe.lagMs??null,
         metaEventQueueDepth:eventQueueDepth,metaEventQueueOldestMs:pendingAge,metaEventQueueFailures:eventQueueFailures,metaSequenceHighWater:eventSequenceHighWater,
         metaLastDbWriteMs:commit.previousDbWriteMs??null,metaLastRingWriteMs:commit.previousRingWriteMs??null,metaLastDbSucceeded:commit.previousDbSucceeded??null,metaLastRingSucceeded:commit.previousRingSucceeded??null,
         ...sync};
       payload.metaSyncSequenceDistance=Number.isSafeInteger(eventSequenceHighWater)&&Number.isSafeInteger(sync.metaSyncAckSequence)&&eventSequenceHighWater>=sync.metaSyncAckSequence?eventSequenceHighWater-sync.metaSyncAckSequence:null;
-      payload.metaEvidenceState=monitor.probeBusy&&monitor.probeAgeMs>8000||pendingAge>5000||sync.metaSyncQueueDepth>2||sync.metaSyncActiveAgeMs>120000||commit.previousDbSucceeded===false||commit.previousRingSucceeded===false||sync.metaSyncFailures>0?"DEGRADED":!rows.length||!rows.every(r=>r.notificationCoverage==="FRESH_SAMPLE")||sync.metaSyncAckSequence===null||sync.metaSyncSampleAgeMs===null||sync.metaSyncSampleAgeMs>120000||sync.metaSyncBacklog===null||sync.metaSyncBacklog>200||payload.metaSyncSequenceDistance===null||payload.metaSyncSequenceDistance>200||sync.metaSyncAckAgeMs===null||sync.metaSyncAckAgeMs>120000||commit.previousDbSucceeded!==true||commit.previousRingSucceeded!==true?"UNKNOWN":"DEMONSTRATED_LOCAL";
+      payload.metaEvidenceState=monitor.probeBusy&&monitor.probeAgeMs>8000||pendingAge>5000||sync.metaSyncQueueDepth>2||sync.metaSyncActiveAgeMs>120000||commit.previousDbSucceeded===false||commit.previousRingSucceeded===false||sync.metaSyncFailures>0?"DEGRADED":scope.state!=="COHERENT_POINT_SAMPLE"||!rows.length||!rows.every(r=>r.notificationCoverage==="FRESH_SAMPLE")||sync.metaSyncAckSequence===null||sync.metaSyncSampleAgeMs===null||sync.metaSyncSampleAgeMs>120000||sync.metaSyncBacklog===null||sync.metaSyncBacklog>200||payload.metaSyncSequenceDistance===null||payload.metaSyncSequenceDistance>200||sync.metaSyncAckAgeMs===null||sync.metaSyncAckAgeMs>120000||commit.previousDbSucceeded!==true||commit.previousRingSucceeded!==true?"UNKNOWN":"DEMONSTRATED_LOCAL";
+      if(topology)Object.assign(payload,topology);
       metaSampleOutstanding=true;metaSuppressed=0;
-      appendEvent({action:"OBSERVABILITY_CAPACITY_SAMPLE",payload,level:"info",source:"background"},function(){metaSampleOutstanding=false;});
+      appendEvent({action:"OBSERVABILITY_CAPACITY_SAMPLE",payload,level:"info",source:"background"},function(event){metaSampleOutstanding=false;if(event&&topology)callTopology.ack(topology.topologyThroughSeq,topology.topologyEpoch);});
     }catch(_){metaSampleOutstanding=false;metaSuppressed++;}
   }
   function record(action, payload, level, source) {
