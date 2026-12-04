@@ -1,0 +1,77 @@
+name: OBS-009 exact candidate cloud checks
+on:
+  push:
+    branches:
+      - ocp/observabilidad/OBS-009-11-cloud-checks-20261204
+    paths:
+      - '.github/workflows/obs-009-exact-cloud-checks.yml'
+permissions:
+  contents: read
+jobs:
+  exact-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6315f686c8ec9eead08bf4b7fbf5b307b2939f18
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact product SHA and 61-file inventory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne '6315f686c8ec9eead08bf4b7fbf5b307b2939f18') { throw 'Unexpected checkout SHA' }
+          if ((Get-FileHash payload-sha256.json).Hash.ToLowerInvariant() -ne '2944c6df23be856503915a4b01ca22509caadfa587344a8a6c154c0b52e9da21') { throw 'Inventory hash mismatch' }
+          $entries = (Get-Content payload-sha256.json -Raw | ConvertFrom-Json).files
+          if ($entries.Count -ne 61) { throw 'Inventory count mismatch' }
+          foreach ($entry in $entries) {
+            if ((Get-FileHash -LiteralPath $entry.path).Hash -ne $entry.sha256) { throw ('Payload mismatch: '+$entry.path) }
+          }
+          Write-Output 'EXACT_PRODUCT_INVENTORY=PASS 61/61'
+      - name: Run cumulative regressions and observation compatibility
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tests = @(
+            @{ name = 'autoanswer-latency-regression-test.mjs'; sha = 'a53cf17cdb846974350eddb8958c8ed6bbf0e94bed67b23165783a1a0c86ef97' },
+            @{ name = 'autoanswer-profile-overlay-regression-test.mjs'; sha = 'e904fded7648d87a2d4e8d41ace118f36c759baada88a2d182afc7fe233b5d1e' },
+            @{ name = 'autoanswer-runtime-guard-test.mjs'; sha = 'bcdb92efc107183757e3adc9d52f40f0b8610de091d077ec1caa70214b3379f9' },
+            @{ name = 'dashboard-navigation-test.mjs'; sha = '67663dcb029d672de4464154206da701508bb1c040228aa2e125451bcfdd9044' },
+            @{ name = 'microphone-global-toggle-test.mjs'; sha = '540d3fd5efcca6e7219a0685c82571de748a9333372f3e24b0d2e9d6e0e9ddfa' },
+            @{ name = 'microphone-guard-test.mjs'; sha = '79d36b7248a42dc33be24f7de5a3466bcc5c451bbcb52c3be58c9e4a21a49c85' },
+            @{ name = 'overlay-activation-regression-test.mjs'; sha = 'c6bacc7102817a7d194e96e99b24787dbeb8cd86dc8ce26ad21862887149b465' },
+            @{ name = 'overlay-global-toggle-regression-test.mjs'; sha = '6b2402857f7a617c5ad568473da6738c6addd6e1dde40dd8fdff3207938b5e9d' },
+            @{ name = 'portable-root-test.mjs'; sha = 'f0440aa8423de39dea85f97c6d9269bee619a0eae111126c8ed59814234c4e5e' },
+            @{ name = 'presence-connect-test.mjs'; sha = 'ae78a01f41a5968ac2fc119f49a9e1fadb4db7dfa928a25aab10460bf947b941' },
+            @{ name = 'presence-guard-test.mjs'; sha = '2352198f03177437de345491388df0f6a36f84dc16eb0f8811b64b2feecbaa45' },
+            @{ name = 'signal-interpreter-longitudinal-regression-test.mjs'; sha = '7872798c56f79e6855634d2b730c403aa558155c7ce71f559173183d559b20ab' },
+            @{ name = 'tab-audio-preflight-test.mjs'; sha = '934622e269a5e4e7f3483c70aaf574cf01f00822163f8aff10032e5fee580a34' },
+            @{ name = 'transcription-disabled-regression-test.mjs'; sha = 'b4a94bc945ab0441f5080bf15a5c367a5286bfec4f771a7991845a2539129377' },
+            @{ name = 'verify-release-package.mjs'; sha = 'ceac187577d98266ac08bae7ce4c06861e3ac7993aa030b10342b620f7226e2a' }
+          )
+          $failed = 0
+          $passed = 0
+          foreach ($test in $tests) {
+            $file = Join-Path tools $test.name
+            if ((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -ne $test.sha) { throw ('Test identity mismatch: '+$file) }
+            Write-Output ('TEST_START '+$test.name)
+            node $file
+            if ($LASTEXITCODE -ne 0) { $failed++; Write-Output ('TEST_FAIL '+$test.name) } else { $passed++; Write-Output ('TEST_PASS '+$test.name) }
+          }
+          Write-Output ("CUMULATIVE_REGRESSION_RESULT=$passed/15")
+          foreach ($name in @('observability-call-lifecycle-sync-test.mjs','observability-relay-batch-test.mjs','observability-freshness-audit-test.mjs')) {
+            Write-Output ('ADDITIONAL_TEST_START '+$name)
+            node (Join-Path tools $name)
+            if ($LASTEXITCODE -ne 0) { $failed++; Write-Output ('ADDITIONAL_TEST_FAIL '+$name) } else { Write-Output ('ADDITIONAL_TEST_PASS '+$name) }
+          }
+          "Product SHA: 6315f686c8ec9eead08bf4b7fbf5b307b2939f18; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
+          if ($failed -ne 0) { exit 1 }
+      - name: Explicit limitations
+        if: always()
+        shell: pwsh
+        run: |
+          "Read-only synthetic regression execution on exact candidate. No release, deployment, production data, or authority claim. Native mandatory scope/version/package controls remain independent." >> $env:GITHUB_STEP_SUMMARY
