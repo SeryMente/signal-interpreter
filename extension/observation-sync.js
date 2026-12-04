@@ -5,7 +5,10 @@ var MAX_BATCH=200;
 var EVENT_THRESHOLD=50;
 var MIN_GAP_MS=10000;
 var timer=null,lastTriggerAt=0,pendingEvents=0,alarmScheduled=false,flushQueue=Promise.resolve();
-var automaticFlight=null;
+var automaticFlight=null,syncMeta=null,syncQueueDepth=0,syncActiveSince=null,syncQueueEnqueued=0;
+function rememberSync(state){syncMeta={at:Date.now(),ack:Number.isSafeInteger(state.ackedSequence)?state.ackedSequence:null,backlog:Number.isSafeInteger(state.pendingCount)?state.pendingCount:null,lastSuccess:Date.parse(state.lastSuccessAt),failures:Number.isSafeInteger(state.consecutiveFailures)?state.consecutiveFailures:null,verified:state.destination==="google-drive"&&typeof state.lastDriveFileId==="string"&&/^[a-f0-9]{64}$/i.test(state.lastDriveSha256||"")};return state;}
+function metaSnapshot(){var now=Date.now(),m=syncMeta;return {metaSyncQueueDepth:syncQueueDepth,metaSyncQueueEnqueued:syncQueueEnqueued,metaSyncActiveAgeMs:syncActiveSince!==null&&now>=syncActiveSince?now-syncActiveSince:null,metaSyncAckSequence:m?.verified?m.ack:null,metaSyncBacklog:m?.backlog??null,metaSyncFailures:m?.failures??null,metaSyncSampleAgeMs:m&&now>=m.at?now-m.at:null,metaSyncAckAgeMs:m?.verified&&Number.isFinite(m.lastSuccess)&&now>=m.lastSuccess?now-m.lastSuccess:null};}
+function queueFlush(fn){syncQueueDepth++;syncQueueEnqueued++;var run=flushQueue.then(function(){syncActiveSince=Date.now();return fn();},function(){syncActiveSince=Date.now();return fn();}).finally(function(){syncActiveSince=null;syncQueueDepth--;});flushQueue=run.catch(function(){});return run;}
 var PERIODIC_ALARM="signal-observation-sync";
 var RETRY_ALARM="signal-observation-sync-retry";
 
@@ -73,14 +76,14 @@ function safeEvent(e){
 }
 async function getState(){
   var s=await chrome.storage.local.get(["signalObservationSyncState"]);
-  return Object.assign({
+  return rememberSync(Object.assign({
     ackedSequence:0,pendingCount:0,lastAttemptAt:null,lastSuccessAt:null,lastBatchId:null,
     lastRelayAcceptedAt:null,lastAutomaticPublishAt:null,lastAutomaticBatchId:null,lastManualPublishAt:null,lastManualBatchId:null,lastPackageBuildAt:null,consecutiveFailures:0,lastError:null,
     pendingCheckpointTargetSequence:0,pendingCheckpointReason:null,pendingCheckpointAt:null,
     lastCheckpointFlushAt:null,lastCheckpointSequence:0,lastCheckpointBatches:0
-  },s.signalObservationSyncState||{});
+  },s.signalObservationSyncState||{}));
 }
-async function setState(state){await chrome.storage.local.set({signalObservationSyncState:state});}
+async function setState(state){await chrome.storage.local.set({signalObservationSyncState:state});rememberSync(state);}
 function scheduleRetry(delayMs){
   try{chrome.alarms.create(RETRY_ALARM,{when:Date.now()+Math.max(1000,delayMs)});}catch(_){}
 }
@@ -173,7 +176,7 @@ async function flushInternal(reason){
   var batchId=data.state.pendingDriveBatch?.batchId||("batch-"+crypto.randomUUID());
   var streamId=data.state.streamId||("stream-"+crypto.randomUUID());
   var payload=data.state.pendingDriveBatch||{
-    schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:"si-observability-taxonomy/v3",projectionRevision:6,previousAckedSequence:Number(data.state.ackedSequence||0),
+    schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:"si-observability-taxonomy/v3",projectionRevision:7,previousAckedSequence:Number(data.state.ackedSequence||0),
     batchId:batchId,streamId:streamId,createdAt:iso(),trigger:reason||"scheduled",
     extensionVersion:chrome.runtime.getManifest().version,events:data.events,summary:data.summary
   };
@@ -274,26 +277,8 @@ async function flushThroughInternal(targetSequence,reason,maxBatches){
     lastResult:lastResult||null
   };
 }
-function flushThrough(targetSequence,reason,maxBatches){
-  var run=flushQueue.then(function(){return flushThroughInternal(targetSequence,reason,maxBatches);},function(){return flushThroughInternal(targetSequence,reason,maxBatches);});
-  flushQueue=run.catch(function(){});
-  return run;
-}
-function flush(reason){
-  var run=flushQueue.then(async function(){
-    var state=await getState();
-    var target=Number(state.pendingCheckpointTargetSequence||0);
-    if(target>Number(state.ackedSequence||0))return flushThroughInternal(target,state.pendingCheckpointReason||reason||"call-ended",12);
-    return flushInternal(reason);
-  },async function(){
-    var state=await getState();
-    var target=Number(state.pendingCheckpointTargetSequence||0);
-    if(target>Number(state.ackedSequence||0))return flushThroughInternal(target,state.pendingCheckpointReason||reason||"call-ended",12);
-    return flushInternal(reason);
-  });
-  flushQueue=run.catch(function(){});
-  return run;
-}
+function flushThrough(targetSequence,reason,maxBatches){return queueFlush(function(){return flushThroughInternal(targetSequence,reason,maxBatches);});}
+function flush(reason){return queueFlush(async function(){var state=await getState();var target=Number(state.pendingCheckpointTargetSequence||0);if(target>Number(state.ackedSequence||0))return flushThroughInternal(target,state.pendingCheckpointReason||reason||"call-ended",12);return flushInternal(reason);});}
 function requestAutomaticFlush(reason){
   if(automaticFlight)return automaticFlight;
   var run=flush(reason);automaticFlight=run;
@@ -312,5 +297,5 @@ function noteEvent(event){
 function start(){
   try{chrome.alarms.create(PERIODIC_ALARM,{delayInMinutes:1,periodInMinutes:1});}catch(_){}
 }
-global.SignalObservationSync={noteEvent:noteEvent,flush:flush,flushThrough:flushThrough,start:start,safeEvent:safeEvent};
+global.SignalObservationSync={metaSnapshot,flushAutomatic:requestAutomaticFlush, noteEvent:noteEvent,flush:flush,flushThrough:flushThrough,start:start,safeEvent:safeEvent};
 })(typeof self!=="undefined"?self:window);

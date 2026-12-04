@@ -240,12 +240,12 @@ async function projectTaxonomy(batch,forensic=false){
     if(v==null||!["string","number"].includes(typeof v)||String(v).length===0||/^\[(?:REDACTED|PHONE|EMAIL|OMITTED|MAX_DEPTH)\]$/.test(String(v)))return null;
     const key=String(v).slice(0,512);if(!memo.has(key))memo.set(key,await hash(salt+":"+key));return memo.get(key);
   }
-  const mc6=batch.projectionRevision===6,mc5=batch.projectionRevision===5||mc6,mc4=batch.projectionRevision===4||mc5,mc=batch.projectionRevision===3||mc4;
+  const mc7=batch.projectionRevision===7,mc6=batch.projectionRevision===6||mc7,mc5=batch.projectionRevision===5||mc6,mc4=batch.projectionRevision===4||mc5,mc=batch.projectionRevision===3||mc4;
   const events=[],counts=Object.fromEntries(DOMAIN_NAMES.map(x=>[x,0])),byAction={},aggregateIndex=new Map();
   let previous=0,aggregated=0,unknown=0;
   for(const e of batch.events){
     if(!Number.isSafeInteger(e.sequence)||e.sequence<=previous)fail("invalid-event-sequence");previous=e.sequence;
-    const raw=typeof e.action==="string"?e.action:"UNKNOWN",known=KNOWN_ACTIONS.has(raw)||(mc&&MC_ACTIONS.has(raw))||(mc4&&["MC_INCIDENT_ARCHIVE_VERIFIED","MC_INCIDENT_ARCHIVE_PENDING"].includes(raw))||(mc5&&raw==="MC_TAB_LIFECYCLE")||(mc6&&["AUTO_ANSWER_PREPARATION_PROBE","AUTO_ANSWER_PREPARATION_RESULT","AUTO_ANSWER_PREPARATION_INCOMPLETE"].includes(raw));
+    const raw=typeof e.action==="string"?e.action:"UNKNOWN",known=KNOWN_ACTIONS.has(raw)||(mc&&MC_ACTIONS.has(raw))||(mc4&&["MC_INCIDENT_ARCHIVE_VERIFIED","MC_INCIDENT_ARCHIVE_PENDING"].includes(raw))||(mc5&&raw==="MC_TAB_LIFECYCLE")||(mc6&&["AUTO_ANSWER_PREPARATION_PROBE","AUTO_ANSWER_PREPARATION_RESULT","AUTO_ANSWER_PREPARATION_INCOMPLETE"].includes(raw))||(mc7&&raw==="OBSERVABILITY_CAPACITY_SAMPLE");
     const action=known?raw:"UNMAPPED_EVENT";
     const [domain,responsibility]=mc&&/^MC_(?:OBSERVER|WATCHDOG)/.test(action)?["SALUD_TECNICA","RUNTIME"]:mc&&/^MC_(?:CONNECT|ATTEMPT)/.test(action)?["OPERACION","AUTO_ANSWER"]:mc&&/^MC_(?:NOTICE|INCIDENT)/.test(action)?["OPERACION","LLAMADAS"]:classifyAction(action);
     counts[domain]++;byAction[action]=(byAction[action]||0)+1;if(!known)unknown++;
@@ -287,6 +287,16 @@ async function projectTaxonomy(batch,forensic=false){
         for(const [k,allowed] of Object.entries({kind:["RING_ASSET","WS_HANDSHAKE","RPC_HTTP","XHR_FETCH","NAVIGATION"],phase:["START","END","ERROR"],requestMethod:["GET","POST","PUT","PATCH","DELETE","OPTIONS","HEAD","OTHER"]}))if(allowed.includes(n[k]))out[k]=n[k];
         for(const [k,v] of Object.entries({requestRef:n.requestRef,endpointRef:n.endpointRef,documentRef:n.documentRef,tabId:n.tabId})){const h=await opaque(v);if(h)out[k]=h;}return out;
       }));
+    }
+    if(mc7){
+      for(const k of ["sourceAgeMs","reportQueueMs"])if(typeof p[k]==="number"&&Number.isFinite(p[k])&&p[k]>=0)details[k]=p[k];if(typeof p.reportFresh==="boolean")details.reportFresh=p.reportFresh;
+      if(raw==="OBSERVABILITY_CAPACITY_SAMPLE"&&p.metaSchema==="capacity-v1"){
+        details.metaSchema="capacity-v1";
+        if(["DEMONSTRATED_LOCAL","DEGRADED","UNKNOWN","UNAVAILABLE"].includes(p.metaEvidenceState))details.metaEvidenceState=p.metaEvidenceState;
+        for(const k of ["metaWorkerOriginMs","metaSampleEpochMs","metaSuppressed","metaTabCount","metaTabOverflow","metaProbeAgeMs","metaProbeCompletionAgeMs","metaProbeSkipped","metaProbeFailures","metaProbeEligible","metaProbeCovered","metaProbeResponsive","metaProbeSchedulerLagMs","metaEventQueueDepth","metaEventQueueOldestMs","metaEventQueueFailures","metaSequenceHighWater","metaSyncSequenceDistance","metaLastDbWriteMs","metaLastRingWriteMs","metaSyncQueueDepth","metaSyncQueueEnqueued","metaSyncActiveAgeMs","metaSyncAckSequence","metaSyncBacklog","metaSyncFailures","metaSyncSampleAgeMs","metaSyncAckAgeMs"])if(typeof p[k]==="number"&&Number.isFinite(p[k])&&p[k]>=0)details[k]=p[k];
+        for(const k of ["metaProbeBusy","metaLastDbSucceeded","metaLastRingSucceeded"])if(typeof p[k]==="boolean")details[k]=p[k];
+        if(Array.isArray(p.metaRows))details.metaRows=await Promise.all(p.metaRows.slice(0,20).map(async v=>{const o={};for(const k of ["tabId","documentRef"]){const h=await opaque(v[k]);if(h)o[k]=h;}for(const k of ["readinessAgeMs","coverageAgeMs","probeRoundtripMs","probeHandlerMs","probeOutsideHandlerMs","preflightAgeMs","preflightRemainingMs","preflightGeneration","preflightRevision","preflightFlightAgeMs","preflightRawPending","preflightStarts","preflightCompleted","preflightTimeouts","preflightHits","preflightMisses","preflightInvalidations","preflightLastCompletionAgeMs","preflightStorageMs","preflightIdleMs","preflightTabsMs","preflightTimerGapMs","preflightWorkerOriginMs"])if(typeof v[k]==="number"&&Number.isFinite(v[k])&&v[k]>=0)o[k]=v[k];for(const k of ["runtimeFresh","sameDocument","preflightValid","preflightArmed","preflightBusy"])if(typeof v[k]==="boolean")o[k]=v[k];for(const [k,a] of Object.entries({capabilityState:["DEMONSTRATED_LOCAL","DEGRADED","UNKNOWN","UNAVAILABLE"],capabilityReason:["RUNTIME_OR_CLOCK_UNKNOWN","INTENTIONALLY_DISARMED","LOCAL_GUARD_BLOCKED","FRESH_LOCAL_PREDICATES","PREFLIGHT_NOT_FRESH_OR_GENERATION","RUNTIME_ABSENT_AT_PROBE"],notificationCoverage:["FRESH_SAMPLE","INDETERMINATE","UNKNOWN"],transportState:["UNKNOWN"],adjudicationState:["NO_OBSERVABLE"],preflightState:["DISARMED","UNAVAILABLE","FRESH","PENDING_OR_QUARANTINED","STALE","UNKNOWN"],preflightLastOutcome:["UNKNOWN","RUNNING","INVALIDATED","INELIGIBLE","COMPLETED","TIMEOUT","API_ERROR"],preflightLastInvalidation:["prepared-check-timeout","prepared-api-unavailable","prepared-check-unavailable-or-ineligible","prepared-profile-unavailable","tab-created","tab-removed","tab-replaced","tab-state-changed","policy-changed","session-restore"]}))if(a.includes(v[k]))o[k]=v[k];return o;}));
+      }
     }
     const metric=cleanFields(e.metrics);if(Object.keys(metric).length)details.metrics={...(details.metrics||{}),...metric};
     const expected=cleanFields(e.expected);if(Object.keys(expected).length)details.expected=expected;
@@ -397,7 +407,7 @@ async function freezeObservation(s,batch){
   }
   if(saved&&(!prior?.verified||prior.logicalId!==saved.batchId))fail("previous-projection-unverified");
   const safe=await (batch.taxonomyVersion===TAXONOMY_VERSION?projectTaxonomy(batch):safeBatch(batch));
-  if(batch.projectionRevision===2||batch.projectionRevision===3||batch.projectionRevision===4||batch.projectionRevision===5||batch.projectionRevision===6){
+  if(batch.projectionRevision===2||batch.projectionRevision===3||batch.projectionRevision===4||batch.projectionRevision===5||batch.projectionRevision===6||batch.projectionRevision===7){
     const ack=batch.previousAckedSequence;
     if(!Number.isSafeInteger(ack)||ack<0||ack>=batch.events[0].sequence)fail("invalid-previous-ack");
     let previous=ack,missing=0;const ranges=[];
@@ -625,7 +635,7 @@ async function uploadIncident(input){
     const incidentRef=await hash(salt+":"+input.incidentId);
     const rows=input.events.slice().sort((a,b)=>a.sequence-b.sequence),parts=[];
     for(let i=0;i<rows.length;i+=200){
-      const subset=rows.slice(i,i+200),batch={schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:TAXONOMY_VERSION,projectionRevision:6,batchId:"batch-"+crypto.randomUUID(),streamId:input.streamId,createdAt:input.observedAt,extensionVersion:chrome.runtime.getManifest().version,trigger:"manual",events:subset.map(global.SignalObservationSync.safeEvent)};
+      const subset=rows.slice(i,i+200),batch={schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:TAXONOMY_VERSION,projectionRevision:7,batchId:"batch-"+crypto.randomUUID(),streamId:input.streamId,createdAt:input.observedAt,extensionVersion:chrome.runtime.getManifest().version,trigger:"manual",events:subset.map(global.SignalObservationSync.safeEvent)};
       const p=await projectTaxonomy(batch,true);
       const body=JSON.stringify({schema:"signal-interpreter-incident-evidence/v1",incidentId:incidentRef,streamId:p.streamId||null,partIndex:parts.length,events:p.events,firstSequence:p.summary.firstSequence,lastSequence:p.summary.lastSequence});
       parts.push({logicalId:incidentRef+"-part-"+parts.length,body,sha256:await hash(body),firstSequence:p.summary.firstSequence,lastSequence:p.summary.lastSequence,count:p.events.length,receipt:null});

@@ -74,6 +74,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   var offscreenCreation = null;
   var captionCaptureBlock = null;
   var eventQueue = Promise.resolve(), lastCommitTiming=null, eventQueueFailures=0, eventSequenceHighWater=null;
+  var eventQueueDepth=0,eventQueueOldestMono=null;
   var stateQueue = Promise.resolve();
   var cachedConfig = Object.assign({}, DEFAULT_CONFIG);
   var signalGroqQueue = Promise.resolve();
@@ -1001,6 +1002,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   // A widget is not the answering runtime. Verify and prepare only the exact profile.
   // This work never waits on the call-acceptance path and never arms or clicks.
   var autoAnswerPreparationFlights = new Map();
+  var preparationMetaByTab=new Map();
   var autoAnswerPreparationScan = null;
   function preparedProfileTab(tab) {
     return !!(tab && Number.isInteger(tab.id) && isAuthorizedProfileUrl(tab.url) &&
@@ -1054,6 +1056,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   function reportPreparation(tabId, trigger, stage, result) {
     var status=result&&result.status||"unconfirmed";
     var runtimeState=status==="missing"?"ABSENT":status==="present"?(result.observerActive===true&&result.ready===true?"PREPARED":"ACTIVE_NOT_READY"):"UNVERIFIED";
+    preparationMetaByTab.set(tabId,{runtimeState,at:Date.now()});if(preparationMetaByTab.size>20)preparationMetaByTab.delete(preparationMetaByTab.keys().next().value);
     record(stage==="probe"?"AUTO_ANSWER_PREPARATION_PROBE":"AUTO_ANSWER_PREPARATION_RESULT",{
       tabId:tabId,trigger:trigger||"unknown",preparationStage:stage,preparationOutcome:status,runtimeState:runtimeState,
       preparationObserverActive:status==="present"?result.observerActive===true:null,
@@ -1296,10 +1299,11 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   function appendEvent(input, callback) {
     var receivedEpochMs=Date.now(),receivedMonoMs=performance.now(),workerOriginMs=performance.timeOrigin;
     var capturedInput = JSON.parse(JSON.stringify(input || {}));
+    if(eventQueueDepth++===0)eventQueueOldestMono=receivedMonoMs;
     if(!capturedInput.timestamp)capturedInput.timestamp=new Date(receivedEpochMs).toISOString();
     eventQueue = eventQueue.then(async function () {
       input = capturedInput;
-      var queueStartedMonoMs=performance.now();
+      var queueStartedMonoMs=performance.now();eventQueueOldestMono=receivedMonoMs;
       var stored = await chrome.storage.local.get(["effectifEvents", "effectifEventSequence", "effectifTelemetryHealth"]);
       var storageReadMs=performance.now()-queueStartedMonoMs;
       var localSequence=Number(stored.effectifEventSequence||0),sequenceRecoveryMs=null,sequenceRecoveredAboveLocal=null;
@@ -1369,7 +1373,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
       eventQueueFailures++;
       console.error("[SIGNAL-INTERPRETER] EVENT_LOG_ERROR", String(error));
       if (callback) callback(null);
-    });
+    }).finally(function(){eventQueueDepth=Math.max(0,eventQueueDepth-1);if(eventQueueDepth===0)eventQueueOldestMono=null;});
   }
   async function mcRecoverySafe(tabs){
     if(!Array.isArray(tabs)||tabs.some(function(t){return t&&(potentialCallRoute(t.url)||potentialCallRoute(t.pendingUrl));}))return false;
@@ -1388,6 +1392,51 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     return runExtensionScript({target:{tabId:tabId,documentIds:[row.documentId]},files:["missed-call-observation.js"],world:"ISOLATED"});
   }
   var missedCallMonitor=SignalMissedCallObservation.createMonitor({chrome:chrome,append:appendEvent,mutate:mutateState,readWindow:function(start,end){return KhoraTelemetryDB.getIncidentWindow(start,end);},readEvent:function(sequence){return KhoraTelemetryDB.getEventBySequence(sequence);},archive:function(x){return SignalObservabilityRelay.uploadIncident(x);},readiness:function(tabId){return tabReadiness.get(tabId)||{};},callSafe:mcRecoverySafe,installObserver:recoverPassiveObserver});
+  function evaluateCapacity(row, now, version){
+    var rd=row.readiness||{},pf=row.preflight||{},mc=row.coverage||{},prep=row.preparation||{};
+    var age=Number.isFinite(rd.sourceAt)&&now>=rd.sourceAt?now-rd.sourceAt:null;
+    var runtimeFresh=age!==null&&age<=5000&&rd.runtimeVersion===version&&!!rd.documentRef;
+    var coverageAge=Number.isFinite(mc.sourceAt)&&now>=mc.sourceAt?now-mc.sourceAt:null;
+    var sameDocument=!!rd.documentRef&&rd.documentRef===mc.documentRef;
+    var covered=mc.covered===true&&coverageAge!==null&&coverageAge<=8000&&sameDocument;
+    var prepared=runtimeFresh&&rd.ready===true&&pf.preflightValid===true&&rd.presenceGeneration===pf.preflightGeneration;
+    var state="UNKNOWN",why="RUNTIME_OR_CLOCK_UNKNOWN";
+    if(pf.preflightArmed===false){state="UNAVAILABLE";why="INTENTIONALLY_DISARMED";}
+    else if(runtimeFresh&&rd.ready===false){state="UNAVAILABLE";why="LOCAL_GUARD_BLOCKED";}
+    else if(prepared){state="DEMONSTRATED_LOCAL";why="FRESH_LOCAL_PREDICATES";}
+    else if(runtimeFresh&&rd.ready===true){state="DEGRADED";why="PREFLIGHT_NOT_FRESH_OR_GENERATION";}
+    else if(prep.runtimeState==="ABSENT"&&Number.isFinite(prep.at)&&now>=prep.at&&now-prep.at<=5000){state="UNAVAILABLE";why="RUNTIME_ABSENT_AT_PROBE";}
+    return {capabilityState:state,capabilityReason:why,runtimeFresh,readinessAgeMs:age,coverageAgeMs:coverageAge,sameDocument,notificationCoverage:covered?"FRESH_SAMPLE":mc.responsive===true?"INDETERMINATE":"UNKNOWN",transportState:"UNKNOWN",adjudicationState:"NO_OBSERVABLE",documentRef:rd.documentRef||null,probeRoundtripMs:mc.probeRoundtripMs??null,probeHandlerMs:mc.probeHandlerMs??null,probeOutsideHandlerMs:mc.probeOutsideHandlerMs??null,...pf};
+  }
+  var lastMetaSampleAt=0,metaSampleOutstanding=false,metaSuppressed=0;
+  function sampleMeta(){
+    var now=Date.now();if(!cachedConfig.observationEnabled)return;
+    if(metaSampleOutstanding||now>=lastMetaSampleAt&&now-lastMetaSampleAt<15000){metaSuppressed++;return;}
+    lastMetaSampleAt=now;
+    try{
+      var monitor=missedCallMonitor.metaSnapshot(),probe=monitor.probeLastResult||{},tabIds=new Set();
+      for(var x of probe.tabs||[])if(Number.isInteger(x.tabId))tabIds.add(x.tabId);
+      for(var tabId of tabReadiness.keys())if(tabIds.size<20)tabIds.add(tabId);
+      for(var tabId of preparationMetaByTab.keys())if(tabIds.size<20)tabIds.add(tabId);
+      var version=chrome.runtime.getManifest().version,rows=[];
+      for(var tabId of Array.from(tabIds).slice(0,20)){
+        var rd=tabReadiness.get(tabId)||{},mc=(probe.tabs||[]).find(function(x){return x.tabId===tabId;})||{},pf=SignalPresenceGuard.preflightMeta(tabId);
+        rows.push({tabId,...evaluateCapacity({readiness:rd,preflight:pf,coverage:mc,preparation:preparationMetaByTab.get(tabId)},now,version)});
+      }
+      var sync=SignalObservationSync.metaSnapshot(),commit=lastCommitTiming||{},pendingAge=eventQueueDepth&&eventQueueOldestMono!==null?Math.max(0,performance.now()-eventQueueOldestMono):null;
+      var payload={metaSchema:"capacity-v1",metaWorkerOriginMs:performance.timeOrigin,metaSampleEpochMs:now,metaSuppressed,
+        metaTabCount:tabIds.size,metaTabOverflow:Math.max(0,tabIds.size-rows.length),metaRows:rows,
+        metaProbeBusy:monitor.probeBusy,metaProbeAgeMs:monitor.probeAgeMs,metaProbeCompletionAgeMs:monitor.probeLastCompletionAgeMs,metaProbeSkipped:monitor.probeSkipped,metaProbeFailures:monitor.probeFailures,
+        metaProbeEligible:probe.eligible??null,metaProbeCovered:probe.covered??null,metaProbeResponsive:probe.responsive??null,metaProbeSchedulerLagMs:probe.lagMs??null,
+        metaEventQueueDepth:eventQueueDepth,metaEventQueueOldestMs:pendingAge,metaEventQueueFailures:eventQueueFailures,metaSequenceHighWater:eventSequenceHighWater,
+        metaLastDbWriteMs:commit.previousDbWriteMs??null,metaLastRingWriteMs:commit.previousRingWriteMs??null,metaLastDbSucceeded:commit.previousDbSucceeded??null,metaLastRingSucceeded:commit.previousRingSucceeded??null,
+        ...sync};
+      payload.metaSyncSequenceDistance=Number.isSafeInteger(eventSequenceHighWater)&&Number.isSafeInteger(sync.metaSyncAckSequence)&&eventSequenceHighWater>=sync.metaSyncAckSequence?eventSequenceHighWater-sync.metaSyncAckSequence:null;
+      payload.metaEvidenceState=monitor.probeBusy&&monitor.probeAgeMs>8000||pendingAge>5000||sync.metaSyncQueueDepth>2||sync.metaSyncActiveAgeMs>120000||commit.previousDbSucceeded===false||commit.previousRingSucceeded===false||sync.metaSyncFailures>0?"DEGRADED":!rows.length||!rows.every(r=>r.notificationCoverage==="FRESH_SAMPLE")||sync.metaSyncAckSequence===null||sync.metaSyncSampleAgeMs===null||sync.metaSyncSampleAgeMs>120000||sync.metaSyncBacklog===null||sync.metaSyncBacklog>200||payload.metaSyncSequenceDistance===null||payload.metaSyncSequenceDistance>200||sync.metaSyncAckAgeMs===null||sync.metaSyncAckAgeMs>120000||commit.previousDbSucceeded!==true||commit.previousRingSucceeded!==true?"UNKNOWN":"DEMONSTRATED_LOCAL";
+      metaSampleOutstanding=true;metaSuppressed=0;
+      appendEvent({action:"OBSERVABILITY_CAPACITY_SAMPLE",payload,level:"info",source:"background"},function(){metaSampleOutstanding=false;});
+    }catch(_){metaSampleOutstanding=false;metaSuppressed++;}
+  }
   function record(action, payload, level, source) {
     appendEvent({ action: action, payload: payload || {}, level: level || "info", source: source || "background" });
   }
@@ -3303,7 +3352,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     if (changeInfo.url || changeInfo.status === "loading" || changeInfo.status === "complete") {
       if (changeInfo.url && !isAuthorizedProfileUrl(changeInfo.url)) {
         tabAvailability.delete(Number(tabId));
-        tabReadiness.delete(Number(tabId));
+        tabReadiness.delete(Number(tabId));preparationMetaByTab.delete(Number(tabId));
       }
       if (changeInfo.url || (tab && isAuthorizedCloudUrl(tab.url))) refreshAllActionIndicators().catch(function () {});
       else refreshActionIndicator(tabId, tab && tab.url).catch(function () {});
@@ -3494,6 +3543,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
             authorizedProfile: event.payload && event.payload.authorizedProfile === true,
             exactUrl: String(event.payload && event.payload.exactUrl || ""),
             runtimeVersion: String(event.payload && event.payload.runtimeVersion || ""),
+            sourceAt:Date.parse(event.timestamp),documentRef:typeof sender.documentId==="string"&&/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(sender.documentId)?sender.documentId:null,presenceGeneration:Number.isSafeInteger(event.payload?.presenceGeneration)?event.payload.presenceGeneration:null,
             at: Date.now()
           });
           if (event.payload && event.payload.availability) {
@@ -3831,10 +3881,10 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   refreshExchangeRate("startup").catch(function(){});
   chrome.alarms.onAlarm.addListener(function(alarm){
     if(!alarm)return;
-    if(alarm.name===missedCallMonitor.alarm){missedCallMonitor.probe().catch(function(){});scanAutoAnswerPreparation("coverage-watchdog").catch(function(){});return;}
+    if(alarm.name===missedCallMonitor.alarm){missedCallMonitor.probe().then(sampleMeta,sampleMeta);scanAutoAnswerPreparation("coverage-watchdog").catch(function(){});return;}
     if(alarm.name==="signal-network-window"){flushNetworkActivity();hotloadHeartbeat("alarm").catch(function(error){record("HOTLOAD_HEARTBEAT_ERROR",{error:String(error)}, "warn","runtime");});return;}
     if(alarm.name==="signal-observation-sync"||alarm.name==="signal-observation-sync-retry"){
-      SignalObservationSync.flush("alarm").then(function(result){
+      SignalObservationSync.flushAutomatic("alarm").then(function(result){
         if(result && result.ok===false) record("OBSERVATION_SYNC_RETRY_SCHEDULED",{retryMs:result.retryMs||null,error:result.error||null,sequence:result.sequence||null},"warn","background");
       }).catch(function(error){record("OBSERVATION_SYNC_ALARM_ERROR",{error:String(error)},"warn","background");});
       return;

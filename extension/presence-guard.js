@@ -13,6 +13,7 @@
   // Bound the age from the START of the browser checks, not their completion.
   var PREPARED_TTL_MS = 1000, PREPARED_MIN_REMAINING_MS = 120;
   var preparedProof = null, prepareFlight = null, prepareRevision = 0, preparationEnabled = false;
+  var prepareRawPending=0,prepareFlightStartedAt=null,preflightStats={starts:0,completed:0,timeouts:0,hits:0,misses:0,invalidations:0,outcome:"UNKNOWN",invalidation:null,completedAt:null,storageMs:null,idleMs:null,tabsMs:null,lastTickAt:null,timerGapMs:null};
   function writeConfig(patch, extra) {
     var work = configWriteQueue.then(async function () {
       var current = (await chrome.storage.local.get(["effectifConfig"])).effectifConfig || {};
@@ -180,6 +181,7 @@
   function invalidatePrepared(why, revoke) {
     preparedProof = null;
     prepareRevision++;
+    preflightStats.invalidations++;preflightStats.invalidation=why||"unknown";
     // Do not free an outstanding reservation: a prior click may already be in transit.
     if (revoke && activeLease && !activeLease.invalidated) {
       activeLease.invalidated = true;
@@ -201,23 +203,44 @@
         (sender.tab.pendingUrl && !isAuthorizedProfileUrl(sender.tab.pendingUrl))) return null;
     return p;
   }
+  function preflightClock(){return typeof performance!=="undefined"&&typeof performance.now==="function"?performance.now():Date.now();}
+  function preflightMeta(tabId){
+    var now=Date.now(),p=preparedProof,age=p?now-p.startedAt:null,remaining=p?p.expiresAt-now:null;
+    var valid=!!(preparationEnabled&&armed&&!activeRestores&&!busy&&!activeLease&&p&&p.generation===generation&&p.revision===prepareRevision&&p.threshold===threshold&&age>=0&&remaining>=PREPARED_MIN_REMAINING_MS&&p.tabIds.has(tabId));
+    return {preflightState:!armed?"DISARMED":!preparationEnabled?"UNAVAILABLE":valid?"FRESH":prepareRawPending?"PENDING_OR_QUARANTINED":p?"STALE":"UNKNOWN",
+      preflightValid:valid,preflightAgeMs:age>=0&&age!==null?age:null,preflightRemainingMs:remaining>=0&&remaining!==null?remaining:null,
+      preflightGeneration:generation,preflightRevision:prepareRevision,preflightArmed:armed,preflightBusy:busy||!!activeLease||!!activeRestores,
+      preflightFlightAgeMs:prepareFlightStartedAt!==null?Math.max(0,now-prepareFlightStartedAt):null,preflightRawPending:prepareRawPending,
+      preflightStarts:preflightStats.starts,preflightCompleted:preflightStats.completed,preflightTimeouts:preflightStats.timeouts,preflightHits:preflightStats.hits,preflightMisses:preflightStats.misses,preflightInvalidations:preflightStats.invalidations,
+      preflightLastOutcome:preflightStats.outcome,preflightLastInvalidation:preflightStats.invalidation,preflightLastCompletionAgeMs:preflightStats.completedAt===null?null:now>=preflightStats.completedAt?now-preflightStats.completedAt:null,
+      preflightStorageMs:preflightStats.storageMs,preflightIdleMs:preflightStats.idleMs,preflightTabsMs:preflightStats.tabsMs,preflightTimerGapMs:preflightStats.timerGapMs,preflightWorkerOriginMs:typeof performance!=="undefined"&&Number.isFinite(performance.timeOrigin)?performance.timeOrigin:null};
+  }
   function refreshPrepared() {
-    if (!preparationEnabled || !armed || activeRestores || busy || prepareFlight) return;
+    var tick=Date.now();
+    preflightStats.timerGapMs=preflightStats.lastTickAt===null||tick<preflightStats.lastTickAt?null:tick-preflightStats.lastTickAt;
+    preflightStats.lastTickAt=tick;
+    if (!preparationEnabled || !armed || activeRestores || busy || prepareFlight || prepareRawPending) return;
     if (activeLease && Date.now() >= activeLease.expiresAt) activeLease = null;
     if (activeLease) return;
     var epoch = generation, revision = prepareRevision, seconds = threshold, startedAt = Date.now();
-    var work = Promise.resolve().then(function () {
-      return Promise.all([
-        chrome.storage.local.get(["signalLabLock", "effectifConfig"]),
-        idleState(seconds),
-        chrome.tabs.query({})
-      ]);
-    }).then(function (checks) {
-      if (!armed || activeRestores || generation !== epoch || prepareRevision !== revision || threshold !== seconds) return;
+    var times={},deadline=null,timeout=false;
+    prepareFlightStartedAt=startedAt;preflightStats.starts++;preflightStats.outcome="RUNNING";
+    function measured(name,fn){
+      var start=preflightClock();prepareRawPending++;
+      return Promise.resolve().then(fn).finally(function(){times[name]=Math.max(0,preflightClock()-start);prepareRawPending--;});
+    }
+    // Each unresolved browser operation remains quarantined. Late results cannot create a proof.
+    var raw=Promise.all([
+      measured("storageMs",function(){return chrome.storage.local.get(["signalLabLock","effectifConfig"]);}),
+      measured("idleMs",function(){return idleState(seconds);}),
+      measured("tabsMs",function(){return chrome.tabs.query({});})
+    ]);
+    var bounded=Promise.race([raw,new Promise(function(resolve,reject){deadline=setTimeout(function(){timeout=true;reject(new Error("prepared-check-timeout"));},PREPARED_TTL_MS);})]);
+    var work=bounded.then(function(checks){
+      if (!armed || activeRestores || generation !== epoch || prepareRevision !== revision || threshold !== seconds){preflightStats.outcome="INVALIDATED";return;}
       var values = checks[0], presence = checks[1], tabs = checks[2], now = Date.now();
       if (presence.state === "idle" || presence.state === "locked") {
-        disarm(presence.state === "idle" ? "idle-confirm-again" : "locked-confirm-again");
-        return;
+        preflightStats.outcome="INELIGIBLE";disarm(presence.state === "idle" ? "idle-confirm-again" : "locked-confirm-again");return;
       }
       if (!values || values.signalLabLock === true || !values.effectifConfig ||
           values.effectifConfig.autoAnswerEnabled !== true ||
@@ -225,23 +248,24 @@
           presence.state !== "active" || !Array.isArray(tabs) ||
           now < startedAt || now - startedAt >= PREPARED_TTL_MS ||
           tabs.some(function (t) { return t && (isPotentialCallUrl(t.url) || isPotentialCallUrl(t.pendingUrl)); })) {
-        invalidatePrepared("prepared-check-unavailable-or-ineligible", true);
-        return;
+        preflightStats.outcome="INELIGIBLE";invalidatePrepared("prepared-check-unavailable-or-ineligible", true);return;
       }
       var ids = new Set(tabs.filter(function (t) {
         return t && Number.isInteger(t.id) && isAuthorizedProfileUrl(t.url) &&
           (!t.pendingUrl || isAuthorizedProfileUrl(t.pendingUrl)) && t.discarded !== true && t.frozen !== true;
       }).map(function (t) { return t.id; }));
-      if (!ids.size) { invalidatePrepared("prepared-profile-unavailable", true); return; }
-      preparedProof = {
-        generation: epoch, revision: revision, threshold: seconds,
-        startedAt: startedAt, checkedAt: now, expiresAt: startedAt + PREPARED_TTL_MS, tabIds: ids
-      };
-    }).catch(function () {
-      if (generation === epoch && prepareRevision === revision) invalidatePrepared("prepared-api-unavailable", true);
-    }).finally(function () { if (prepareFlight === work) prepareFlight = null; });
-    prepareFlight = work;
-    return work;
+      if (!ids.size) { preflightStats.outcome="INELIGIBLE";invalidatePrepared("prepared-profile-unavailable", true); return; }
+      preparedProof = {generation:epoch,revision:revision,threshold:seconds,startedAt:startedAt,checkedAt:now,expiresAt:startedAt+PREPARED_TTL_MS,tabIds:ids};
+      preflightStats.outcome="COMPLETED";
+    }).catch(function(){
+      if(timeout){preflightStats.timeouts++;preflightStats.outcome="TIMEOUT";}else preflightStats.outcome="API_ERROR";
+      if(generation===epoch&&prepareRevision===revision)invalidatePrepared(timeout?"prepared-check-timeout":"prepared-api-unavailable",true);
+    }).finally(function(){
+      clearTimeout(deadline);preflightStats.completed++;preflightStats.completedAt=Date.now();
+      for(var k of ["storageMs","idleMs","tabsMs"])preflightStats[k]=Number.isFinite(times[k])?times[k]:null;
+      if(prepareFlight===work){prepareFlight=null;prepareFlightStartedAt=null;}
+    });
+    prepareFlight=work;return work;
   }
   function disarm(why) {
     var revoked = activeLease;
@@ -493,6 +517,7 @@
     try {
       var epoch = generation, revision = prepareRevision, started = Date.now();
       var prepared = preparedFor(sender);
+      if(prepared)preflightStats.hits++;else preflightStats.misses++;
       if (!prepared) {
       // Cold or invalidated proof: run every original live guard, fail closed.
       // The incoming dialog is short-lived. Run independent read-only checks in parallel,
@@ -618,7 +643,7 @@
       scheduleRestoreRetry();
     } finally { activeRestores--; }
   }
-  root.SignalPresenceGuard = { snapshot: snapshot, disarm: disarm, arm: arm, authorize: authorize, releaseAuthorization: releaseAuthorization, toggleFromKeyboard: toggleFromKeyboard, writePreferences: writePreferences };
+  root.SignalPresenceGuard = { preflightMeta:preflightMeta, snapshot: snapshot, disarm: disarm, arm: arm, authorize: authorize, releaseAuthorization: releaseAuthorization, toggleFromKeyboard: toggleFromKeyboard, writePreferences: writePreferences };
   startupReady = restorePresenceSession();
   if (chrome.alarms && chrome.alarms.onAlarm) chrome.alarms.onAlarm.addListener(function (alarm) {
     if (!alarm || alarm.name !== RESTORE_RETRY_ALARM) return;

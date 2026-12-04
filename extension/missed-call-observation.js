@@ -178,7 +178,7 @@ function startContent(win,doc,chrome){
   chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(message?.type!=="SI_MC_PROBE_V1"||sender.id!==chrome.runtime.id)return false;
     if(!enabled||!marker.active){reply({ok:false,reason:"observer-disabled"});return false;}
-    run("watchdog",null,true).then(r=>reply({ok:!!r?.ok,status:r?.status||"INDETERMINATE",pageId:marker.pageId,lastReportAt:lastReport,lastAckAt:lastSend,revision:REV}),()=>reply({ok:false,reason:"observer-error"}));return true;
+    const started=win.performance.now();run("watchdog",null,true).then(r=>reply({ok:!!r?.ok,status:r?.status||"INDETERMINATE",pageId:marker.pageId,lastReportAt:lastReport,lastAckAt:lastSend,revision:REV,probeHandlerMs:Math.max(0,win.performance.now()-started)}),()=>reply({ok:false,reason:"observer-error"}));return true;
   });
   chrome.storage.local.get(["effectifConfig"]).then(r=>{enabled=r.effectifConfig?.observationEnabled!==false;if(enabled)arm();}).catch(()=>{});
   chrome.storage.onChanged.addListener((c,a)=>{if(a!=="local"||!c.effectifConfig)return;enabled=c.effectifConfig.newValue?.observationEnabled!==false;if(enabled)arm();else{observer?.disconnect();observer=null;interval?.stop();interval=null;}});
@@ -229,8 +229,10 @@ function createNetworkTrace({clock=()=>Date.now(),mono=()=>performance.now(),ori
   return {start,finish,take,hasData:()=>rows.length>0||dropped>0||evicted>0||unmatched>0};
 }
 
+function reportFreshness(observedAt,at){const ts=Date.parse(observedAt),age=at-ts;return {sourceEpochMs:Number.isFinite(ts)?ts:null,sourceAgeMs:Number.isFinite(age)&&age>=0?age:null,fresh:Number.isFinite(age)&&age>=0&&age<=8000};}
 function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,readWindow,readEvent,archive}){
-  let queue=Promise.resolve(),probeBusy=false,archiveBusy=false;
+  let queue=Promise.resolve(),probeBusy=false,archiveBusy=false,probeStartedAt=null,probeCompletedAt=null,probeLastResult=null,probeSkipped=0,probeFailures=0;
+  function metaSnapshot(){const at=Date.now();return {probeBusy,probeAgeMs:probeStartedAt===null?null:at>=probeStartedAt?at-probeStartedAt:null,probeLastCompletionAgeMs:probeCompletedAt===null?null:at>=probeCompletedAt?at-probeCompletedAt:null,probeSkipped,probeFailures,probeLastResult};}
   const serial=fn=>{const p=queue.then(fn,fn);queue=p.catch(()=>{});return p;};
   async function read(){const v=await chrome.storage.local.get([KEY,"effectifState"]);if(v[KEY]){if(v[KEY].schema!==1||!v[KEY].notices||!v[KEY].coverage||!v[KEY].reports)throw Error("invalid-missed-journal");return v[KEY];}if(v.effectifState?.missedOfficialSchema===1&&Number(v.effectifState.missedCalls)>0)throw Error("missing-missed-journal");return {schema:1,notices:{},coverage:{},reports:{},lastProbeAt:0};}
   async function save(s){await chrome.storage.local.set({[KEY]:s});}
@@ -242,7 +244,7 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
     if(sender.id!==chrome.runtime.id||!sender.tab||sender.frameId!==0||!Number.isSafeInteger(sender.tab.id)||screen(sender.url||sender.tab.url)!==r.screen||!["mc-1","mc-2","mc-3",REV].includes(r.revision)||!id(r.pageId)||!id(r.reportId)||!finiteDate(r.observedAt)||!ALLOWED_SCREENS.has(r.screen)||!methods.has(r.method))throw Error("untrusted-observer-report");
     // Profile account is scoped using the portal path, never the raw identity in a remote record.
     const u=new URL(sender.url||sender.tab.url),account=u.pathname.match(/^\/profile\/([^/]+)/i)?.[1]||"unknown";
-    return {tabId:sender.tab.id,account};
+    return {tabId:sender.tab.id,account,documentRef:typeof sender.documentId==="string"&&/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(sender.documentId)?sender.documentId:null};
   }
   function migrate(state){
     if(state.missedOfficialSchema===1)return;
@@ -304,6 +306,7 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
     await save(s);await reconcile(s);
   }
   async function receive(r,sender){
+    const receivedAt=Date.now();
     return serial(async()=>{
       const scope=safeScope(sender,r),s=await read(),old=s.coverage[scope.tabId],time=Date.now();
       if(s.reports[r.reportId])return {ok:true,duplicate:true};
@@ -314,8 +317,10 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
         const values=Array.isArray(r.notices)?r.notices.slice(0,20).map(validNotice):[];
         const invalid=values.some(n=>!n||!n.surface),unresolved=(clamp(r.unresolved,1e6)||0)+(invalid?1:0);
         const v=values.filter(n=>n?.surface);
-        const status=r.revision!==REV||r.scanComplete!==true||r.scanError===true||unresolved||r.status==="INDETERMINATE"||r.pollGapMs>8000||r.mainRuntimeActive!==true||r.mutationActive!==true||r.pollActive!==true?"INDETERMINATE":v.length?"NOTICE_VISIBLE":"OBSERVED_NO_NOTICE";
+        const freshness=reportFreshness(r.observedAt,time);
+        const status=!freshness.fresh||r.revision!==REV||r.scanComplete!==true||r.scanError===true||unresolved||r.status==="INDETERMINATE"||r.pollGapMs>8000||r.mainRuntimeActive!==true||r.mutationActive!==true||r.pollActive!==true?"INDETERMINATE":v.length?"NOTICE_VISIBLE":"OBSERVED_NO_NOTICE";
         const detail={screen:r.screen,observerRevision:r.revision,pageId:r.pageId,method:r.method,scanScope:r.scanScope==="DOCUMENT"?"DOCUMENT":"MUTATION",observerState:status,scanComplete:r.scanComplete===true,mutationActive:r.mutationActive===true,pollActive:r.pollActive===true,mainRuntimeActive:r.mainRuntimeActive===true,scanError:r.scanError===true,online:r.online===true,visibility:r.visibility==="visible"?"visible":"hidden",scanDurationMs:clamp(r.scanDurationMs,10000),scanned:clamp(r.scanned,1e6),pollGapMs:clamp(r.pollGapMs,1e10),sendFailures:clamp(r.sendFailures,1e9),unresolvedNotices:unresolved,noticeCount:v.length,observedAt:r.observedAt};
+        detail.sourceAgeMs=freshness.sourceAgeMs;detail.reportFresh=freshness.fresh;detail.reportQueueMs=Math.max(0,time-receivedAt);
         if(old&&old.pageId===r.pageId&&time-old.at>45000)detail.coverageGapMs=time-old.at;
         const blindSince=status==="INDETERMINATE"?(old?.blindSince||time):old?.blindSince||0;if(blindSince)detail.blindMs=Math.max(0,time-blindSince);
         const rd=readiness?.(scope.tabId)||{};detail.readinessAgeMs=Number.isFinite(rd.at)?Math.max(0,time-rd.at):null;detail.readinessFresh=detail.readinessAgeMs!==null&&detail.readinessAgeMs<=10000;
@@ -323,7 +328,7 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
         if(!r.recoveredFromOutbox&&(healthChanged||time-(old?.reportedAt||0)>=30000)){
           await event("MC_OBSERVER_HEALTH",detail,status==="INDETERMINATE"?"warn":"info",{tabId:scope.tabId});detail.reportedAt=time;
         }else detail.reportedAt=old?.reportedAt||0;
-        if(!r.recoveredFromOutbox&&(r.scanScope==="DOCUMENT"||status==="INDETERMINATE"))s.coverage[scope.tabId]={pageId:r.pageId,status,screen:r.screen,at:time,reportedAt:detail.reportedAt,mainRuntimeActive:detail.mainRuntimeActive,blindSince:status==="INDETERMINATE"?blindSince:0};
+        if(!r.recoveredFromOutbox&&(r.scanScope==="DOCUMENT"||status==="INDETERMINATE"))s.coverage[scope.tabId]={pageId:r.pageId,documentRef:scope.documentRef,status,screen:r.screen,at:freshness.sourceEpochMs??0,receivedAt,revision:r.revision,reportedAt:detail.reportedAt,mainRuntimeActive:detail.mainRuntimeActive,blindSince:status==="INDETERMINATE"?blindSince:0};
         // Exact duplicate timestamp without a stable native ID is inherently ambiguous.
         const groups=new Map();for(const n of v){const k=n.stampText+"|"+(n.nativeId||"");groups.set(k,(groups.get(k)||0)+1);}
         for(const n of v){
@@ -423,7 +428,7 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
   }
 
   async function probe(){
-    if(probeBusy)return;probeBusy=true;
+    if(probeBusy){probeSkipped++;return;}probeBusy=true;probeStartedAt=Date.now();
     try{
       await drainOutbox();
       const tabs=await chrome.tabs.query({url:[ORIGIN+"/*"]}),eligible=tabs.filter(t=>screen(t.url));
@@ -433,22 +438,26 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
       const outcomes=await Promise.all(eligible.slice(0,20).map(async t=>{
         try{
           if(t.discarded===true||t.frozen===true)return {tabId:t.id,screen:screen(t.url),ok:false,status:"INDETERMINATE",pageId:null};
-          const ping=()=>Promise.race([chrome.tabs.sendMessage(t.id,{type:"SI_MC_PROBE_V1"},{frameId:0}),new Promise(r=>setTimeout(()=>r(null),3500))]).catch(()=>null);
+          const clock=()=>typeof performance!=="undefined"&&typeof performance.now==="function"?performance.now():Date.now();let rtt=null;
+          const ping=async()=>{let timer;const start=clock();try{return await Promise.race([chrome.tabs.sendMessage(t.id,{type:"SI_MC_PROBE_V1"},{frameId:0}),new Promise(r=>{timer=setTimeout(()=>r(null),3500);})]);}catch(_){return null;}finally{clearTimeout(timer);rtt=Math.max(0,clock()-start);}};
           let answer=await ping();
           if(!answer&&safe&&installObserver&&screen(t.url)!=="CALL"){await installObserver(t.id);answer=await ping();}
-          return {tabId:t.id,screen:screen(t.url),ok:answer?.ok===true&&answer.revision===REV,status:answer?.status||"INDETERMINATE",pageId:answer?.pageId||null};
+          const handler=clamp(answer?.probeHandlerMs,1e6);
+          return {tabId:t.id,screen:screen(t.url),ok:answer?.ok===true&&answer.revision===REV,status:answer?.status||"INDETERMINATE",pageId:answer?.pageId||null,probeRoundtripMs:rtt,probeHandlerMs:handler,probeOutsideHandlerMs:handler!==null&&rtt>=handler?rtt-handler:null};
         }catch(_){return {tabId:t.id,screen:screen(t.url),ok:false};}
       }));
       await serial(async()=>{
         const s=await read(),at=Date.now(),gap=s.lastProbeAt?at-s.lastProbeAt:0;
         const live=new Set(eligible.map(t=>String(t.id)));for(const k of Object.keys(s.coverage))if(!live.has(k))delete s.coverage[k];
-        const responsive=outcomes.filter(x=>x.ok).length,good=outcomes.filter(x=>x.ok&&["OBSERVED_NO_NOTICE","NOTICE_VISIBLE"].includes(x.status)&&["OBSERVED_NO_NOTICE","NOTICE_VISIBLE"].includes(s.coverage[x.tabId]?.status)&&s.coverage[x.tabId]?.pageId===x.pageId).length,bad=eligible.length-good;
+        const covered=x=>{const row=s.coverage[x.tabId];return x.ok&&["OBSERVED_NO_NOTICE","NOTICE_VISIBLE"].includes(x.status)&&["OBSERVED_NO_NOTICE","NOTICE_VISIBLE"].includes(row?.status)&&row?.pageId===x.pageId&&row?.revision===REV&&Number.isFinite(row.at)&&at>=row.at&&at-row.at<=8000;};
+        const responsive=outcomes.filter(x=>x.ok).length,good=outcomes.filter(covered).length,bad=eligible.length-good;
+        probeLastResult={at,eligible:eligible.length,covered:good,responsive,lagMs:Math.max(0,gap-30000),tabs:outcomes.map(x=>({tabId:x.tabId,covered:covered(x),responsive:x.ok===true,documentRef:s.coverage[x.tabId]?.documentRef||null,sourceAt:s.coverage[x.tabId]?.at??null,probeRoundtripMs:x.probeRoundtripMs??null,probeHandlerMs:x.probeHandlerMs??null,probeOutsideHandlerMs:x.probeOutsideHandlerMs??null}))};
         await event("MC_WATCHDOG_COVERAGE",{observerRevision:REV,observerState:eligible.length&&bad===0&&gap<=90000?"PROBE_RESPONSIVE":"INDETERMINATE",tabCount:eligible.length,responsiveTabs:responsive,coveredTabs:good,uncoveredTabs:bad,coverageGapMs:Math.max(0,gap-30000),probeErrors:eligible.length-responsive,observedAt:now()},!eligible.length||bad||gap>90000?"warn":"info");
         for(const x of outcomes.filter(x=>!x.ok)){const old=s.coverage[x.tabId],since=old?.blindSince||old?.failedSinceAt||at;await event("MC_OBSERVER_HEALTH",{observerRevision:REV,screen:x.screen,observerState:"INDETERMINATE",method:"watchdog",coverageGapMs:old?.at?Math.max(0,at-old.at):Math.max(0,at-since),observedAt:now()},"warn",{tabId:x.tabId});s.coverage[x.tabId]={...old,screen:x.screen,status:"INDETERMINATE",blindSince:since,failedSinceAt:since,reportedAt:at};}
         s.lastProbeAt=at;await deliverPending(s,true);await save(s);
       });
-    }catch(_){try{await event("MC_WATCHDOG_ERROR",{observerState:"INDETERMINATE",observerRevision:REV},"warn");}catch(_){}}
-    finally{probeBusy=false;archiveNext().catch(()=>{});}
+    }catch(_){probeFailures++;probeLastResult=null;try{await event("MC_WATCHDOG_ERROR",{observerState:"INDETERMINATE",observerRevision:REV},"warn");}catch(_){}}
+    finally{probeBusy=false;probeCompletedAt=Date.now();probeStartedAt=null;archiveNext().catch(()=>{});}
   }
 
   async function observe(e){
@@ -479,8 +488,8 @@ function createMonitor({chrome,append,mutate,readiness,installObserver,callSafe,
   }
 
   async function start(){installGuard();await drainOutbox();await serial(async()=>{const s=await read();await deliverPending(s);await save(s);});if(!await chrome.alarms.get(ALARM))chrome.alarms.create(ALARM,{delayInMinutes:.5,periodInMinutes:.5});}
-  return {receive,probe,start,observe,archiveNext,alarm:ALARM};
+  return {receive,probe,start,observe,archiveNext,metaSnapshot,alarm:ALARM};
 }
-root.SignalMissedCallObservation={stamp,screen,validNotice,candidate,scan,scanDocument,pollScheduler,createNetworkTrace,createMonitor,REV,ALARM};
+root.SignalMissedCallObservation={reportFreshness,stamp,screen,validNotice,candidate,scan,scanDocument,pollScheduler,createNetworkTrace,createMonitor,REV,ALARM};
 if(typeof document!=="undefined"&&typeof window!=="undefined"&&typeof chrome!=="undefined")startContent(window,document,chrome);
 })(typeof self!=="undefined"?self:globalThis);
