@@ -75,6 +75,22 @@
       await requestPromise(store.add(value));await done;return {status:"restored"};
     }catch(error){try{tx.abort()}catch(_){}await done.catch(function(){});throw error;}
   }
+  async function verifyLegacyRingCopies(values){
+    if(!Array.isArray(values)||values.length>500)throw Error("legacy-ring-invalid");
+    var db=await open(),tx=db.transaction("events","readonly"),done=transactionDone(tx),store=tx.objectStore("events");
+    done.catch(function(){});
+    var verified=0,missing=0,conflicts=0;
+    try{
+      for(var value of values){
+        if(!Number.isSafeInteger(value?.sequence)||value.sequence<=0){conflicts++;continue;}
+        var existing=await requestPromise(store.get(value.sequence));
+        if(existing===undefined||existing===null)missing++;
+        else if(JSON.stringify(existing)!==JSON.stringify(value))conflicts++;
+        else verified++;
+      }
+      await done;return {verified:verified,missing:missing,conflicts:conflicts};
+    }catch(error){try{tx.abort()}catch(_){}await done.catch(function(){});throw error;}
+  }
   async function putMany(storeName, values) {
     if (!values || !values.length) return 0;
     var db = await open();
@@ -283,9 +299,9 @@
     // Preserve the rolling pre-incident window plus every unfinished dossier.
     var protect=new Date(Date.now()-600000).toISOString();
     try{var journal=(await chrome.storage.local.get(["siMissedCallJournalV1"])).siMissedCallJournalV1;
-      if(journal&&(!journal.notices||journal.schema!==1))maxSequence=0;
+      if(journal&&(!journal.notices||journal.schema!==1)){maxSequence=0;fence.status="JOURNAL_UNKNOWN";}
       for(var n of Object.values(journal?.notices||{})){if(n.confirmed&&!n.archiveReceipt){var times=[Date.parse(n.firstObservedAt),Date.parse(n.payload?.contextWindowStartAt)];for(var time of times){if(Number.isFinite(time)){var start=new Date(time-120000).toISOString();if(start<protect)protect=start;}}}}
-    }catch(_){maxSequence=0;}
+    }catch(_){maxSequence=0;fence.status="JOURNAL_UNKNOWN";}
     if(cutoff>protect)cutoff=protect;
     fence.maxSequence=maxSequence;
     var expired=await deleteVerifiedEvents(fence,cutoff,Number.MAX_SAFE_INTEGER,true);
@@ -356,6 +372,7 @@
     getIncidentWindow: getIncidentWindow,
     getEventBySequence: getEventBySequence,
     ensureEventCopy: ensureEventCopy,
+    verifyLegacyRingCopies: verifyLegacyRingCopies,
     recordProjectionMembership: recordProjectionMembership,
     getMetadata: getMetadata,
     putSnapshot: function (snapshot) { return put("snapshots", snapshot); },

@@ -73,7 +73,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   };
   var offscreenCreation = null;
   var captionCaptureBlock = null;
-  var eventQueue = Promise.resolve(), lastCommitTiming=null, eventQueueFailures=0, eventSequenceHighWater=null;
+  var eventQueue = Promise.resolve(), lastCommitTiming=null, eventQueueFailures=0, eventSequenceHighWater=null, lastRingCustodyEvidence=null;
   var eventQueueDepth=0,eventQueueOldestMono=null;
   var stateQueue = Promise.resolve();
   var cachedConfig = Object.assign({}, DEFAULT_CONFIG);
@@ -1316,6 +1316,9 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
       ringOnly:custody.ringOnly,blockedCount:custody.blockedCount,lastBlockedSequence:custody.lastBlockedSequence,
       lastBlockedAt:custody.lastBlockedAt,state:state};
   }
+  function rememberRingCustody(custody,state,durable){
+    lastRingCustodyEvidence={at:Date.now(),state:state,durable:durable===true,ringOnlyCount:custody.ringOnly.length,blockedCount:custody.blockedCount};
+  }
   async function prepareRingEviction(custody,ring){
     if(ring.length<500&&custody.ordered)return;
     // Never overwrite the only known copy, and never infer remote membership from a cursor.
@@ -1334,7 +1337,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
       lastCommitTiming=Object.assign({},lastCommitTiming||{},{previousRingSucceeded:false});
       // On exceptional saturation, keep the old ring and reject the new observation before allocating a sequence.
       // Failure to persist the degradation record must not be reported as success.
-      try{await chrome.storage.local.set({effectifRingCustodyV1:ringCustodyRecord(custody,"BLOCKED")});}catch(_){}
+      try{await chrome.storage.local.set({effectifRingCustodyV1:ringCustodyRecord(custody,"BLOCKED")});rememberRingCustody(custody,"BLOCKED",true);}catch(_){rememberRingCustody(custody,"BLOCKED_VOLATILE",false);}
       throw Error("ring-custody-eviction-blocked: "+String(error&&error.message||error));
     }
   }
@@ -1413,12 +1416,14 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
         effectifTelemetryHealth: health, effectifRingCustodyV1:ringCustodyRecord(ringCustody,custodyState)
       });
       lastCommitTiming.previousRingWriteMs=performance.now()-ringWriteStarted;lastCommitTiming.previousRingSucceeded=true;
+      rememberRingCustody(ringCustody,custodyState,true);
       log(event.level, event.action || "EVENT", event.payload);
       try{if(typeof SignalObservationSync!=="undefined"&&SignalObservationSync&&SignalObservationSync.noteEvent)SignalObservationSync.noteEvent(event)}catch(_){}
       if (callback) callback(event);
       try { if(missedCallMonitor)missedCallMonitor.observe(event).catch(function(){}); } catch(_) {}
     }).catch(function (error) {
       eventQueueFailures++;
+      if(!lastRingCustodyEvidence||!["BLOCKED","BLOCKED_VOLATILE"].includes(lastRingCustodyEvidence.state))lastRingCustodyEvidence={at:Date.now(),state:"UNKNOWN",durable:false,ringOnlyCount:null,blockedCount:null};
       console.error("[SIGNAL-INTERPRETER] EVENT_LOG_ERROR", String(error));
       if (callback) callback(null);
     }).finally(function(){eventQueueDepth=Math.max(0,eventQueueDepth-1);if(eventQueueDepth===0)eventQueueOldestMono=null;});
@@ -1548,7 +1553,13 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
         metaLastDbWriteMs:commit.previousDbWriteMs??null,metaLastRingWriteMs:commit.previousRingWriteMs??null,metaLastDbSucceeded:commit.previousDbSucceeded??null,metaLastRingSucceeded:commit.previousRingSucceeded??null,
         ...sync};
       payload.metaSyncSequenceDistance=Number.isSafeInteger(eventSequenceHighWater)&&Number.isSafeInteger(sync.metaSyncAckSequence)&&eventSequenceHighWater>=sync.metaSyncAckSequence?eventSequenceHighWater-sync.metaSyncAckSequence:null;
-      payload.metaEvidenceState=monitor.probeBusy&&monitor.probeAgeMs>8000||pendingAge>5000||sync.metaSyncQueueDepth>2||sync.metaSyncActiveAgeMs>120000||commit.previousDbSucceeded===false||commit.previousRingSucceeded===false||sync.metaSyncFailures>0?"DEGRADED":scope.state!=="COHERENT_POINT_SAMPLE"||!rows.length||!rows.every(r=>r.notificationCoverage==="FRESH_SAMPLE")||sync.metaSyncAckSequence===null||sync.metaSyncSampleAgeMs===null||sync.metaSyncSampleAgeMs>120000||sync.metaSyncBacklog===null||sync.metaSyncBacklog>200||(sync.metaSyncBacklog===0&&payload.metaSyncSequenceDistance>0)||payload.metaSyncSequenceDistance===null||payload.metaSyncSequenceDistance>200||sync.metaSyncAckAgeMs===null||sync.metaSyncAckAgeMs>120000||commit.previousDbSucceeded!==true||commit.previousRingSucceeded!==true?"UNKNOWN":"DEMONSTRATED_LOCAL";
+      var ringEvidence=lastRingCustodyEvidence,ringAge=ringEvidence&&Date.now()>=ringEvidence.at?Date.now()-ringEvidence.at:null;
+      payload.metaRingCustodyState=ringAge===null||ringAge>120000?"UNKNOWN":ringEvidence.state;
+      payload.metaRingCustodySampleAgeMs=ringAge;
+      payload.metaRingCustodyDurable=ringAge!==null&&ringAge<=120000&&ringEvidence.durable===true;
+      payload.metaRingOnlyCount=ringAge!==null&&ringAge<=120000?ringEvidence.ringOnlyCount:null;
+      payload.metaRingBlockedCount=ringAge!==null&&ringAge<=120000?ringEvidence.blockedCount:null;
+      payload.metaEvidenceState=monitor.probeBusy&&monitor.probeAgeMs>8000||pendingAge>5000||sync.metaSyncQueueDepth>2||sync.metaSyncActiveAgeMs>120000||commit.previousDbSucceeded===false||commit.previousRingSucceeded===false||sync.metaSyncFailures>0||["BLOCKED","BLOCKED_VOLATILE","RING_ONLY"].includes(payload.metaRingCustodyState)||sync.metaRetentionProofState==="PARTIAL_IDENTITY"||sync.metaRetentionProofState==="DEGRADED"?"DEGRADED":["UNKNOWN","LEGACY_UNVERIFIED"].includes(payload.metaRingCustodyState)||sync.metaRetentionProofState==="UNKNOWN"||scope.state!=="COHERENT_POINT_SAMPLE"||!rows.length||!rows.every(r=>r.notificationCoverage==="FRESH_SAMPLE")||sync.metaSyncAckSequence===null||sync.metaSyncSampleAgeMs===null||sync.metaSyncSampleAgeMs>120000||sync.metaSyncBacklog===null||sync.metaSyncBacklog>200||(sync.metaSyncBacklog===0&&payload.metaSyncSequenceDistance>0)||payload.metaSyncSequenceDistance===null||payload.metaSyncSequenceDistance>200||sync.metaSyncAckAgeMs===null||sync.metaSyncAckAgeMs>120000||commit.previousDbSucceeded!==true||commit.previousRingSucceeded!==true?"UNKNOWN":"DEMONSTRATED_LOCAL";
       if(topology)Object.assign(payload,topology);
       metaSampleOutstanding=true;metaSuppressed=0;
       appendEvent({action:"OBSERVABILITY_CAPACITY_SAMPLE",payload,level:"info",source:"background"},function(event){metaSampleOutstanding=false;if(event&&topology)callTopology.ack(topology.topologyThroughSeq,topology.topologyEpoch);});
@@ -1737,9 +1748,8 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     }, { effectifState: cloneStateForStorage(state) });
     try {
       if (!stored.effectifTelemetryMigrated && Array.isArray(stored.effectifEvents) && stored.effectifEvents.length) {
-        for(var legacyEvent of stored.effectifEvents){
-          await KhoraTelemetryDB.ensureEventCopy(legacyEvent,{knownRingOnly:false});
-        }
+        var legacyCopies=await KhoraTelemetryDB.verifyLegacyRingCopies(stored.effectifEvents);
+        if(legacyCopies.missing||legacyCopies.conflicts)throw Error("legacy-ring-disposition-unverified");
         await chrome.storage.local.set({ effectifTelemetryMigrated: true });
       }
       if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();

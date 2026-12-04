@@ -240,7 +240,7 @@ async function projectTaxonomy(batch,forensic=false){
     if(v==null||!["string","number"].includes(typeof v)||String(v).length===0||/^\[(?:REDACTED|PHONE|EMAIL|OMITTED|MAX_DEPTH)\]$/.test(String(v)))return null;
     const key=String(v).slice(0,512);if(!memo.has(key))memo.set(key,await hash(salt+":"+key));return memo.get(key);
   }
-  const mc10=batch.projectionRevision===10,mc9=batch.projectionRevision===9||mc10,mc8=batch.projectionRevision===8||mc9,mc7=batch.projectionRevision===7||mc8,mc6=batch.projectionRevision===6||mc7,mc5=batch.projectionRevision===5||mc6,mc4=batch.projectionRevision===4||mc5,mc=batch.projectionRevision===3||mc4;
+  const mc11=batch.projectionRevision===11,mc10=batch.projectionRevision===10||mc11,mc9=batch.projectionRevision===9||mc10,mc8=batch.projectionRevision===8||mc9,mc7=batch.projectionRevision===7||mc8,mc6=batch.projectionRevision===6||mc7,mc5=batch.projectionRevision===5||mc6,mc4=batch.projectionRevision===4||mc5,mc=batch.projectionRevision===3||mc4;
   const events=[],counts=Object.fromEntries(DOMAIN_NAMES.map(x=>[x,0])),byAction={},aggregateIndex=new Map();
   let previous=0,aggregated=0,unknown=0;
   for(const e of batch.events){
@@ -297,6 +297,18 @@ async function projectTaxonomy(batch,forensic=false){
         for(const k of ["metaProbeBusy","metaLastDbSucceeded","metaLastRingSucceeded"])if(typeof p[k]==="boolean")details[k]=p[k];
         if(Array.isArray(p.metaRows))details.metaRows=await Promise.all(p.metaRows.slice(0,20).map(async v=>{const o={};for(const k of ["tabId","documentRef"]){const h=await opaque(v[k]);if(h)o[k]=h;}for(const k of ["readinessAgeMs","coverageAgeMs","probeRoundtripMs","probeHandlerMs","probeOutsideHandlerMs","preflightAgeMs","preflightRemainingMs","preflightGeneration","preflightRevision","preflightFlightAgeMs","preflightRawPending","preflightStarts","preflightCompleted","preflightTimeouts","preflightHits","preflightMisses","preflightInvalidations","preflightLastCompletionAgeMs","preflightStorageMs","preflightIdleMs","preflightTabsMs","preflightTimerGapMs","preflightWorkerOriginMs","coldAuthPending","coldAuthStarts","coldAuthTimeouts","coldAuthQuarantined","coldAuthLastElapsedMs"])if(typeof v[k]==="number"&&Number.isFinite(v[k])&&v[k]>=0)o[k]=v[k];for(const k of ["runtimeFresh","sameDocument","preflightValid","preflightArmed","preflightBusy"])if(typeof v[k]==="boolean")o[k]=v[k];for(const [k,a] of Object.entries({capabilityState:["DEMONSTRATED_LOCAL","DEGRADED","UNKNOWN","UNAVAILABLE"],capabilityReason:["RUNTIME_OR_CLOCK_UNKNOWN","INTENTIONALLY_DISARMED","LOCAL_GUARD_BLOCKED","FRESH_LOCAL_PREDICATES","PREFLIGHT_NOT_FRESH_OR_GENERATION","RUNTIME_ABSENT_AT_PROBE"],notificationCoverage:["FRESH_SAMPLE","INDETERMINATE","UNKNOWN"],transportState:["UNKNOWN"],adjudicationState:["NO_OBSERVABLE"],preflightState:["DISARMED","UNAVAILABLE","FRESH","PENDING_OR_QUARANTINED","STALE","UNKNOWN"],preflightLastOutcome:["UNKNOWN","RUNNING","INVALIDATED","INELIGIBLE","COMPLETED","TIMEOUT","API_ERROR"],preflightLastInvalidation:["prepared-check-timeout","prepared-api-unavailable","prepared-check-unavailable-or-ineligible","prepared-profile-unavailable","tab-created","tab-removed","tab-replaced","tab-state-changed","policy-changed","session-restore"]}))if(a.includes(v[k]))o[k]=v[k];return o;}));
       }
+    }
+    if(mc11&&raw==="OBSERVABILITY_CAPACITY_SAMPLE"&&p.metaSchema==="capacity-v1"){
+      for(const k of ["metaRingCustodySampleAgeMs","metaRingOnlyCount","metaRingBlockedCount","metaRetentionProofRecorded","metaRetentionProofUnbound"])if(typeof p[k]==="number"&&Number.isFinite(p[k])&&p[k]>=0)details[k]=p[k];
+      if(typeof p.metaRingCustodyDurable==="boolean")details.metaRingCustodyDurable=p.metaRingCustodyDurable;
+      if(["TRACKED","RING_ONLY","LEGACY_UNVERIFIED","BLOCKED","BLOCKED_VOLATILE","UNKNOWN"].includes(p.metaRingCustodyState))details.metaRingCustodyState=p.metaRingCustodyState;
+      if(["VERIFIED_LAST_BATCH","PARTIAL_IDENTITY","DEGRADED","UNKNOWN"].includes(p.metaRetentionProofState))details.metaRetentionProofState=p.metaRetentionProofState;
+    }
+    if(mc11&&raw==="TELEMETRY_MAINTENANCE"&&p.pruned&&typeof p.pruned==="object"){
+      const c=p.pruned,d={};
+      for(const k of ["retentionRemoteCursor","retentionAckedSequence","retentionFirstRingSequence","retentionDeferredExpired","retentionDeferredExcess","expiredEvents","excessEvents"])if(Number.isSafeInteger(c[k])&&c[k]>=0)d[k]=c[k];
+      if(["FENCED","NO_VERIFIED_CURSOR","RING_UNKNOWN","STORAGE_UNAVAILABLE","JOURNAL_UNKNOWN"].includes(c.retentionFenceStatus))d.retentionFenceStatus=c.retentionFenceStatus;
+      if(Object.keys(d).length)details.retention=d;
     }
     if(mc8&&raw==="OBSERVABILITY_CAPACITY_SAMPLE"&&p.metaSchema==="capacity-v1"){
       if(["COHERENT_POINT_SAMPLE","INDETERMINATE"].includes(p.metaScopeState))details.metaScopeState=p.metaScopeState;
@@ -511,7 +523,7 @@ async function freezeObservation(s,batch){
   }
   if(saved&&(!prior?.verified||prior.logicalId!==saved.batchId))fail("previous-projection-unverified");
   const safe=await (batch.taxonomyVersion===TAXONOMY_VERSION?projectTaxonomy(batch):safeBatch(batch));
-  if(batch.projectionRevision===2||batch.projectionRevision===3||batch.projectionRevision===4||batch.projectionRevision===5||batch.projectionRevision===6||batch.projectionRevision===7||batch.projectionRevision===8||batch.projectionRevision===9||batch.projectionRevision===10){
+  if(batch.projectionRevision===2||batch.projectionRevision===3||batch.projectionRevision===4||batch.projectionRevision===5||batch.projectionRevision===6||batch.projectionRevision===7||batch.projectionRevision===8||batch.projectionRevision===9||batch.projectionRevision===10||batch.projectionRevision===11){
     const ack=batch.previousAckedSequence;
     if(!Number.isSafeInteger(ack)||ack<0||ack>=batch.events[0].sequence)fail("invalid-previous-ack");
     let previous=ack,missing=0;const ranges=[];
