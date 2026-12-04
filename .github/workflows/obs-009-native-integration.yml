@@ -1,0 +1,155 @@
+name: OBS-009 native integration proposal
+on:
+  push:
+    branches:
+      - ocp/observabilidad/OBS-009-11-cloud-checks-20261204
+    paths:
+      - '.github/workflows/obs-009-native-integration.yml'
+permissions:
+  contents: read
+jobs:
+  native-controls-exact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e7d755cdac90359342932755f83af49953d01595
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Execute unchanged native controls and complete native suite
+        shell: bash
+        run: |
+          set -u
+          test "$(git rev-parse HEAD)" = "e7d755cdac90359342932755f83af49953d01595" || exit 1
+          fails=0
+          run() {
+            local label="$1"; shift
+            echo "CONTROL_START=$label"
+            if "$@"; then echo "CONTROL_PASS=$label"; else echo "CONTROL_FAIL=$label"; fails=$((fails+1)); fi
+          }
+          run scope-guard node tools/scope-guard.mjs --base ca8f98237ef9e013fbb110382668a7b9c76e68ab --head e7d755cdac90359342932755f83af49953d01595
+          run scope-policy-regressions node tools/tests/scope-guard-test.mjs
+          run version-consistency node tools/version-consistency.mjs --ref e7d755cdac90359342932755f83af49953d01595
+          run version-policy-regressions node tools/tests/version-consistency-test.mjs
+          run original-package node tools/verify-release-package.mjs
+          for t in observability-branch-config microphone-preflight microphone-local-preflight-guard tab-audio-preflight microphone-global-toggle microphone-guard microphone-frame-routing microphone-legacy-hotload signal-interpreter-longitudinal-regression; do
+            run "$t" node "tools/$t-test.mjs"
+          done
+          echo "NATIVE_CONTROLS_FAILURES=$fails"
+          exit "$fails"
+  isolated-proposal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e7d755cdac90359342932755f83af49953d01595
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Construct temporary proposal without product mutation or grant
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/obs-native-proposal.mjs" <<'EOF'
+          import fs from "node:fs";
+          import path from "node:path";
+          import assert from "node:assert/strict";
+          import {createHash} from "node:crypto";
+          import {execFileSync} from "node:child_process";
+          const base="ca8f98237ef9e013fbb110382668a7b9c76e68ab",head="e7d755cdac90359342932755f83af49953d01595";
+          const sha=b=>createHash("sha256").update(b).digest("hex");
+          const git=(...a)=>execFileSync("git",a,{encoding:"utf8"}).trim();
+          assert.equal(git("rev-parse","HEAD"),head);
+          const inventory=JSON.parse(fs.readFileSync("payload-sha256.json","utf8"));
+          const paths=inventory.files.map(e=>e.path);
+          assert.equal(inventory.files.length,61);
+          assert.equal(sha(fs.readFileSync("payload-sha256.json")),"a2c35fb5a98d4097aa8ab10e3a8826014e4a747a8c9eff9d41d19ba87e966622");
+          for(const entry of inventory.files)assert.equal(sha(fs.readFileSync(entry.path)),entry.sha256.toLowerCase());
+          const removed=["extension/live-caption-core.js","extension/live-caption-bridge.js","extension/live-caption-overlay.js","extension/native/SignalInterpreter.CaptionHost.cs",".github/workflows/native-caption-host.yml"];
+          for(const p of removed){
+           assert(!paths.includes(p),p);
+           assert.equal(git("rev-parse",base+":"+p),git("rev-parse",head+":"+p),p);
+           fs.unlinkSync(p);
+          }
+          const pack=".github/workflows/extension-package.yml";
+          let yaml=fs.readFileSync(pack,"utf8");
+          const replace=(a,b)=>{assert.equal(yaml.split(a).length,2,a);yaml=yaml.replace(a,()=>b);};
+          replace("manifest.version !== '0.10.53'","manifest.version !== '0.10.62'");
+          replace("entries.length !== 64) throw new Error('Expected 64 inventoried payload files')","entries.length !== 61) throw new Error('Expected 61 inventoried payload files')");
+          replace("          fs.cpSync('extension', path.join(dest, 'extension'), { recursive: true });",`          // Materialize exactly the declared payload, not unlisted historical files.
+                    const { createHash } = await import('node:crypto');
+                    const seen = new Set();
+                    for (const entry of entries) {
+                      if (!entry || typeof entry.path !== 'string' || path.isAbsolute(entry.path) ||
+                          entry.path.split(/[\\\\/]/).includes('..') || seen.has(entry.path.toLowerCase()) ||
+                          !/^[a-f0-9]{64}$/i.test(entry.sha256 || '')) throw new Error('Invalid inventory entry');
+                      seen.add(entry.path.toLowerCase());
+                      const actual = createHash('sha256').update(fs.readFileSync(entry.path)).digest('hex');
+                      if (actual !== entry.sha256.toLowerCase()) throw new Error('Payload digest mismatch: ' + entry.path);
+                    }`);
+          fs.writeFileSync(pack,yaml);
+          const originalDelta=git("diff","--name-only",base,head).split("\n");
+          const allowed=[...new Set([...originalDelta,...removed,pack,".github/sprint-scope.json"])].sort();
+          const critical=allowed.filter(p=>p===".github/sprint-scope.json"||["extension/background.js","extension/content.js"].includes(p)||p.startsWith("extension/live-caption-"));
+          const scope={schemaVersion:1,purpose:"OBS-009 integration proposal: passive observation and exact portable package; awaiting explicit critical-path authorization",allowedPaths:allowed,criticalPathAuthorization:{approved:false,paths:critical,reason:"PROPOSAL ONLY: no grant is inferred from general autonomy; exact paths require explicit authorization."}};
+          fs.writeFileSync(".github/sprint-scope.json",JSON.stringify(scope,null,2)+"\n");
+          const match=yaml.match(/node --input-type=module <<'NODE'\n([\s\S]+?)\n          NODE/);
+          assert(match);
+          fs.mkdirSync("dist/SignalInterpreter",{recursive:true});
+          execFileSync(process.execPath,["--input-type=module"],{input:match[1].split("\n").map(x=>x.replace(/^ {10}/,"")).join("\n"),stdio:["pipe","inherit","inherit"]});
+          function walk(root,at=""){return fs.readdirSync(path.join(root,at),{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(root,path.join(at,e.name)):[path.join(at,e.name).replaceAll("\\","/")]);}
+          const dest="dist/SignalInterpreter",actual=walk(dest).sort();
+          assert.deepEqual(actual,[...paths,"payload-sha256.json"].sort());
+          for(const entry of inventory.files)assert.equal(sha(fs.readFileSync(path.join(dest,entry.path))),entry.sha256.toLowerCase());
+          for(const p of removed)assert(!fs.existsSync(path.join(dest,p)));
+          console.log("PROPOSAL_PACKAGE_EXACT=PASS "+actual.length+" entries; no unlisted files");
+          console.log("PROPOSED_CRITICAL_PATHS="+JSON.stringify(critical));
+          console.log("PROPOSED_ALLOWED_PATHS="+JSON.stringify(allowed));
+          EOF
+          node "$RUNNER_TEMP/obs-native-proposal.mjs"
+          git config user.name "OBS-009 isolated proposal"
+          git config user.email "observabilidad@localhost"
+          git add --update
+          git -c commit.gpgsign=false commit -m "TEMPORARY proposal only; critical authorization pending"
+          test "$(git diff --name-only e7d755cdac90359342932755f83af49953d01595 HEAD | wc -l)" -eq 7
+          git diff --exit-code e7d755cdac90359342932755f83af49953d01595 HEAD -- tools/scope-guard.mjs tools/version-consistency.mjs tools/tests .github/workflows/package-integrity.yml
+          git diff --binary --full-index e7d755cdac90359342932755f83af49953d01595 HEAD > "$RUNNER_TEMP/OBS-009-INTEGRATION-PROPOSAL.patch"
+          sha256sum "$RUNNER_TEMP/OBS-009-INTEGRATION-PROPOSAL.patch"
+          node tools/version-consistency.mjs --ref HEAD
+          if node tools/scope-guard.mjs --base ca8f98237ef9e013fbb110382668a7b9c76e68ab --head HEAD > "$RUNNER_TEMP/scope-result.txt" 2>&1; then
+            cat "$RUNNER_TEMP/scope-result.txt"
+            echo 'UNEXPECTED_SCOPE_ACCEPTANCE_WITHOUT_APPROVAL'; exit 1
+          fi
+          cat "$RUNNER_TEMP/scope-result.txt"
+          test "$(grep -c '^SCOPE_LOCK_ERROR=' "$RUNNER_TEMP/scope-result.txt")" -eq 1
+          grep -F 'without explicit criticalPathAuthorization.approved=true' "$RUNNER_TEMP/scope-result.txt"
+          echo 'PROPOSAL_SCOPE_FAIL_CLOSED=PASS; acceptance remains FAIL'
+      - name: Run unchanged full-tree and native regression tests
+        shell: bash
+        run: |
+          set -u
+          fails=0
+          passed=0
+          for t in autoanswer-latency-regression autoanswer-profile-overlay-regression autoanswer-runtime-guard dashboard-navigation microphone-global-toggle microphone-guard overlay-activation-regression overlay-global-toggle-regression portable-root presence-connect presence-guard signal-interpreter-longitudinal-regression tab-audio-preflight transcription-disabled-regression observability-branch-config microphone-preflight microphone-local-preflight-guard microphone-frame-routing microphone-legacy-hotload observability-call-lifecycle-sync observability-relay-batch observability-freshness-audit; do
+            if node "tools/$t-test.mjs"; then echo "PROPOSAL_PASS=$t"; passed=$((passed+1)); else echo "PROPOSAL_FAIL=$t"; fails=$((fails+1)); fi
+          done
+          if node tools/verify-release-package.mjs; then echo 'PROPOSAL_PASS=verify-release-package'; passed=$((passed+1)); else echo 'PROPOSAL_FAIL=verify-release-package'; fails=$((fails+1)); fi
+          echo "PROPOSAL_REGRESSIONS=$passed/23"
+          exit "$fails"
+      - name: Preserve proposal patch only, not installable artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS-009-INTEGRATION-PROPOSAL-NOT-AUTHORIZED
+          path: |
+            ${{ runner.temp }}/OBS-009-INTEGRATION-PROPOSAL.patch
+            ${{ runner.temp }}/scope-result.txt
+          if-no-files-found: warn
+          retention-days: 14
