@@ -74,14 +74,15 @@ function safeEvent(e){
   out.correlation={incidentId:p.incidentId??null,attemptId:p.attemptId??e.attemptId??null,pendingId:p.pendingId??(e.action==="MISSED_CALL_CLASSIFIED"?p.id:null),callId:p.callId??s.callId??c.callId??p.finalCall?.callId??null,previousCallId:p.previousCallId??null,flowId:p.flowId??null,leaseId:p.leaseId??null,sessionId:s.sessionId??e.sessionId??p.sessionId??null,pageId:p.pageId??s.pageLifecycleId??e.pageLifecycleId??c.pageLifecycleId??null,tabId:e.tabId??p.tabId??p.sourceTabId??s.sourceTabId??null,windowId:p.windowId??p.sourceWindowId??s.sourceWindowId??null};
   return out;
 }
-async function getState(){
-  var s=await chrome.storage.local.get(["signalObservationSyncState"]);
-  return rememberSync(Object.assign({
+async function getState(includeHighWater){
+  var s=await chrome.storage.local.get(includeHighWater?["signalObservationSyncState","effectifEventSequence"]:["signalObservationSyncState"]);
+  var state=rememberSync(Object.assign({
     ackedSequence:0,pendingCount:0,lastAttemptAt:null,lastSuccessAt:null,lastBatchId:null,
     lastRelayAcceptedAt:null,lastAutomaticPublishAt:null,lastAutomaticBatchId:null,lastManualPublishAt:null,lastManualBatchId:null,lastPackageBuildAt:null,consecutiveFailures:0,lastError:null,
     pendingCheckpointTargetSequence:0,pendingCheckpointReason:null,pendingCheckpointAt:null,
     lastCheckpointFlushAt:null,lastCheckpointSequence:0,lastCheckpointBatches:0
   },s.signalObservationSyncState||{}));
+  return includeHighWater?{state:state,highRaw:s.effectifEventSequence}:state;
 }
 async function setState(state){await chrome.storage.local.set({signalObservationSyncState:state});rememberSync(state);}
 function scheduleRetry(delayMs){
@@ -99,18 +100,22 @@ function validateSequences(events,ack,summary){
   if(summary&&(summary.firstSequence!==events[0].sequence||summary.lastSequence!==previous))throw new Error("pending-summary-sequence-mismatch");
 }
 async function collect(){
-  var state=await getState();
-  if(state.pendingDriveBatch){var p=state.pendingDriveBatch;if(!p.summary)throw new Error("invalid-pending-drive-batch");validateSequences(p.events,Number(state.ackedSequence||0),p.summary);if(p.projectionRevision>=2&&p.previousAckedSequence!==Number(state.ackedSequence||0))throw new Error("pending-previous-cursor-mismatch");return{state:state,events:p.events,summary:p.summary};}
+  // Include one scalar in the state read already required; no new storage IPC.
+  var initial=await getState(true),state=initial.state,high=null,highWaterInvalid=false;
+  if(initial.highRaw!=null){high=Number(initial.highRaw);if(!Number.isSafeInteger(high)||high<0){high=null;highWaterInvalid=true;}}
+  if(state.pendingDriveBatch){var p=state.pendingDriveBatch;if(!p.summary)throw new Error("invalid-pending-drive-batch");validateSequences(p.events,Number(state.ackedSequence||0),p.summary);if(p.projectionRevision>=2&&p.previousAckedSequence!==Number(state.ackedSequence||0))throw new Error("pending-previous-cursor-mismatch");return{state:state,events:p.events,summary:p.summary,observedHighWater:high,highWaterInvalid:highWaterInvalid};}
   var events=KhoraTelemetryDB.getEventsAfter?await KhoraTelemetryDB.getEventsAfter(Number(state.ackedSequence)||0,MAX_BATCH):(await KhoraTelemetryDB.getEvents()).filter(function(e){return Number(e.sequence||0)>Number(state.ackedSequence||0);}).slice(0,MAX_BATCH);
   var ack=Number(state.ackedSequence||0);
   if(events.length)validateSequences(events,ack);
-  var previous=ack,gap=false,high=null;
+  var previous=ack,gap=false;
   for(var row of events){if(row.sequence>previous+1)gap=true;previous=row.sequence;}
   // The recorder also keeps its last 500 events in local storage. Recover recent
   // IndexedDB write failures before declaring a sequence gap or acknowledging it.
   if(events.length<MAX_BATCH){
     var highRaw=(await chrome.storage.local.get(["effectifEventSequence"])).effectifEventSequence;
-    if(highRaw!=null){high=Number(highRaw);if(!Number.isSafeInteger(high)||high<0)throw new Error("invalid-observation-highwater");if(high>previous)gap=true;}
+    if(highRaw!=null){var currentHigh=Number(highRaw);if(!Number.isSafeInteger(currentHigh)||currentHigh<0)throw new Error("invalid-observation-highwater");high=high===null?currentHigh:Math.max(high,currentHigh);highWaterInvalid=false;}
+    if(highWaterInvalid)throw new Error("invalid-observation-highwater");
+    if(high!==null&&high>previous)gap=true;
   }
   if(gap){
     var cache=(await chrome.storage.local.get(["effectifEvents"])).effectifEvents;
@@ -137,7 +142,7 @@ async function collect(){
     summary.actions[e.action]=(summary.actions[e.action]||0)+1;
     summary.categories[e.category||"RUNTIME"]=(summary.categories[e.category||"RUNTIME"]||0)+1;
   });
-  return{state:state,events:events.map(safeEvent),summary:summary};
+  return{state:state,events:events.map(safeEvent),summary:summary,observedHighWater:high,highWaterInvalid:highWaterInvalid};
 }
 async function failAttempt(error,state,batchId,summary){
   state=state||await getState();
@@ -216,7 +221,13 @@ async function flushInternal(reason){
         : (await KhoraTelemetryDB.getEvents()).filter(function(e){return Number(e.sequence||0)>Number(state.ackedSequence||0);}).slice(0,MAX_BATCH+1);
     }catch(_){}
     // A verified batch ACK is independent of knowledge of the remaining backlog.
-    if(!Array.isArray(remaining))remaining=null;
+    if(!Array.isArray(remaining)||data.highWaterInvalid===true)remaining=null;
+    // DB count is a bounded read, not the full backlog. A known cursor ahead of
+    // an exhausted DB selection makes the remainder unknown until recollection.
+    if(remaining!==null&&Number.isSafeInteger(data.observedHighWater)&&data.observedHighWater>state.ackedSequence&&remaining.length<MAX_BATCH+1){
+      var remainingHigh=remaining.reduce(function(max,row){return Number.isSafeInteger(row?.sequence)?Math.max(max,row.sequence):max;},state.ackedSequence);
+      if(remainingHigh<data.observedHighWater)remaining=null;
+    }
     state.pendingCount=remaining===null?null:remaining.length;
     pendingEvents=remaining===null?0:remaining.length;
     alarmScheduled=remaining===null||remaining.length>0 || Number(state.pendingCheckpointTargetSequence||0)>Number(state.ackedSequence||0);
