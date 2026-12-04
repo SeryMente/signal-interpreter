@@ -1,0 +1,116 @@
+name: OBS-009 comparative IndexedDB cost
+on:
+  push:
+    branches:
+      - ocp/observabilidad/OBS-009-11-cloud-checks-20261204
+    paths:
+      - '.github/workflows/obs-009-comparative-cost.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6315f686c8ec9eead08bf4b7fbf5b307b2939f18
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact revisions
+        shell: pwsh
+        run: |
+          if ((git -C base rev-parse HEAD) -ne '6315f686c8ec9eead08bf4b7fbf5b307b2939f18') { throw 'wrong base' }
+          if ((git -C candidate rev-parse HEAD) -ne '808afd75ea5a852bbf57e18fb7f72dd9968ad0e4') { throw 'wrong candidate' }
+          foreach ($repo in @('base','candidate')) {
+            $items = (Get-Content "$repo/payload-sha256.json" -Raw | ConvertFrom-Json).files
+            foreach ($item in $items) {
+              if ((Get-FileHash -LiteralPath (Join-Path $repo $item.path)).Hash -ne $item.sha256) { throw ('payload mismatch '+$item.path) }
+            }
+          }
+      - name: Comparative replay with three repetitions per profile
+        shell: pwsh
+        run: |
+          $source = @'
+          import fs from 'node:fs';
+          import http from 'node:http';
+          import path from 'node:path';
+          import os from 'node:os';
+          import {spawn} from 'node:child_process';
+          const sources={base:fs.readFileSync('base/extension/telemetry-db.js','utf8'),candidate:fs.readFileSync('candidate/extension/telemetry-db.js','utf8')};
+          const browser=process.env.CHROME_PATH||[path.join(process.env.PROGRAMFILES||'C:/Program Files','Google/Chrome/Application/chrome.exe'),path.join(process.env['PROGRAMFILES(X86)']||'C:/Program Files (x86)','Microsoft/Edge/Application/msedge.exe')].find(p=>fs.existsSync(p));
+          if(!browser)throw Error('Chromium unavailable');
+          const fixture=String.raw`
+          (async()=>{
+          const mode=new URLSearchParams(location.search).get('mode'),db=KhoraTelemetryDB;
+          let stored={},calls={read:0},capture=false,writer=null,writerWait=null,writerStart=null,txCounts={readwrite:0,readonly:0},blockDurations=[];
+          window.chrome=window.chrome||{};window.chrome.storage={local:{async get(keys){calls.read++;return structuredClone(Object.fromEntries(keys.map(k=>[k,stored[k]])))}}};
+          const orig=IDBDatabase.prototype.transaction;
+          IDBDatabase.prototype.transaction=function(stores,modeArg,...rest){
+           const tx=orig.call(this,stores,modeArg,...rest);
+           if(capture){const t=performance.now();txCounts[modeArg||'readonly']=(txCounts[modeArg||'readonly']||0)+1;tx.addEventListener('complete',()=>blockDurations.push(performance.now()-t),{once:true});
+           if(modeArg==='readwrite'&&Array.from(typeof stores==='string'?[stores]:stores).includes('events')&&!writer&&writerStart===null){
+             writerStart=performance.now();writer=Promise.resolve().then(()=>db.putEvent(newRow)).then(()=>{writerWait=performance.now()-writerStart;});
+           }}
+           return tx;
+          };
+          const stream='stream-11111111-1111-4111-8111-111111111111',digest='a'.repeat(64),old='2020-01-01T00:00:00.000Z',recent=new Date(Date.now()-86400000).toISOString();let newRow;
+          const pct=(a,p)=>{const x=a.slice().sort((a,b)=>a-b);return x.length?x[Math.max(0,Math.ceil(p*x.length)-1)]:null};
+          const dist=a=>({n:a.length,p50:pct(a,.5),p95:pct(a,.95),p99:pct(a,.99),max:Math.max(...a),tailConfidence:a.length>=100?'sample>=100':'insufficient tail sample'});
+          async function proof(rows,batchId){return db.recordProjectionMembership({streamId:stream,batchId,events:rows},{verified:true,fileId:'fixture-'+batchId,sha256:digest,batchId,membership:{schema:1,streamId:stream,batchId,projectionSha256:digest,sequences:rows.map(e=>e.sequence)}});}
+          const result=[];
+          try{
+           for(const spec of [{name:'ordinary',n:200,ring:50,legacy:0},{name:'burst',n:2000,ring:500,legacy:0},{name:'legacy-pressure',n:20000,ring:500,legacy:19500}]){
+             for(let rep=0;rep<3;rep++){
+               capture=false;await db.clear();const rows=Array.from({length:spec.n},(_,i)=>({sequence:i+1,id:'fixture-'+(i+1),timestamp:i<spec.n-spec.ring?old:recent,action:'FIXTURE',payload:{synthetic:true,number:i}}));
+               stored={signalObservationSyncState:{destination:'google-drive',streamId:stream,ackedSequence:spec.n,lastDriveFileId:'fixture',lastDriveSha256:digest},effectifEventSequence:spec.n,effectifEvents:rows.slice(-spec.ring),siMissedCallJournalV1:{schema:1,notices:{}}};
+               const insertion=[];let t0=performance.now();
+               for(let i=0;i<rows.length;i+=200){const t=performance.now();await db.putEvents(rows.slice(i,i+200));insertion.push(performance.now()-t)}
+               const setupMs=performance.now()-t0;
+               const proofTimes=[];let proofRows=0;
+               if(mode==='candidate'){for(let i=spec.legacy;i<rows.length;i+=200){const t=performance.now(),r=await proof(rows.slice(i,i+200),'batch-'+rep+'-'+i);proofTimes.push(performance.now()-t);proofRows+=r.recorded;}}
+               const writes=[];for(let i=0;i<30;i++){let x={sequence:spec.n+i+1,id:'warm-'+i,timestamp:recent,action:'FIXTURE'};let t=performance.now();await db.putEvent(x);writes.push(performance.now()-t);}
+               calls.read=0;txCounts={readwrite:0,readonly:0};blockDurations=[];writer=null;writerWait=null;writerStart=null;newRow={sequence:spec.n+100,id:'concurrent',timestamp:recent,action:'FIXTURE'};
+               capture=true;const start=performance.now();const p=await db.prune({retentionDays:7,maxEvents:250000});const pruneMs=performance.now()-start;
+               if(writer)await writer;capture=false;
+               const survivors=await db.getEvents();const oldRows=survivors.filter(x=>x.sequence<=spec.n-spec.ring).length;
+               if(!survivors.some(x=>x.sequence===spec.n)||!survivors.some(x=>x.sequence===newRow.sequence))throw Error('ring/concurrent writer lost');
+               if(mode==='candidate'&&oldRows!==spec.legacy)throw Error('candidate legacy custody violated '+oldRows);
+               if(mode==='base'&&oldRows!==0)throw Error('baseline expected historical cursor-only deletion '+oldRows);
+               result.push({profile:spec.name,rep:rep+1,setupMs,insertBatchMs:dist(insertion),singleWriteMs:dist(writes),proofBatchMs:proofTimes.length?dist(proofTimes):null,proofRows,pruneMs,concurrentWriteWaitMs:writerWait,transactionMs:dist(blockDurations),transactions:txCounts,storageReads:calls.read,expired:p.expiredEvents,deferred:p.retentionDeferredExpired??null,oldRowsRetained:oldRows,unsafeLegacyDeleted:spec.legacy-oldRows,fixtureInputBytes:new TextEncoder().encode(JSON.stringify(rows)).length});
+             }
+           }
+           await fetch('/result',{method:'POST',body:JSON.stringify({ok:true,mode,results:result,engine:navigator.userAgent})});
+          }catch(error){await fetch('/result',{method:'POST',body:JSON.stringify({ok:false,mode,error:String(error.stack||error),results:result})});}
+          })();
+          `;
+          async function run(mode){
+           let settle;const result=new Promise(r=>settle=r);
+           const server=http.createServer((req,res)=>{const u=new URL(req.url,'http://localhost');
+           if(u.pathname==='/'){res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><script src="/db.js"></script><script src="/test.js"></script>')}
+           else if(u.pathname==='/db.js'){res.writeHead(200,{'Content-Type':'application/javascript'});res.end(sources[mode])}
+           else if(u.pathname==='/test.js'){res.writeHead(200,{'Content-Type':'application/javascript'});res.end(fixture)}
+           else if(u.pathname==='/result'&&req.method==='POST'){let s='';req.on('data',b=>s+=b);req.on('end',()=>{res.end('ok');try{settle(JSON.parse(s))}catch(e){settle({ok:false,error:String(e)})}})}
+           else{res.writeHead(404);res.end()}});
+           await new Promise(r=>server.listen(0,'127.0.0.1',r));
+           const profile=fs.mkdtempSync(path.join(os.tmpdir(),'obs14-idb-'));
+           const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-proxy-server','--user-data-dir='+profile,'http://127.0.0.1:'+server.address().port+'/?mode='+mode],{stdio:'ignore',windowsHide:true});
+           let timer;const out=await Promise.race([result,new Promise(r=>timer=setTimeout(()=>r({ok:false,error:'timeout',mode}),240000)),new Promise(r=>child.on('error',e=>r({ok:false,error:String(e),mode})))]);
+           clearTimeout(timer);child.kill();server.close();return out;
+          }
+          const results=[];
+          for(const mode of ['base','candidate']){const r=await run(mode);results.push(r);console.log('OBS14_BENCH='+JSON.stringify(r));if(!r.ok){process.exitCode=1;break;}}
+          console.log('OBS14_COMPARISON='+JSON.stringify({profiles:3,replications:3,measurement:'real IndexedDB, isolated synthetic, baseline not equivalent for legacy disposition',absoluteCostBudget:'UNKNOWN; no operational budget or audio certification',results:results.map(r=>({mode:r.mode,ok:r.ok,profiles:r.results?.length}))}));
+          '@
+          $file = Join-Path $env:RUNNER_TEMP 'obs14-benchmark.mjs'
+          [IO.File]::WriteAllText($file,$source,[Text.UTF8Encoding]::new($false))
+          node $file
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
