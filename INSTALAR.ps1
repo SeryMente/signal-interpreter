@@ -5,7 +5,7 @@ $root = [IO.Path]::GetFullPath($PSScriptRoot)
 $manifestPath = Join-Path $root 'manifest.json'
 $inventoryPath = Join-Path $root 'payload-sha256.json'
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $manifestPath | ConvertFrom-Json
-if ($manifest.name -ne 'Signal Interpreter' -or $manifest.version -ne '0.10.60') {
+if ($manifest.name -ne 'Signal Interpreter' -or $manifest.version -ne '0.10.61') {
     throw 'Unexpected Signal Interpreter package version; no installation action was performed.'
 }
 $sha = [Security.Cryptography.SHA256]::Create()

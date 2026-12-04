@@ -4,11 +4,55 @@
   var SESSION_KEY = "signalPresenceGuardSession";
   var armed = false, generation = 0, threshold = 0, lastContinuityAt = Date.now();
   var consumed = new Set(), busy = false, activeLease = null;
+  // A cold fallback is bounded independently of the preventative proof TTL.
+  // The target is a 250ms complete path, not a 1000ms acceptance allowance.
+  var COLD_AUTH_BUDGET_MS = 180, coldRawPending = 0, coldAuthTabId = null;
+  var coldAuthStats = { starts:0, timeouts:0, quarantined:0, lastElapsedMs:null };
+  function monotonicAuthClock() { return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now(); }
+  function coldAuthTimeout() { return { ok:false,error:"authorization-verification-timeout",state:snapshot() }; }
+  function coldIdleState(seconds) {
+    return new Promise(function(resolve){
+      if(!chrome.idle||!chrome.idle.queryState){resolve({state:"unavailable",error:"idle-api-unavailable"});return;}
+      try{chrome.idle.queryState(seconds,function(state){
+        if(chrome.runtime&&chrome.runtime.lastError){resolve({state:"unavailable",error:"query-error"});return;}
+        resolve(state==="active"||state==="idle"||state==="locked"?{state:state,error:null}:{state:"unavailable",error:"unexpected-query-state"});
+      });}catch(_){resolve({state:"unavailable",error:"query-exception"});}
+    });
+  }
+  function boundedColdChecks(sender, seconds, started, monoStarted) {
+    var timer=null;
+    function read(fn) {
+      coldRawPending++;
+      return Promise.resolve().then(fn).finally(function(){coldRawPending--;});
+    }
+    var raw=Promise.all([
+      read(function(){return chrome.storage.local.get(["signalLabLock","effectifConfig"]);}),
+      read(function(){return coldIdleState(seconds);}),
+      read(function(){return chrome.tabs.query({url:"https://app.cloudinterpreter.com/call/*"});}),
+      read(function(){return chrome.tabs.get(sender.tab.id);})
+    ]);
+    var remaining=COLD_AUTH_BUDGET_MS-Math.max(0,Date.now()-started,monotonicAuthClock()-monoStarted);
+    var deadline=new Promise(function(resolve){timer=setTimeout(function(){resolve(null);},Math.max(0,remaining));});
+    return Promise.race([raw,deadline]).finally(function(){clearTimeout(timer);});
+  }
   var sessionWriteQueue = Promise.resolve(), startupReady = Promise.resolve();
   var configWriteQueue = Promise.resolve(), policyQueue = Promise.resolve();
   var presencePublishQueue = Promise.resolve();
   var observationPending = false, observationDirty = false;
   var activeRestores = 0;
+  var authStartupWait=null,authStartupSource=null;
+  function waitAuthStartup() {
+    if(!activeRestores)return startupReady.then(function(){return !activeRestores;},function(){return false;});
+    var source=startupReady;
+    if(authStartupSource===source&&authStartupWait)return authStartupWait;
+    authStartupSource=source;
+    var timer=null;
+    var bounded=Promise.race([source.then(function(){return !activeRestores;},function(){return false;}),
+      new Promise(function(resolve){timer=setTimeout(function(){resolve(false);},COLD_AUTH_BUDGET_MS);})])
+      .finally(function(){clearTimeout(timer);});
+    authStartupWait=bounded;
+    return bounded;
+  }
   // Prepared proofs remain in the service worker only. They are never restored from disk.
   // Bound the age from the START of the browser checks, not their completion.
   var PREPARED_TTL_MS = 1000, PREPARED_MIN_REMAINING_MS = 120;
@@ -123,7 +167,7 @@
     } catch (_) {}
     setTimeout(function () {
       restoreRetryPending = false;
-      startupReady = restorePresenceSession();
+      if (!activeRestores) startupReady = restorePresenceSession();
     }, 30000);
   }
   function publish() {
@@ -207,7 +251,7 @@
   function preflightMeta(tabId){
     var now=Date.now(),p=preparedProof,age=p?now-p.startedAt:null,remaining=p?p.expiresAt-now:null;
     var valid=!!(preparationEnabled&&armed&&!activeRestores&&!busy&&!activeLease&&p&&p.generation===generation&&p.revision===prepareRevision&&p.threshold===threshold&&age>=0&&remaining>=PREPARED_MIN_REMAINING_MS&&p.tabIds.has(tabId));
-    return {preflightState:!armed?"DISARMED":!preparationEnabled?"UNAVAILABLE":valid?"FRESH":prepareRawPending?"PENDING_OR_QUARANTINED":p?"STALE":"UNKNOWN",
+    return {coldAuthPending:coldRawPending,coldAuthStarts:coldAuthStats.starts,coldAuthTimeouts:coldAuthStats.timeouts,coldAuthQuarantined:coldAuthStats.quarantined,coldAuthLastElapsedMs:coldAuthStats.lastElapsedMs,preflightState:!armed?"DISARMED":!preparationEnabled?"UNAVAILABLE":valid?"FRESH":prepareRawPending?"PENDING_OR_QUARANTINED":p?"STALE":"UNKNOWN",
       preflightValid:valid,preflightAgeMs:age>=0&&age!==null?age:null,preflightRemainingMs:remaining>=0&&remaining!==null?remaining:null,
       preflightGeneration:generation,preflightRevision:prepareRevision,preflightArmed:armed,preflightBusy:busy||!!activeLease||!!activeRestores,
       preflightFlightAgeMs:prepareFlightStartedAt!==null?Math.max(0,now-prepareFlightStartedAt):null,preflightRawPending:prepareRawPending,
@@ -472,7 +516,7 @@
   }
   // Final worker-side check after the first grant crosses the IPC boundary.
   async function validateAuthorization(message, sender) {
-    await startupReady;
+    if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable"};
     if (!profile(sender) || !armed || !activeLease ||
         activeLease.requestId !== String(message && message.requestId || "") ||
         activeLease.tabId !== sender.tab.id || activeLease.generation !== generation ||
@@ -484,7 +528,7 @@
     return { ok: true, generation: generation, expiresAt: activeLease.grantExpiresAt };
   }
   async function releaseAuthorization(message, sender) {
-    await startupReady;
+    if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable"};
     continuity();
     if (!releaseSender(sender)) return { ok: false, error: "sender-not-authorized" };
     var requestId = String(message && message.requestId || "");
@@ -499,11 +543,11 @@
     return { ok: true, released: true, generation: releasedGeneration };
   }
   async function authorize(message, sender) {
-    await startupReady;
+    if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable",state:snapshot()};
     continuity();
     if (!armed && reason === "presence-verification-pending") {
-      startupReady = restorePresenceSession();
-      await startupReady;
+      if (!activeRestores) startupReady = restorePresenceSession();
+      if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable",state:snapshot()};
     }
     if (!armed) return { ok: false, error: "presence-disarmed", state: snapshot() };
     if (busy) return { ok: false, error: "authorization-busy", state: snapshot() };
@@ -513,22 +557,37 @@
     if (!requestId) return { ok: false, error: "request-id-required", state: snapshot() };
     if (activeLease && Date.now() >= activeLease.expiresAt) activeLease = null;
     if (activeLease) return { ok: false, error: "authorization-lease-active", state: snapshot() };
-    busy = true;
+    busy = true; coldAuthTabId = sender.tab.id;
     try {
       var epoch = generation, revision = prepareRevision, started = Date.now();
       var prepared = preparedFor(sender);
       if(prepared)preflightStats.hits++;else preflightStats.misses++;
       if (!prepared) {
+      if (coldRawPending) {
+        coldAuthStats.quarantined++;
+        return {ok:false,error:"authorization-dependency-quarantined",state:snapshot()};
+      }
       // Cold or invalidated proof: run every original live guard, fail closed.
       // The incoming dialog is short-lived. Run independent read-only checks in parallel,
       // then apply the same authorization gates before granting the one-use lease.
-      var checks = await Promise.all([
-        chrome.storage.local.get(["signalLabLock", "effectifConfig"]),
-        idleState(threshold),
-        chrome.tabs.query({ url: "https://app.cloudinterpreter.com/call/*" }),
-        chrome.tabs.get(sender.tab.id)
-      ]);
+      var coldMonoStarted=monotonicAuthClock();
+      coldAuthStats.starts++;
+      var checks=await boundedColdChecks(sender,threshold,started,coldMonoStarted);
+      var elapsed=Math.max(0,Date.now()-started,monotonicAuthClock()-coldMonoStarted);
+      coldAuthStats.lastElapsedMs=elapsed;
+      // A late completion (even if the scheduler delayed the timer) cannot grant,
+      // update another generation, or disarm a newly armed operator.
+      if(!armed||epoch!==generation||(preparationEnabled&&revision!==prepareRevision))
+        return {ok:false,error:"stale-or-used",state:snapshot()};
+      if(!checks||Date.now()<started||elapsed>=COLD_AUTH_BUDGET_MS){
+        coldAuthStats.timeouts++;
+        updatePresenceCheck({state:"unavailable",error:"authorization-verification-timeout"},"authorization-deadline");
+        scheduleObservationPublish();
+        return coldAuthTimeout();
+      }
       var values = checks[0], presence = checks[1], activeCalls = checks[2], tab = checks[3];
+      if(!values||!presence||!Array.isArray(activeCalls))
+        return {ok:false,error:"authorization-verification-unavailable",state:snapshot()};
       updatePresenceCheck(presence, "authorization");
       scheduleObservationPublish();
       if (values.signalLabLock === true || !values.effectifConfig || values.effectifConfig.autoAnswerEnabled !== true) return { ok: false, error: "disabled-or-lab" };
@@ -550,6 +609,7 @@
       var key = sender.tab.id + ":" + requestId;
       if (consumed.has(key) || !armed || epoch !== generation || Date.now() < started || Date.now() - started > 1000 ||
           (preparationEnabled && revision !== prepareRevision) || (prepared && Date.now() >= prepared.expiresAt)) return { ok: false, error: "stale-or-used" };
+      if (!prepared && Math.max(Date.now()-started,monotonicAuthClock()-coldMonoStarted)>=COLD_AUTH_BUDGET_MS) { coldAuthStats.timeouts++; return coldAuthTimeout(); }
       consumed.add(key);
       if (consumed.size > 1000) { disarm("confirmation-required"); return { ok: false, error: reason }; }
       var grantExpiresAt = Math.min(Date.now() + 500, prepared ? prepared.expiresAt : Infinity);
@@ -561,11 +621,10 @@
         verificationSource: prepared ? "prepared" : "live", preparedAgeMs: prepared ? Date.now() - prepared.startedAt : null, state: snapshot() };
     } catch (_) {
       // An unavailable browser/storage API rejects this attempt, not the explicit session authorization.
-      updatePresenceCheck({ state: "unavailable", error: "authorization-api-error" }, "authorization-exception");
-      scheduleObservationPublish();
+      if (generation === epoch && armed) { updatePresenceCheck({ state: "unavailable", error: "authorization-api-error" }, "authorization-exception"); scheduleObservationPublish(); }
       return { ok: false, error: "authorization-verification-unavailable", state: snapshot() };
     }
-    finally { busy = false; }
+    finally { busy = false; coldAuthTabId = null; }
   }
   async function toggleFromKeyboard() {
     await startupReady;
@@ -644,11 +703,11 @@
     } finally { activeRestores--; }
   }
   root.SignalPresenceGuard = { preflightMeta:preflightMeta, snapshot: snapshot, disarm: disarm, arm: arm, authorize: authorize, releaseAuthorization: releaseAuthorization, toggleFromKeyboard: toggleFromKeyboard, writePreferences: writePreferences };
-  startupReady = restorePresenceSession();
+  if (!activeRestores) startupReady = restorePresenceSession();
   if (chrome.alarms && chrome.alarms.onAlarm) chrome.alarms.onAlarm.addListener(function (alarm) {
     if (!alarm || alarm.name !== RESTORE_RETRY_ALARM) return;
     restoreRetryPending = false;
-    startupReady = restorePresenceSession();
+    if (!activeRestores) startupReady = restorePresenceSession();
   });
   if (chrome.idle && chrome.idle.onStateChanged) chrome.idle.onStateChanged.addListener(function (state) {
     // Only a confirmed OS idle/locked transition revokes; active never rearms.
@@ -698,7 +757,7 @@
     chrome.tabs.onReplaced.addListener(function () { invalidatePrepared("tab-replaced", true); });
     chrome.tabs.onUpdated.addListener(function (tabId, change, tab) {
       if (!change) return;
-      var relevant = (preparedProof && preparedProof.tabIds.has(tabId)) ||
+      var relevant = (busy && coldAuthTabId === tabId) || (preparedProof && preparedProof.tabIds.has(tabId)) ||
         (activeLease && activeLease.tabId === tabId) ||
         (tab && (isAuthorizedProfileUrl(tab.url) || isAuthorizedProfileUrl(tab.pendingUrl) ||
           isPotentialCallUrl(tab.url) || isPotentialCallUrl(tab.pendingUrl))) ||
@@ -726,8 +785,10 @@
         !/^SIGNAL_PROFILE_WIDGET_/.test(message.type || ""))) return false;
     var traceRpc = /^(SIGNAL_PRESENCE_AUTHORIZE|SIGNAL_PRESENCE_VALIDATE)$/.test(message.type) && sender && sender.id === chrome.runtime.id && sender.frameId === 0 && sender.tab && typeof performance !== "undefined" && typeof performance.now === "function";
     var rpcStart = traceRpc ? performance.now() : null, rpcReady = null;
-    var work = startupReady.then(function () {
+    var answerRpc=/^(SIGNAL_PRESENCE_AUTHORIZE|SIGNAL_PRESENCE_VALIDATE|SIGNAL_PRESENCE_RELEASE)$/.test(message.type);
+    var work = (answerRpc?waitAuthStartup():startupReady.then(function(){return true;})).then(function (startupOk) {
       if (traceRpc) rpcReady = performance.now();
+      if(!startupOk)return {ok:false,error:"authorization-startup-unavailable"};
       if (message.type === "SIGNAL_PRESENCE_CONFIG_PATCH") return handlePreferencePatch(message, sender);
       if (/^SIGNAL_PROFILE_WIDGET_/.test(message.type || "")) {
         return message.type === "SIGNAL_PROFILE_WIDGET_STATUS" ? handleQuickWidgetMessage(message, sender) :

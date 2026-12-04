@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
 const m=JSON.parse(fs.readFileSync("manifest.json","utf8"));
-assert.equal(m.version,"0.10.60");
+assert.equal(m.version,"0.10.61");
 assert.equal(fs.existsSync("extension/manifest.json"),false);
 assert.equal(m.background.service_worker,"extension/action-router.js");
 assert.equal(Object.hasOwn(m.action,"default_popup"),false);

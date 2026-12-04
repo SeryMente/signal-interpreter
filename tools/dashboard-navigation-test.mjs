@@ -9,7 +9,7 @@ const popup = readFileSync("extension/ui/popup.js", "utf8");
 
 assert.equal(manifest.background.service_worker, "extension/action-router.js");
 assert.equal(Object.hasOwn(manifest.action, "default_popup"), false);
-assert.equal(manifest.version, "0.10.60");
+assert.equal(manifest.version, "0.10.61");
 assert.ok(manifest.permissions.includes("tabs"));
 assert.equal(manifest.permissions.includes("nativeMessaging"), false);
 assert.equal(html.includes('id="openLab"'), false, "Live Caption lab entry must be removed");
