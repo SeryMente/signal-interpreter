@@ -59,7 +59,7 @@
     return value;
   }
   // Atomic check/add: never overwrite a conflicting event at the same sequence.
-  async function ensureEventCopy(value) {
+  async function ensureEventCopy(value, options) {
     if(!value||!Number.isSafeInteger(value.sequence)||value.sequence<=0)throw Error("invalid-ring-event");
     var db=await open(),tx=db.transaction("events","readwrite"),done=transactionDone(tx),store=tx.objectStore("events");
     done.catch(function(){});
@@ -69,6 +69,9 @@
         if(JSON.stringify(existing)!==JSON.stringify(value))throw Error("ring-event-identity-conflict");
         await done;return {status:"present"};
       }
+      // An absent legacy copy may have been disposed under the earlier cursor-only policy.
+      // Restore only a positively classified ring-only event; never resurrect on uncertainty.
+      if(options?.knownRingOnly!==true)throw Error("ring-legacy-disposition-unverified");
       await requestPromise(store.add(value));await done;return {status:"restored"};
     }catch(error){try{tx.abort()}catch(_){}await done.catch(function(){});throw error;}
   }
@@ -163,7 +166,8 @@
     });
     await done;
   }
-  async function deleteBefore(storeName, indexName, cutoffIso, maxSequence) {
+  async function deleteBefore(storeName, indexName, cutoffIso) {
+    if(storeName==="events")throw Error("event-retention-requires-proof");
     var db = await open();
     var tx = db.transaction(storeName, "readwrite");
     var done = transactionDone(tx);
@@ -174,28 +178,7 @@
       request.onsuccess = function () {
         var cursor = request.result;
         if (!cursor) { resolve(); return; }
-        if(storeName!=="events"||(Number.isSafeInteger(cursor.value.sequence)&&cursor.value.sequence<=maxSequence)){cursor.delete(); deleted += 1;}
-        cursor.continue();
-      };
-      request.onerror = function () { reject(request.error); };
-    });
-    await done;
-    return deleted;
-  }
-  async function trimEvents(maxEvents, maxSequence, protectedSince) {
-    var total = await count("events");
-    var excess = Math.max(0, total - Math.max(1000, Number(maxEvents) || 250000));
-    if (!excess || maxSequence<=0) return 0;
-    var db = await open();
-    var tx = db.transaction("events", "readwrite");
-    var done = transactionDone(tx);
-    var request = tx.objectStore("events").openCursor(IDBKeyRange.upperBound(maxSequence));
-    var deleted = 0;
-    await new Promise(function (resolve, reject) {
-      request.onsuccess = function () {
-        var cursor = request.result;
-        if (!cursor || deleted >= excess) { resolve(); return; }
-        if(!protectedSince||cursor.value.timestamp<protectedSince){cursor.delete(); deleted += 1;}
+        cursor.delete(); deleted += 1;
         cursor.continue();
       };
       request.onerror = function () { reject(request.error); };
@@ -223,18 +206,80 @@
     await done;
     return deleted;
   }
-  async function confirmedEventCursor(){
+  // Retention evidence is scoped to the original event identity and the verified
+  // projection receipt. It is not a claim that Drive preserves every raw field.
+  function retentionProofKey(stream,seq){return "retention-proof/v1/"+stream+"/"+seq;}
+  function validStream(stream){return /^stream-[a-f0-9-]{36}$/i.test(stream||"");}
+  function validDigest(value){return /^[a-f0-9]{64}$/i.test(value||"");}
+  function validEventId(value){return typeof value==="string"&&value.length>0&&value.length<=128;}
+  async function recordProjectionMembership(payload,receipt){
+    var proof=receipt?.membership,stream=payload?.streamId,events=payload?.events;
+    if(!validStream(stream)||receipt?.verified!==true||!validDigest(receipt.sha256)||
+       typeof receipt.fileId!=="string"||!receipt.fileId||receipt.batchId!==payload.batchId||
+       !proof||proof.schema!==1||proof.streamId!==stream||proof.batchId!==payload.batchId||
+       proof.projectionSha256!==receipt.sha256||!Array.isArray(events)||!events.length||events.length>200||
+       !Array.isArray(proof.sequences)||proof.sequences.length!==events.length||
+       events.some((row,i)=>!Number.isSafeInteger(row?.sequence)||row.sequence<=0||row.sequence!==proof.sequences[i]||(i&&row.sequence<=events[i-1].sequence)))throw Error("retention-proof-invalid");
+    var db=await open(),tx=db.transaction("metadata","readwrite"),done=transactionDone(tx),store=tx.objectStore("metadata");
+    done.catch(function(){});
+    var recorded=0,unbound=0;
     try{
-      var s=(await chrome.storage.local.get(["signalObservationSyncState"])).signalObservationSyncState||{};
-      return s.destination==="google-drive"&&Number.isSafeInteger(s.ackedSequence)&&s.ackedSequence>0&&typeof s.lastDriveFileId==="string"&&s.lastDriveFileId&&/^[a-f0-9]{64}$/i.test(s.lastDriveSha256||"")?s.ackedSequence:0;
-    }catch(_){return 0;}
+      for(var row of events){
+        if(!validEventId(row.id)||!Number.isFinite(Date.parse(row.timestamp))){unbound++;continue;}
+        var key=retentionProofKey(stream,row.sequence),value={schema:1,streamId:stream,sequence:row.sequence,eventId:row.id,eventTimestamp:row.timestamp,batchId:payload.batchId,fileId:receipt.fileId,sha256:receipt.sha256};
+        var existing=await requestPromise(store.get(key));
+        if(existing){if(JSON.stringify(existing.value)!==JSON.stringify(value))throw Error("retention-proof-conflict");}
+        else await requestPromise(store.add({key:key,value:value}));
+        recorded++;
+      }
+      await done;return {recorded:recorded,unbound:unbound};
+    }catch(error){try{tx.abort()}catch(_){}await done.catch(function(){});throw error;}
+  }
+  async function retentionFence(){
+    try{
+      var stored=await chrome.storage.local.get(["signalObservationSyncState","effectifEvents","effectifEventSequence"]),s=stored.signalObservationSyncState||{},ring=stored.effectifEvents,high=stored.effectifEventSequence;
+      var ack=s.destination==="google-drive"&&validStream(s.streamId)&&Number.isSafeInteger(s.ackedSequence)&&s.ackedSequence>0&&typeof s.lastDriveFileId==="string"&&s.lastDriveFileId&&validDigest(s.lastDriveSha256)?s.ackedSequence:0;
+      if(!Array.isArray(ring)||ring.length>500||!Number.isSafeInteger(high)||high<0||(!ring.length&&high!==0)||ring.some((e,i)=>!Number.isSafeInteger(e?.sequence)||e.sequence<=0||(i&&e.sequence<=ring[i-1].sequence))||(ring.length&&ring[ring.length-1].sequence!==high)){
+        return {status:"RING_UNKNOWN",ack:ack,maxSequence:0,stream:s.streamId||null,firstRingSequence:null};
+      }
+      var floor=ring.length?ring[0].sequence:1;
+      return {status:ack>0?"FENCED":"NO_VERIFIED_CURSOR",ack:ack,maxSequence:Math.min(ack,floor-1),stream:s.streamId||null,firstRingSequence:ring.length?floor:null};
+    }catch(_){return {status:"STORAGE_UNAVAILABLE",ack:0,maxSequence:0,stream:null,firstRingSequence:null};}
+  }
+  function proofMatches(value,row,stream){
+    return value?.schema===1&&value.streamId===stream&&value.sequence===row.sequence&&validEventId(row.id)&&value.eventId===row.id&&value.eventTimestamp===row.timestamp&&typeof value.batchId==="string"&&!!value.batchId&&typeof value.fileId==="string"&&!!value.fileId&&validDigest(value.sha256);
+  }
+  // Retire event and its proof atomically, never touching current ring or newer rows.
+  // A stale ring snapshot is conservative while the single writer advances sequence.
+  async function deleteVerifiedEvents(fence,cutoff,limit,byTime){
+    if(fence.maxSequence<=0||limit<=0)return {deleted:0,deferred:0};
+    var db=await open(),tx=db.transaction(["events","metadata"],"readwrite"),done=transactionDone(tx),store=tx.objectStore("events"),meta=tx.objectStore("metadata"),deleted=0,deferred=0;
+    done.catch(function(){});
+    var request=byTime?store.index("timestamp").openCursor(IDBKeyRange.upperBound(cutoff,true)):store.openCursor(IDBKeyRange.upperBound(fence.maxSequence));
+    try{
+      await new Promise(function(resolve,reject){
+        request.onerror=function(){reject(request.error||Error("retention-cursor-failed"));};
+        request.onsuccess=function(){
+          var cursor=request.result;if(!cursor||deleted>=limit){resolve();return;}
+          var row=cursor.value;
+          if(!Number.isSafeInteger(row?.sequence)||row.sequence<=0||row.sequence>fence.maxSequence||(cutoff&&!(row.timestamp<cutoff))){cursor.continue();return;}
+          var key=retentionProofKey(fence.stream,row.sequence),p=meta.get(key);
+          p.onerror=function(){reject(p.error||Error("retention-proof-read-failed"));};
+          p.onsuccess=function(){
+            try{if(proofMatches(p.result?.value,row,fence.stream)){cursor.delete();meta.delete(key);deleted++;}else{deferred++;}cursor.continue();}
+            catch(error){reject(error);}
+          };
+        };
+      });
+      await done;return {deleted:deleted,deferred:deferred};
+    }catch(error){try{tx.abort()}catch(_){}await done.catch(function(){});throw error;}
   }
   async function prune(options) {
     options = options || {};
     var days = Math.max(7, Number(options.retentionDays) || 180);
     var cutoff = new Date(Date.now() - days * 86400000).toISOString();
     // Retention is permitted only below the last durable, verified Drive ACK.
-    var maxSequence=await confirmedEventCursor();
+    var fence=await retentionFence(),maxSequence=fence.maxSequence;
     // Preserve the rolling pre-incident window plus every unfinished dossier.
     var protect=new Date(Date.now()-600000).toISOString();
     try{var journal=(await chrome.storage.local.get(["siMissedCallJournalV1"])).siMissedCallJournalV1;
@@ -242,14 +287,23 @@
       for(var n of Object.values(journal?.notices||{})){if(n.confirmed&&!n.archiveReceipt){var times=[Date.parse(n.firstObservedAt),Date.parse(n.payload?.contextWindowStartAt)];for(var time of times){if(Number.isFinite(time)){var start=new Date(time-120000).toISOString();if(start<protect)protect=start;}}}}
     }catch(_){maxSequence=0;}
     if(cutoff>protect)cutoff=protect;
-    var expiredEvents = maxSequence>0?await deleteBefore("events", "timestamp", cutoff,maxSequence):0;
+    fence.maxSequence=maxSequence;
+    var expired=await deleteVerifiedEvents(fence,cutoff,Number.MAX_SAFE_INTEGER,true);
+    var expiredEvents=expired.deleted;
     var expiredSnapshots = await deleteBefore("snapshots", "capturedAt", cutoff);
     var expiredSignalSegments = await deleteBefore("signalSegments", "timestamp", cutoff);
-    var excessEvents = await trimEvents(options.maxEvents || 250000,maxSequence,protect);
+    var total=await count("events"),excess=Math.max(0,total-Math.max(1000,Number(options.maxEvents)||250000));
+    var trimmed=await deleteVerifiedEvents(fence,protect,excess,false);
+    var excessEvents=trimmed.deleted;
     var excessSignalSegments = await trimSignalSegments(options.maxSignalSegments || 100000);
     return {
       cutoff: cutoff,
       retentionAckedSequence: maxSequence,
+      retentionRemoteCursor: fence.ack,
+      retentionFenceStatus: fence.status,
+      retentionFirstRingSequence: fence.firstRingSequence,
+      retentionDeferredExpired: expired.deferred,
+      retentionDeferredExcess: trimmed.deferred,
       expiredEvents: expiredEvents,
       expiredSnapshots: expiredSnapshots,
       expiredSignalSegments: expiredSignalSegments,
@@ -302,6 +356,7 @@
     getIncidentWindow: getIncidentWindow,
     getEventBySequence: getEventBySequence,
     ensureEventCopy: ensureEventCopy,
+    recordProjectionMembership: recordProjectionMembership,
     getMetadata: getMetadata,
     putSnapshot: function (snapshot) { return put("snapshots", snapshot); },
     getSnapshots: function () { return getAll("snapshots"); },

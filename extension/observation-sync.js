@@ -225,6 +225,11 @@ async function flushInternal(reason){
     if(!r||r.verified!==true||typeof r.fileId!=="string"||!r.fileId||!/^[a-f0-9]{64}$/i.test(r.sha256||"")||(payload.projectionRevision>=2&&r.batchId!==batchId))throw new Error("drive-write-not-verified");
     var priorAck=Number(state.ackedSequence)||0;
     var exactMembership=verifiedMembershipAfter(state,payload,r);
+    // The remote record is already verified; bind durable retention evidence
+    // before making the local cursor eligible for any maintenance deletion.
+    var retentionProof=exactMembership?await KhoraTelemetryDB.recordProjectionMembership(payload,r):{recorded:0,unbound:payload.events.length};
+    state.lastRetentionProofRecorded=retentionProof.recorded;
+    state.lastRetentionProofUnbound=retentionProof.unbound;
     state.pendingDriveBatch=null;state.lastDriveFileId=r.fileId;state.lastDriveSha256=r.sha256;
     state.lastDriveCreatedAt=r.remoteCreatedAt||null;state.lastDriveTimestampDeltaMs=Number.isFinite(r.remoteTimestampDeltaMs)?r.remoteTimestampDeltaMs:null;
     state.ackedSequence=Math.max(Number(state.ackedSequence)||0,Number(data.summary.lastSequence)||0);

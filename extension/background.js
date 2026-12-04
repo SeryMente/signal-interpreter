@@ -1301,18 +1301,18 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
   function readRingCustody(raw,ring){
     var seqs=ring.map(function(e){return e&&e.sequence}),last=seqs.length?seqs[seqs.length-1]:0,known=new Set(seqs);
     var ordered=seqs.every(function(n,i){return Number.isSafeInteger(n)&&n>0&&(!i||n>seqs[i-1])});
-    var valid=ordered&&raw&&raw.schema===1&&raw.throughSequence===last&&
+    var valid=ordered&&raw&&raw.schema===2&&raw.throughSequence===last&&
       (raw.trackedFromSequence===null||Number.isSafeInteger(raw.trackedFromSequence)&&raw.trackedFromSequence>0&&raw.trackedFromSequence<=last)&&
       Array.isArray(raw.ringOnly)&&raw.ringOnly.length<=500&&new Set(raw.ringOnly).size===raw.ringOnly.length&&
       raw.ringOnly.every(function(n){return Number.isSafeInteger(n)&&known.has(n)&&raw.trackedFromSequence!==null&&n>=raw.trackedFromSequence})&&
       Number.isSafeInteger(raw.blockedCount)&&raw.blockedCount>=0;
-    return {schema:1,ordered:ordered,trackedFromSequence:valid?raw.trackedFromSequence:null,throughSequence:last,
+    return {schema:2,ordered:ordered,trackedFromSequence:valid?raw.trackedFromSequence:null,throughSequence:last,
       ringOnly:valid?raw.ringOnly.slice():[],blockedCount:valid?raw.blockedCount:0,
       lastBlockedSequence:valid&&Number.isSafeInteger(raw.lastBlockedSequence)?raw.lastBlockedSequence:null,
       lastBlockedAt:valid&&typeof raw.lastBlockedAt==="string"?raw.lastBlockedAt:null};
   }
   function ringCustodyRecord(custody,state){
-    return {schema:1,trackedFromSequence:custody.trackedFromSequence,throughSequence:custody.throughSequence,
+    return {schema:2,trackedFromSequence:custody.trackedFromSequence,throughSequence:custody.throughSequence,
       ringOnly:custody.ringOnly,blockedCount:custody.blockedCount,lastBlockedSequence:custody.lastBlockedSequence,
       lastBlockedAt:custody.lastBlockedAt,state:state};
   }
@@ -1324,7 +1324,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     try{
       if(!custody.ordered||ring.length>500||!Number.isSafeInteger(seq)||seq<=0)throw Error("ring-custody-invalid");
       if(custody.trackedFromSequence===null||seq<custody.trackedFromSequence||custody.ringOnly.includes(seq)){
-        var repaired=await KhoraTelemetryDB.ensureEventCopy(oldest);
+        var repaired=await KhoraTelemetryDB.ensureEventCopy(oldest,{knownRingOnly:custody.ringOnly.includes(seq)});
         if(!repaired||!(repaired.status==="present"||repaired.status==="restored"))throw Error("ring-custody-repair-unverified");
       }
       custody.ringOnly=custody.ringOnly.filter(function(n){return n!==seq});
@@ -1737,7 +1737,9 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     }, { effectifState: cloneStateForStorage(state) });
     try {
       if (!stored.effectifTelemetryMigrated && Array.isArray(stored.effectifEvents) && stored.effectifEvents.length) {
-        await KhoraTelemetryDB.putEvents(stored.effectifEvents);
+        for(var legacyEvent of stored.effectifEvents){
+          await KhoraTelemetryDB.ensureEventCopy(legacyEvent,{knownRingOnly:false});
+        }
         await chrome.storage.local.set({ effectifTelemetryMigrated: true });
       }
       if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();
