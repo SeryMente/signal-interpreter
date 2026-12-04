@@ -104,13 +104,13 @@ async function collect(){
   var events=KhoraTelemetryDB.getEventsAfter?await KhoraTelemetryDB.getEventsAfter(Number(state.ackedSequence)||0,MAX_BATCH):(await KhoraTelemetryDB.getEvents()).filter(function(e){return Number(e.sequence||0)>Number(state.ackedSequence||0);}).slice(0,MAX_BATCH);
   var ack=Number(state.ackedSequence||0);
   if(events.length)validateSequences(events,ack);
-  var previous=ack,gap=false;
+  var previous=ack,gap=false,high=null;
   for(var row of events){if(row.sequence>previous+1)gap=true;previous=row.sequence;}
   // The recorder also keeps its last 500 events in local storage. Recover recent
   // IndexedDB write failures before declaring a sequence gap or acknowledging it.
   if(events.length<MAX_BATCH){
-    var high=Number((await chrome.storage.local.get(["effectifEventSequence"])).effectifEventSequence)||0;
-    if(high>previous)gap=true;
+    var highRaw=(await chrome.storage.local.get(["effectifEventSequence"])).effectifEventSequence;
+    if(highRaw!=null){high=Number(highRaw);if(!Number.isSafeInteger(high)||high<0)throw new Error("invalid-observation-highwater");if(high>previous)gap=true;}
   }
   if(gap){
     var cache=(await chrome.storage.local.get(["effectifEvents"])).effectifEvents;
@@ -118,7 +118,8 @@ async function collect(){
     if(Array.isArray(cache))for(var row of cache.slice(-500)){if(row&&Number.isSafeInteger(row.sequence)&&row.sequence>ack&&!known.has(row.sequence))known.set(row.sequence,row);}
     events=Array.from(known.values()).sort(function(a,b){return a.sequence-b.sequence;}).slice(0,MAX_BATCH);
   }
-  if(!events.length)return{state:state,events:[]};
+  // An empty read is not clean if the durable sequence proves newer records existed.
+  if(!events.length){if(high!==null&&high>ack)throw new Error("observation-durable-gap-unrecoverable");return{state:state,events:[]};}
   validateSequences(events,ack);
   var critical=events.some(function(e){return e.level==="error"||/ERROR|FAILED|TIMEOUT|BLOCKED|REJECTED/i.test(String(e.action||""));});
   var summary={
@@ -208,15 +209,17 @@ async function flushInternal(reason){
       state.pendingCheckpointReason=null;
       state.pendingCheckpointAt=null;
     }
-    var remaining=[];
+    var remaining=null;
     try{
       remaining=KhoraTelemetryDB.getEventsAfter
         ? await KhoraTelemetryDB.getEventsAfter(Number(state.ackedSequence)||0,MAX_BATCH+1)
         : (await KhoraTelemetryDB.getEvents()).filter(function(e){return Number(e.sequence||0)>Number(state.ackedSequence||0);}).slice(0,MAX_BATCH+1);
     }catch(_){}
-    state.pendingCount=remaining.length;
-    pendingEvents=remaining.length;
-    alarmScheduled=remaining.length>0 || Number(state.pendingCheckpointTargetSequence||0)>Number(state.ackedSequence||0);
+    // A verified batch ACK is independent of knowledge of the remaining backlog.
+    if(!Array.isArray(remaining))remaining=null;
+    state.pendingCount=remaining===null?null:remaining.length;
+    pendingEvents=remaining===null?0:remaining.length;
+    alarmScheduled=remaining===null||remaining.length>0 || Number(state.pendingCheckpointTargetSequence||0)>Number(state.ackedSequence||0);
     await setState(state);
     if(alarmScheduled){scheduleRetry(Number(state.pendingCheckpointTargetSequence||0)>Number(state.ackedSequence||0)?15000:30000);}
     else{try{chrome.alarms.clear(RETRY_ALARM);}catch(_){}}
@@ -263,8 +266,8 @@ async function flushThroughInternal(targetSequence,reason,maxBatches){
     state.pendingCheckpointTargetSequence=0;
     state.pendingCheckpointReason=null;
     state.pendingCheckpointAt=null;
-    state.pendingCount=Number(state.pendingCount||0);
-    if(state.pendingCount>0){alarmScheduled=true;scheduleRetry(30000);}
+    if(!Number.isSafeInteger(state.pendingCount)||state.pendingCount<0){state.pendingCount=null;alarmScheduled=true;scheduleRetry(30000);}
+    else if(state.pendingCount>0){alarmScheduled=true;scheduleRetry(30000);}
     else{alarmScheduled=false;try{chrome.alarms.clear(RETRY_ALARM);}catch(_){}}
   }else{
     alarmScheduled=true;
@@ -273,7 +276,7 @@ async function flushThroughInternal(targetSequence,reason,maxBatches){
   await setState(state);
   return{
     ok:complete,completed:complete,incomplete:!complete,error:missingCheckpoint?"checkpoint-sequence-missing":null,targetSequence:requiredSequence,
-    ackedSequence:ackedSequence,batches:batches,remainingPending:Number(state.pendingCount||0),
+    ackedSequence:ackedSequence,batches:batches,remainingPending:Number.isSafeInteger(state.pendingCount)&&state.pendingCount>=0?state.pendingCount:null,
     lastResult:lastResult||null
   };
 }
