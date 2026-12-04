@@ -53,8 +53,18 @@ jobs:
             @{ name = 'transcription-disabled-regression-test.mjs'; sha = 'b4a94bc945ab0441f5080bf15a5c367a5286bfec4f771a7991845a2539129377' },
             @{ name = 'verify-release-package.mjs'; sha = 'ceac187577d98266ac08bae7ce4c06861e3ac7993aa030b10342b620f7226e2a' }
           )
+          $package = Join-Path $env:RUNNER_TEMP 'obs-exact-package'
+          New-Item -ItemType Directory -Path $package | Out-Null
+          $entries = (Get-Content payload-sha256.json -Raw | ConvertFrom-Json).files
+          foreach ($entry in $entries) {
+            $dst = Join-Path $package $entry.path
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+            Copy-Item -LiteralPath $entry.path -Destination $dst
+          }
+          Copy-Item -LiteralPath payload-sha256.json -Destination $package
           $failed = 0
           $passed = 0
+          Push-Location $package
           foreach ($test in $tests) {
             $file = Join-Path tools $test.name
             if ((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -ne $test.sha) { throw ('Test identity mismatch: '+$file) }
@@ -62,12 +72,58 @@ jobs:
             node $file
             if ($LASTEXITCODE -ne 0) { $failed++; Write-Output ('TEST_FAIL '+$test.name) } else { $passed++; Write-Output ('TEST_PASS '+$test.name) }
           }
-          Write-Output ("CUMULATIVE_REGRESSION_RESULT=$passed/15")
+          Pop-Location
+          Write-Output ("PORTABLE_PACKAGE_REGRESSION_RESULT=$passed/15")
+          # Preserve the legacy test result as an independent check, not a replacement.
           foreach ($name in @('observability-call-lifecycle-sync-test.mjs','observability-relay-batch-test.mjs','observability-freshness-audit-test.mjs')) {
             Write-Output ('ADDITIONAL_TEST_START '+$name)
             node (Join-Path tools $name)
             if ($LASTEXITCODE -ne 0) { $failed++; Write-Output ('ADDITIONAL_TEST_FAIL '+$name) } else { Write-Output ('ADDITIONAL_TEST_PASS '+$name) }
           }
+          $source = @'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import vm from 'node:vm';
+          import {webcrypto,createHash} from 'node:crypto';
+          const src=fs.readFileSync('extension/observation-sync.js','utf8');
+          function fixture(initial={}) {
+            let state=structuredClone(initial),rows=[],uploads=[],receiptMode='valid';
+            const ctx={Date,Promise,URL,Map,Set,Array,Math,Number,String,Object,JSON,crypto:webcrypto,
+              setTimeout:()=>1,clearTimeout(){},console,
+              chrome:{runtime:{getManifest:()=>({version:'0.10.62'})},alarms:{create(){},clear(){}},storage:{local:{
+                async get(keys){const d={signalObservationSyncState:state,effectifEventSequence:rows.at(-1)?.sequence??0,effectifEvents:rows};return structuredClone(Object.fromEntries(keys.map(k=>[k,d[k]])))},
+                async set(v){if('signalObservationSyncState' in v)state=structuredClone(v.signalObservationSyncState)}
+              }}},
+              KhoraTelemetryDB:{async getEventsAfter(n,lim){return structuredClone(rows.filter(e=>e.sequence>n).slice(0,lim))}},
+              SignalObservabilityRelay:{async getStatus(){return {connected:true}},async uploadBatch(b){
+                uploads.push(structuredClone(b));let digest=createHash('sha256').update(JSON.stringify(b)).digest('hex');
+                const membership={schema:1,streamId:b.streamId,batchId:b.batchId,projectionSha256:digest,sequences:b.events.map(e=>e.sequence)};
+                if(receiptMode==='wrong-sequence')membership.sequences[0]++;
+                return {verified:true,batchId:b.batchId,fileId:'fixture-file-'+uploads.length,sha256:digest,relayReceivedAt:new Date().toISOString(),membership}
+              }}
+            };ctx.self=ctx;vm.runInNewContext(src,ctx);
+            return {api:ctx.SignalObservationSync,uploads,rows,read:()=>state,setMode:m=>receiptMode=m,add:(sequence,action)=>{const t=new Date().toISOString();rows.push({schema:'khora-effectif-event/v4',id:'fixture-'+sequence,sequence,timestamp:t,ingestedAt:t,action,level:'info',source:'content',payload:{attemptId:'fixture-attempt'}});return rows.at(-1)}};
+          }
+          let a=fixture();a.api.noteEvent(a.add(1,'INCOMING_RING_SIGNAL'));await a.api.flushAutomatic('call-lifecycle');
+          assert.equal(a.uploads.length,1);assert.equal(a.uploads[0].trigger,'call-lifecycle');assert.equal(a.read().ackedSequence,1);
+          a.api.noteEvent(a.add(2,'INCOMING_DIALOG_DETECTED'));await a.api.flushAutomatic('call-lifecycle');
+          assert.equal(a.uploads.length,2);assert.equal(a.uploads[1].trigger,'call-lifecycle');assert.equal(a.read().ackedSequence,2);
+          assert.ok(Date.parse(a.read().lastRelayAcceptedAt)>0);assert.equal((await a.api.flushThrough(1,'call-ended')).completed,true);
+          console.log('PASS lifecycle immediate and no rate-limit with current receipt contract');
+          let b=fixture();b.add(2,'CONNECT_CLICKED');b.add(3,'CALL_ROUTE_ENTERED');assert.equal((await b.api.flush('manual')).accepted,true);
+          assert.equal((await b.api.flushThrough(1,'call-ended')).completed,false);assert.equal((await b.api.flushThrough(2,'call-ended')).completed,true);
+          console.log('PASS checkpoint gap and inclusion');
+          let c=fixture();c.setMode('wrong-sequence');c.add(1,'CONNECT_CLICKED');assert.equal((await c.api.flush('manual')).ok,false);assert.equal(c.read().ackedSequence,0);assert.ok(c.read().pendingDriveBatch);
+          console.log('PASS invalid receipt keeps pending batch and cursor');
+          '@
+          $testPath = Join-Path $env:RUNNER_TEMP 'obs-current-lifecycle.mjs'
+          [IO.File]::WriteAllText($testPath,$source,[Text.UTF8Encoding]::new($false))
+          node $testPath
+          if ($LASTEXITCODE -ne 0) { $failed++; Write-Output 'CURRENT_CONTRACT_LIFECYCLE=FAIL' } else { Write-Output 'CURRENT_CONTRACT_LIFECYCLE=PASS' }
+          # Explicitly retain the full-tree residue failure. The package is a
+          # separate materialization, not an exemption for tracked obsolete files.
+          $residue = @('extension/live-caption-overlay.js','extension/live-caption-core.js','extension/live-caption-bridge.js','extension/manifest.json','extension/native/SignalInterpreter.CaptionHost.cs','.github/workflows/native-caption-host.yml') | Where-Object { Test-Path -LiteralPath $_ }
+          if ($residue.Count -gt 0) { Write-Output ('FULL_TREE_RESIDUE=FAIL '+($residue -join ', ')); $failed++ } else { Write-Output 'FULL_TREE_RESIDUE=PASS' }
           "Product SHA: 6315f686c8ec9eead08bf4b7fbf5b307b2939f18; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
           if ($failed -ne 0) { exit 1 }
       - name: Explicit limitations
