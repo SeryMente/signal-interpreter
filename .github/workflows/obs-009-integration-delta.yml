@@ -1,0 +1,64 @@
+name: OBS-009 integration delta and reversibility
+on:
+  push:
+    branches:
+      - ocp/observabilidad/OBS-009-11-cloud-checks-20261204
+    paths:
+      - '.github/workflows/obs-009-integration-delta.yml'
+permissions:
+  contents: read
+jobs:
+  exact-delta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate scope and reversibility without integrating
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=ca8f98237ef9e013fbb110382668a7b9c76e68ab
+          head=808afd75ea5a852bbf57e18fb7f72dd9968ad0e4
+          test "$(git rev-parse HEAD)" = "$head"
+          git merge-base --is-ancestor "$base" "$head"
+          git diff --name-only "$base" "$head" > "$RUNNER_TEMP/actual-paths"
+          cat > "$RUNNER_TEMP/expected-paths" <<'EOF'
+          extension/background.js
+          extension/content.js
+          extension/missed-call-observation.js
+          extension/observability-relay.js
+          extension/observation-sync.js
+          extension/telemetry-db.js
+          payload-sha256.json
+          tools/observability-call-lifecycle-sync-test.mjs
+          EOF
+          diff -u "$RUNNER_TEMP/expected-paths" "$RUNNER_TEMP/actual-paths"
+          test "$(git rev-parse "$base:manifest.json")" = "$(git rev-parse "$head:manifest.json")"
+          test "$(git rev-parse "$base:.github/sprint-scope.json")" = "$(git rev-parse "$head:.github/sprint-scope.json")"
+          git diff --exit-code "$base" "$head" -- .github/workflows
+          git diff --binary --full-index "$base" "$head" > "$RUNNER_TEMP/OBS-009.patch"
+          sha256sum "$RUNNER_TEMP/OBS-009.patch"
+          git worktree add --detach "$RUNNER_TEMP/obs-apply" "$base"
+          git -C "$RUNNER_TEMP/obs-apply" apply --check "$RUNNER_TEMP/OBS-009.patch"
+          git -C "$RUNNER_TEMP/obs-apply" apply --index "$RUNNER_TEMP/OBS-009.patch"
+          test "$(git -C "$RUNNER_TEMP/obs-apply" write-tree)" = "$(git rev-parse "$head^{tree}")"
+          git -C "$RUNNER_TEMP/obs-apply" apply --reverse --check "$RUNNER_TEMP/OBS-009.patch"
+          git -C "$RUNNER_TEMP/obs-apply" apply --reverse --index "$RUNNER_TEMP/OBS-009.patch"
+          test "$(git -C "$RUNNER_TEMP/obs-apply" write-tree)" = "$(git rev-parse "$base^{tree}")"
+          test -z "$(git -C "$RUNNER_TEMP/obs-apply" status --porcelain)"
+          echo 'OBS14_TREE_RECONSTRUCTION_AND_ROLLBACK=PASS'
+          for p in extension/live-caption-overlay.js extension/live-caption-core.js extension/live-caption-bridge.js extension/native/SignalInterpreter.CaptionHost.cs .github/workflows/native-caption-host.yml; do
+            test "$(git rev-parse "$base:$p")" = "$(git rev-parse "$head:$p")"
+            echo "INHERITED_RESIDUE_IDENTICAL $p"
+          done
+          git diff --unified=0 "$base" "$head" -- extension/ > "$RUNNER_TEMP/extension-delta"
+          echo 'Changed API-like source lines (counts, not an authorization or semantic proof):'
+          for pattern in 'getUserMedia|getDisplayMedia|captureStream|tabCapture|MediaRecorder|AudioContext|RTCPeerConnection|\.enabled[[:space:]]*=' 'chrome\.(tabs|windows)\.(create|update|remove)|\.click\(|location\.(assign|replace)|chrome\.scripting\.' 'chrome\.storage\.local\.|\.transaction\(|\.put\(|\.add\(|\.delete\('; do
+            count=$(grep -E '^\+[^+]' "$RUNNER_TEMP/extension-delta" | grep -Ec "$pattern" || true)
+            printf 'ADDED_MATCHES %s %s\n' "$count" "$pattern"
+          done
+          echo 'OBS14_SCOPE=EXACT_8_PATHS_NO_MANIFEST_WORKFLOW_CHANGES; inherited native acceptance blockers remain'
