@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6315f686c8ec9eead08bf4b7fbf5b307b2939f18
+          ref: cbe3fd7e7a5bd320a2ae6d8b12590b1f969c1c16
           persist-credentials: false
           fetch-depth: 1
       - uses: actions/setup-node@v4
@@ -24,8 +24,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne '6315f686c8ec9eead08bf4b7fbf5b307b2939f18') { throw 'Unexpected checkout SHA' }
-          if ((Get-FileHash payload-sha256.json).Hash.ToLowerInvariant() -ne '2944c6df23be856503915a4b01ca22509caadfa587344a8a6c154c0b52e9da21') { throw 'Inventory hash mismatch' }
+          if ((git rev-parse HEAD) -ne 'cbe3fd7e7a5bd320a2ae6d8b12590b1f969c1c16') { throw 'Unexpected checkout SHA' }
+          if ((Get-FileHash payload-sha256.json).Hash.ToLowerInvariant() -ne '801510d83fe369e4dd0274fda4e9d8cfc42b6a8e5f4510b7763897448e6c7319') { throw 'Inventory hash mismatch' }
           $entries = (Get-Content payload-sha256.json -Raw | ConvertFrom-Json).files
           if ($entries.Count -ne 61) { throw 'Inventory count mismatch' }
           foreach ($entry in $entries) {
@@ -94,7 +94,7 @@ jobs:
                 async get(keys){const d={signalObservationSyncState:state,effectifEventSequence:rows.at(-1)?.sequence??0,effectifEvents:rows};return structuredClone(Object.fromEntries(keys.map(k=>[k,d[k]])))},
                 async set(v){if('signalObservationSyncState' in v)state=structuredClone(v.signalObservationSyncState)}
               }}},
-              KhoraTelemetryDB:{async getEventsAfter(n,lim){return structuredClone(rows.filter(e=>e.sequence>n).slice(0,lim))}},
+              KhoraTelemetryDB:{async getEventsAfter(n,lim){return structuredClone(rows.filter(e=>e.sequence>n).slice(0,lim))},async recordProjectionMembership(payload,receipt){assert.equal(receipt.membership.sequences.length,payload.events.length);if(receiptMode==='proof-db-fail')throw Error('fixture-proof-store-failed');return {recorded:payload.events.length,unbound:0}}},
               SignalObservabilityRelay:{async getStatus(){return {connected:true}},async uploadBatch(b){
                 uploads.push(structuredClone(b));let digest=createHash('sha256').update(JSON.stringify(b)).digest('hex');
                 const membership={schema:1,streamId:b.streamId,batchId:b.batchId,projectionSha256:digest,sequences:b.events.map(e=>e.sequence)};
@@ -115,6 +115,9 @@ jobs:
           console.log('PASS checkpoint gap and inclusion');
           let c=fixture();c.setMode('wrong-sequence');c.add(1,'CONNECT_CLICKED');assert.equal((await c.api.flush('manual')).ok,false);assert.equal(c.read().ackedSequence,0);assert.ok(c.read().pendingDriveBatch);
           console.log('PASS invalid receipt keeps pending batch and cursor');
+          let d=fixture();d.setMode('proof-db-fail');d.add(1,'CONNECT_CLICKED');assert.equal((await d.api.flush('manual')).ok,false);assert.equal(d.read().ackedSequence,0);assert.ok(d.read().pendingDriveBatch);
+          d.setMode('valid');assert.equal((await d.api.flush('manual')).accepted,true);assert.equal(d.read().ackedSequence,1);assert.equal(d.uploads[0].batchId,d.uploads[1].batchId);
+          console.log('PASS failed durable membership does not advance cursor; frozen batch retried');
           '@
           $testPath = Join-Path $env:RUNNER_TEMP 'obs-current-lifecycle.mjs'
           [IO.File]::WriteAllText($testPath,$source,[Text.UTF8Encoding]::new($false))
@@ -124,8 +127,101 @@ jobs:
           # separate materialization, not an exemption for tracked obsolete files.
           $residue = @('extension/live-caption-overlay.js','extension/live-caption-core.js','extension/live-caption-bridge.js','extension/manifest.json','extension/native/SignalInterpreter.CaptionHost.cs','.github/workflows/native-caption-host.yml') | Where-Object { Test-Path -LiteralPath $_ }
           if ($residue.Count -gt 0) { Write-Output ('FULL_TREE_RESIDUE=FAIL '+($residue -join ', ')); $failed++ } else { Write-Output 'FULL_TREE_RESIDUE=PASS' }
-          "Product SHA: 6315f686c8ec9eead08bf4b7fbf5b307b2939f18; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
+          "Product SHA: cbe3fd7e7a5bd320a2ae6d8b12590b1f969c1c16; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
           if ($failed -ne 0) { exit 1 }
+      - name: Real IndexedDB retention and ring-fence tests in headless Chromium
+        if: always()
+        shell: pwsh
+        run: |
+          $source = @'
+          import http from 'node:http';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import os from 'node:os';
+          import {spawn} from 'node:child_process';
+          const browser=process.env.CHROME_PATH||[path.join(process.env.PROGRAMFILES||'C:/Program Files','Google/Chrome/Application/chrome.exe'),path.join(process.env['PROGRAMFILES(X86)']||'C:/Program Files (x86)','Microsoft/Edge/Application/msedge.exe')].find(p=>fs.existsSync(p));
+          if(!browser)throw Error('Chromium browser unavailable');
+          const source=fs.readFileSync('extension/telemetry-db.js','utf8');
+          const test=String.raw`
+          (async()=>{
+          const out=[];
+          function check(condition,name){if(!condition)throw Error(name);out.push(name);}
+          async function rejects(fn,expected){try{await fn();throw Error('unexpected success')}catch(e){if(!String(e.message).includes(expected))throw e;}}
+          const stream='stream-11111111-1111-4111-8111-111111111111',digest='a'.repeat(64);
+          let stored={signalObservationSyncState:{destination:'google-drive',streamId:stream,ackedSequence:6,lastDriveFileId:'file-6',lastDriveSha256:digest},effectifEventSequence:6,effectifEvents:[],siMissedCallJournalV1:{schema:1,notices:{}}};
+          window.chrome=window.chrome||{};window.chrome.storage={local:{async get(keys){return structuredClone(Object.fromEntries(keys.map(k=>[k,stored[k]])))}}};
+          const old='2020-01-01T00:00:00.000Z',row=(n,id='e-'+n,t=old)=>({sequence:n,id,timestamp:t,action:'FIXTURE'});
+          const proof=(events,batchId='batch-fixture',overrides={})=>{
+           const payload={streamId:stream,batchId,events};
+           const receipt={verified:true,fileId:'file-'+batchId,sha256:digest,batchId,membership:{schema:1,streamId:stream,batchId,projectionSha256:digest,sequences:events.map(e=>e.sequence)},...overrides};
+           return KhoraTelemetryDB.recordProjectionMembership(payload,receipt);
+          };
+          const seqs=async()=> (await KhoraTelemetryDB.getEvents()).map(x=>x.sequence);
+          const key=n=>'retention-proof/v1/'+stream+'/'+n;
+          const db=KhoraTelemetryDB;
+          try{
+           await db.clear();
+           for(let i=1;i<=6;i++)await db.putEvent(row(i));
+           stored.effectifEvents=[row(5),row(6)];
+           const first=await proof([row(1),row(3),row(5),row(6)],'first');
+           check(first.recorded===4&&first.unbound===0,'receipt stores exact membership');
+           await proof([row(1),row(3),row(5),row(6)],'first');
+           check(!!await db.getMetadata(key(1)),'idempotent proof');
+           await proof([row(4,'different-id')],'different');
+           await rejects(()=>proof([row(2),row(4)],'conflict'),'retention-proof-conflict');
+           check((await db.getMetadata(key(2)))===null,'proof conflict transaction rolls back');
+           let p=await db.prune({retentionDays:7,maxEvents:1000});
+           check(p.expiredEvents===2&&p.retentionDeferredExpired===2,'only verified expired rows below ring removed');
+           check(JSON.stringify(await seqs())==='[2,4,5,6]','gap conflicting identity and ring survive');
+           check((await db.getMetadata(key(1)))===null&&(await db.getMetadata(key(3)))===null,'event and proof deletion atomic');
+           await rejects(()=>db.ensureEventCopy(row(1),{knownRingOnly:false}),'ring-legacy-disposition-unverified');
+           check(!(await db.getEventBySequence(1)),'legacy deletion is not resurrected');
+           stored.effectifEvents=[row(6),row(7)];stored.effectifEventSequence=7;stored.signalObservationSyncState.ackedSequence=7;
+           p=await db.prune({retentionDays:7});
+           check(p.expiredEvents===1&&!!await db.getEventBySequence(6),'monotonic fence allows old ring row after rotation');
+           check((await db.ensureEventCopy(row(7),{knownRingOnly:true})).status==='restored','positively classified ring-only record restored');
+           await rejects(()=>db.ensureEventCopy(row(7,'other'),{knownRingOnly:true}),'ring-event-identity-conflict');
+           check((await db.getEventBySequence(7)).id==='e-7','identity conflict does not overwrite');
+           stored.effectifEventSequence=8;
+           p=await db.prune({retentionDays:7});check(p.expiredEvents===0&&p.retentionFenceStatus==='RING_UNKNOWN','invalid ring fence fails closed');
+           stored.effectifEventSequence=7;
+           await db.putEvent(row(8));await proof([row(8)],'future');stored.signalObservationSyncState.ackedSequence=8;
+           p=await db.prune({retentionDays:7});check(!!await db.getEventBySequence(8),'newer than ring floor remains');
+           stored.effectifEvents=[row(9)];stored.effectifEventSequence=9;await db.putEvent(row(9));stored.signalObservationSyncState.ackedSequence=9;
+           stored.siMissedCallJournalV1={schema:0};p=await db.prune({retentionDays:7});check(p.expiredEvents===0&&!!await db.getEventBySequence(8),'invalid missed-call journal blocks deletion');
+           stored.siMissedCallJournalV1={schema:1,notices:{}};p=await db.prune({retentionDays:7});check(!await db.getEventBySequence(8),'verified event eligible after valid fence and journal');
+           await rejects(()=>proof([row(10)],'invalid',{verified:false}),'retention-proof-invalid');
+           check((await db.getMetadata(key(10)))===null,'invalid receipt never persisted');
+           await db.clear();
+           let recent=new Date(Date.now()-86400000).toISOString();
+           const rows=Array.from({length:1003},(_,i)=>row(i+1,'cap-'+(i+1),recent));
+           await db.putEvents(rows);stored.effectifEvents=rows.slice(-2);stored.effectifEventSequence=1003;stored.signalObservationSyncState.ackedSequence=1003;
+           let t=performance.now();await proof([rows[0],rows[2],rows[3]],'cap');let proofMs=performance.now()-t;
+           p=await db.prune({retentionDays:7,maxEvents:1000});
+           check(p.expiredEvents===0&&p.excessEvents===3&&p.retentionDeferredExcess===1,'capacity retention skips gaps and preserves time policy');
+           check((await db.stats()).events===1000&&!!await db.getEventBySequence(2)&&!!await db.getEventBySequence(1003),'capacity trim exact and ring preserved');
+           const batch=Array.from({length:200},(_,i)=>row(2000+i,'bench-'+i,recent));t=performance.now();await proof(batch,'bench');let batchMs=performance.now()-t;
+           await fetch('/result',{method:'POST',body:JSON.stringify({ok:true,checks:out,proofMs,batch200Ms:batchMs,engine:navigator.userAgent})});
+          }catch(error){await fetch('/result',{method:'POST',body:JSON.stringify({ok:false,checks:out,error:String(error.stack||error)})});}
+          })();
+          `;
+          let resolveResult;const resultPromise=new Promise(r=>resolveResult=r);
+          const server=http.createServer((req,res)=>{
+           if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><meta charset="utf-8"><script src="/db.js"></script><script src="/test.js"></script>');}
+           else if(req.url==='/db.js'){res.writeHead(200,{'Content-Type':'application/javascript'});res.end(source);}
+           else if(req.url==='/test.js'){res.writeHead(200,{'Content-Type':'application/javascript'});res.end(test);}
+           else if(req.url==='/result'&&req.method==='POST'){let s='';req.on('data',b=>s+=b);req.on('end',()=>{res.end('ok');try{resolveResult(JSON.parse(s))}catch(e){resolveResult({ok:false,error:String(e)})}})}
+           else{res.writeHead(404);res.end();}
+          });
+          await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port,profile=fs.mkdtempSync(path.join(os.tmpdir(),'obs-retention-browser-'));
+          const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-proxy-server','--user-data-dir='+profile,'http://127.0.0.1:'+port+'/'],{stdio:'ignore',windowsHide:true});
+          let timer;const result=await Promise.race([resultPromise,new Promise(r=>timer=setTimeout(()=>r({ok:false,error:'browser result timeout'}),90000)),new Promise(r=>child.on('error',e=>r({ok:false,error:String(e)})))]);
+          clearTimeout(timer);child.kill();server.close();console.log('REAL_INDEXEDDB_RESULT='+JSON.stringify(result));if(!result.ok)process.exitCode=1;
+          '@
+          $file = Join-Path $env:RUNNER_TEMP 'obs-retention-browser.mjs'
+          [IO.File]::WriteAllText($file,$source,[Text.UTF8Encoding]::new($false))
+          node $file
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Explicit limitations
         if: always()
         shell: pwsh
