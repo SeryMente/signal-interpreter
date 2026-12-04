@@ -475,6 +475,30 @@ function canonical(v){
   if(Array.isArray(v))return v.map(canonical);
   const out=Object.create(null);for(const k of Object.keys(v).sort())out[k]=canonical(v[k]);return out;
 }
+// Prove membership in the exact frozen projection, not in its cursor interval.
+function projectionMembership(batch,safe,digest){
+  if(!/^stream-[a-f0-9-]{36}$/i.test(batch.streamId||""))return null; // legacy identity unavailable
+  if(safe.batchId!==batch.batchId||safe.streamId!==batch.streamId||!/^[a-f0-9]{64}$/i.test(digest)||!Array.isArray(safe.events)||!Array.isArray(batch.events)||batch.events.length<1||batch.events.length>200||safe.events.length>batch.events.length)fail("projection-membership-identity");
+  const expected=batch.events.map(e=>e.sequence),seen=new Set(),allowed=new Set(expected);
+  if(expected.some((n,i)=>!Number.isSafeInteger(n)||n<=0||(i>0&&n<=expected[i-1])))fail("projection-membership-input");
+  function include(n){if(!allowed.has(n)||seen.has(n))fail("projection-membership-mismatch");seen.add(n);}
+  for(const row of safe.events){
+    if(!row||!Number.isSafeInteger(row.sequence)||row.sequence<=0)fail("projection-membership-row");
+    if(row.representation!=="aggregate"){
+      if(row.sequenceRanges!==undefined)fail("projection-membership-unexpected-range");include(row.sequence);continue;
+    }
+    const ranges=row.sequenceRanges;let last=0,count=0;
+    if(!Array.isArray(ranges)||!ranges.length||ranges.length>200)fail("projection-membership-range");
+    for(const range of ranges){
+      if(!Array.isArray(range)||range.length!==2||!Number.isSafeInteger(range[0])||!Number.isSafeInteger(range[1])||range[0]<=last||range[0]>range[1]||range[1]-range[0]>=200)fail("projection-membership-range");
+      const n=range[1]-range[0]+1;count+=n;if(count>expected.length)fail("projection-membership-count");
+      for(let i=0;i<n;i++)include(range[0]+i);last=range[1];
+    }
+    if(ranges[0][0]!==row.sequence||last!==row.lastSequence||count!==row.count)fail("projection-membership-count");
+  }
+  if(seen.size!==expected.length||safe.summary?.firstSequence!==expected[0]||safe.summary?.lastSequence!==expected.at(-1)||(safe.summary?.sourceEvents??safe.summary?.eventsTotal)!==expected.length||(safe.summary?.storedRecords!==undefined&&safe.summary.storedRecords!==safe.events.length))fail("projection-membership-incomplete");
+  return {schema:1,streamId:batch.streamId,batchId:batch.batchId,projectionSha256:digest.toLowerCase(),sequences:expected};
+}
 async function freezeObservation(s,batch){
   const inputSha=await hash(JSON.stringify(canonical(batch)));
   const saved=await get(OBS_PROJECTION),prior=await get("siDrivePendingObservationV1");
@@ -483,7 +507,7 @@ async function freezeObservation(s,batch){
     if(saved.inputSha!==inputSha||typeof saved.body!=="string"||await hash(saved.body)!==saved.sha256)fail("pending-projection-integrity-mismatch");
     if(prior?.logicalId===saved.batchId&&prior.sha256!==saved.sha256)fail("pending-projection-record-mismatch");
     const safe=JSON.parse(saved.body);if(safe.batchId!==batch.batchId)fail("pending-projection-identity-mismatch");
-    return {safe,body:saved.body};
+    return {safe,body:saved.body,digest:saved.sha256};
   }
   if(saved&&(!prior?.verified||prior.logicalId!==saved.batchId))fail("previous-projection-unverified");
   const safe=await (batch.taxonomyVersion===TAXONOMY_VERSION?projectTaxonomy(batch):safeBatch(batch));
@@ -511,17 +535,18 @@ async function freezeObservation(s,batch){
   }
   await stillBound(s);
   await set(OBS_PROJECTION,{subject:s.subject,batchId:batch.batchId,inputSha,sha256:digest,body});
-  return {safe,body};
+  return {safe,body,digest};
 }
 let ioQueue=Promise.resolve();
 function uploadBatch(batch){
   const run=ioQueue.then(async()=>{
-    const s=await session(), {safe,body}=await freezeObservation(s,batch), parent=await eventsFolder(s);
+    const s=await session(), {safe,body,digest}=await freezeObservation(s,batch), membership=projectionMembership(batch,safe,digest), parent=await eventsFolder(s);
     const r=await writeRecord(s,{key:"siDrivePendingObservationV1",logicalId:safe.batchId,name:safe.batchId+".json",parent,kind:"observation-v1",serialized:body});
+    if(!r||r.verified!==true||r.sha256!==digest||!r.fileId)fail("projection-receipt-mismatch");
     const delta=r.remoteCreatedAt&&safe.createdAt?Date.parse(r.remoteCreatedAt)-Date.parse(safe.createdAt):null;
     const remoteTimestampDeltaMs=Number.isFinite(delta)?delta:null;
     await set("siDriveLastObservationV1",{subject:s.subject,fileId:r.fileId,sha256:r.sha256,at:r.relayReceivedAt,remoteCreatedAt:r.remoteCreatedAt,remoteTimestampDeltaMs,...(safe.taxonomyVersion?{taxonomyVersion:safe.taxonomyVersion,summary:safe.summary}:{})});
-    return {...r,batchId:safe.batchId,remoteTimestampDeltaMs};
+    return {...r,batchId:safe.batchId,remoteTimestampDeltaMs,membership};
   });ioQueue=run.catch(()=>{});return run;
 }
 const PREF_BOOL=["soundEnabled","overlayEnabled","overlaysGlobalEnabled","quickAutoAnswerWidgetEnabled","overlayCompact"];

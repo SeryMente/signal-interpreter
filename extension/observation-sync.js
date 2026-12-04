@@ -99,6 +99,34 @@ function validateSequences(events,ack,summary){
   for(var event of events){if(!Number.isSafeInteger(event.sequence)||event.sequence<=previous)throw new Error("invalid-observation-sequence");previous=event.sequence;}
   if(summary&&(summary.firstSequence!==events[0].sequence||summary.lastSequence!==previous))throw new Error("pending-summary-sequence-mismatch");
 }
+// Bounded positive membership. Older cursors and forgotten intervals never prove inclusion.
+function membershipState(state){
+  var stream=state.streamId,raw=state.verifiedProjectionMembership;
+  var empty={schema:1,streamId:stream,ranges:[],overflow:false};
+  if(state.destination!=="google-drive"||!/^stream-[a-f0-9-]{36}$/i.test(stream||"")||!raw||raw.schema!==1||raw.streamId!==stream||raw.fileId!==state.lastDriveFileId||!raw.fileId||raw.sha256!==state.lastDriveSha256||!/^[a-f0-9]{64}$/i.test(raw.sha256||"")||!Array.isArray(raw.ranges)||raw.ranges.length>256||typeof raw.overflow!=="boolean"||!Number.isSafeInteger(state.ackedSequence)||state.ackedSequence<0)return empty;
+  var previous=0;
+  for(var range of raw.ranges){if(!Array.isArray(range)||range.length!==2||!Number.isSafeInteger(range[0])||!Number.isSafeInteger(range[1])||range[0]<=previous||range[0]>range[1]||range[1]>state.ackedSequence)return empty;previous=range[1];}
+  return {schema:1,streamId:stream,ranges:raw.ranges.map(r=>r.slice()),overflow:raw.overflow};
+}
+function verifiedMembershipAfter(state,payload,r){
+  var proof=r.membership;
+  if(!/^stream-[a-f0-9-]{36}$/i.test(payload.streamId||""))return null; // historical unknown stream, no proof
+  if(!proof||proof.schema!==1||proof.streamId!==payload.streamId||payload.streamId!==state.streamId||proof.batchId!==payload.batchId||r.batchId!==payload.batchId||proof.projectionSha256!==r.sha256||!Array.isArray(proof.sequences)||proof.sequences.length!==payload.events.length||!proof.sequences.length||proof.sequences.length>MAX_BATCH||proof.sequences.some((n,i)=>!Number.isSafeInteger(n)||n<=0||n!==payload.events[i].sequence||(i>0&&n<=proof.sequences[i-1])))throw Error("drive-membership-not-verified");
+  var base=membershipState(state),all=base.ranges.concat(proof.sequences.map(n=>[n,n])).sort((a,b)=>a[0]-b[0]),merged=[];
+  for(var range of all){var last=merged[merged.length-1];if(last&&range[0]-1<=last[1])last[1]=Math.max(last[1],range[1]);else merged.push(range.slice());}
+  return {schema:1,streamId:payload.streamId,ranges:merged.slice(-256),overflow:base.overflow||merged.length>256,fileId:r.fileId,sha256:r.sha256};
+}
+function checkpointIncluded(state,sequence){return Number.isSafeInteger(sequence)&&sequence>0&&membershipState(state).ranges.some(r=>r[0]<=sequence&&sequence<=r[1]);}
+function checkpointOutcome(state,sequence){
+  var included=checkpointIncluded(state,sequence),acked=Number(state.ackedSequence||0);
+  var missing=!included&&acked>=sequence&&state.lastCheckpointMissingSequence===sequence&&state.lastCheckpointMissingStreamId===state.streamId&&/^[a-f0-9]{64}$/i.test(state.lastCheckpointMissingReceiptSha256||"");
+  return {ok:included,completed:included,incomplete:!included,error:included?null:missing?"checkpoint-sequence-missing":acked>=sequence?"checkpoint-membership-unverified":null,membership:included?"VERIFIED_INCLUDED":"UNKNOWN"};
+}
+function settleCheckpoint(state,sequence,knownMissing){
+  if(checkpointIncluded(state,sequence)){state.lastCheckpointFlushAt=iso();state.lastCheckpointSequence=sequence;state.lastCheckpointMembership="VERIFIED_INCLUDED";}
+  else{state.lastCheckpointUnverifiedSequence=sequence;state.lastCheckpointMembership="UNKNOWN";if(knownMissing&&state.verifiedProjectionMembership){state.lastCheckpointMissingSequence=sequence;state.lastCheckpointMissingAt=iso();state.lastCheckpointMissingStreamId=state.streamId;state.lastCheckpointMissingReceiptSha256=state.lastDriveSha256;}}
+  state.pendingCheckpointTargetSequence=0;state.pendingCheckpointReason=null;state.pendingCheckpointAt=null;
+}
 async function collect(){
   // Include one scalar in the state read already required; no new storage IPC.
   var initial=await getState(true),state=initial.state,high=null,highWaterInvalid=false;
@@ -187,7 +215,7 @@ async function flushInternal(reason){
     extensionVersion:chrome.runtime.getManifest().version,events:data.events,summary:data.summary
   };
   var state=data.state;
-  if(state.destination!=="google-drive"){state.legacyGithubAckedSequence=Number(state.ackedSequence)||0;state.destination="google-drive";state.lastAutomaticPublishAt=null;state.lastManualPublishAt=null;state.lastRelayAcceptedAt=null;state.lastSuccessAt=null;}
+  if(state.destination!=="google-drive"){state.legacyGithubAckedSequence=Number(state.ackedSequence)||0;state.verifiedProjectionMembership=null;state.destination="google-drive";state.lastAutomaticPublishAt=null;state.lastManualPublishAt=null;state.lastRelayAcceptedAt=null;state.lastSuccessAt=null;}
   state.streamId=streamId;
   state.pendingDriveBatch=payload;
   state.lastAttemptAt=iso();state.lastBatchId=batchId;state.pendingCount=data.events.length;
@@ -196,9 +224,11 @@ async function flushInternal(reason){
     var r=await SignalObservabilityRelay.uploadBatch(payload);
     if(!r||r.verified!==true||typeof r.fileId!=="string"||!r.fileId||!/^[a-f0-9]{64}$/i.test(r.sha256||"")||(payload.projectionRevision>=2&&r.batchId!==batchId))throw new Error("drive-write-not-verified");
     var priorAck=Number(state.ackedSequence)||0;
+    var exactMembership=verifiedMembershipAfter(state,payload,r);
     state.pendingDriveBatch=null;state.lastDriveFileId=r.fileId;state.lastDriveSha256=r.sha256;
     state.lastDriveCreatedAt=r.remoteCreatedAt||null;state.lastDriveTimestampDeltaMs=Number.isFinite(r.remoteTimestampDeltaMs)?r.remoteTimestampDeltaMs:null;
     state.ackedSequence=Math.max(Number(state.ackedSequence)||0,Number(data.summary.lastSequence)||0);
+    state.verifiedProjectionMembership=exactMembership;
     state.lastSuccessAt=iso();state.lastRelayAcceptedAt=r&&r.relayReceivedAt||state.lastSuccessAt;
     if(reason==="manual"){state.lastManualPublishAt=state.lastRelayAcceptedAt;state.lastManualBatchId=batchId;}
     else{state.lastAutomaticPublishAt=state.lastRelayAcceptedAt;state.lastAutomaticBatchId=batchId;}
@@ -207,12 +237,7 @@ async function flushInternal(reason){
     if(Number(state.pendingCheckpointTargetSequence||0)>0 &&
        state.ackedSequence>=Number(state.pendingCheckpointTargetSequence||0)){
       var checkpoint=Number(state.pendingCheckpointTargetSequence);
-      if(checkpoint>priorAck&&!data.events.some(function(e){return e.sequence===checkpoint;})){
-        state.lastCheckpointMissingSequence=checkpoint;state.lastCheckpointMissingAt=iso();
-      }else{state.lastCheckpointFlushAt=iso();state.lastCheckpointSequence=checkpoint;}
-      state.pendingCheckpointTargetSequence=0;
-      state.pendingCheckpointReason=null;
-      state.pendingCheckpointAt=null;
+      settleCheckpoint(state,checkpoint,checkpoint>priorAck&&!data.events.some(function(e){return e.sequence===checkpoint;}));
     }
     var remaining=null;
     try{
@@ -243,17 +268,22 @@ async function flushInternal(reason){
 
 }
 async function flushThroughInternal(targetSequence,reason,maxBatches){
-  var target=Number(targetSequence);
-  if(!Number.isSafeInteger(target)||target<=0)return{ok:false,error:"invalid-checkpoint-sequence"};
+  var requested=Number(targetSequence);
+  if(!Number.isSafeInteger(requested)||requested<=0)return{ok:false,error:"invalid-checkpoint-sequence"};
   var state=await getState();
-  target=Math.max(Number(state.pendingCheckpointTargetSequence||0),target);
-  if(Number(state.ackedSequence||0)>=target){var missing=state.lastCheckpointMissingSequence===target;return{ok:!missing,completed:!missing,incomplete:missing,error:missing?"checkpoint-sequence-missing":null,targetSequence:target,ackedSequence:Number(state.ackedSequence||0),batches:0};}
+  var priorTarget=Number(state.pendingCheckpointTargetSequence||0);
+  if(!Number.isSafeInteger(priorTarget)||priorTarget<0)throw Error("invalid-pending-checkpoint-sequence");
+  var target=Math.max(priorTarget,requested);
+  if(Number(state.ackedSequence||0)>=target){
+    if(priorTarget>0){settleCheckpoint(state,target,false);await setState(state);}
+    return {...checkpointOutcome(state,requested),targetSequence:requested,ackedSequence:Number(state.ackedSequence||0),batches:0,checkpointPending:false};
+  }
   state.pendingCheckpointTargetSequence=target;
   state.pendingCheckpointReason=String(reason||state.pendingCheckpointReason||"call-ended").slice(0,80);
   state.pendingCheckpointAt=state.pendingCheckpointAt||iso();
   await setState(state);
   var status=await SignalObservabilityRelay.getStatus();
-  if(!status.connected)return {ok:false,incomplete:true,skipped:"developer-not-connected",localOnly:true,targetSequence:target,ackedSequence:Number(state.ackedSequence||0)};
+  if(!status.connected)return {...checkpointOutcome(state,requested),skipped:"developer-not-connected",localOnly:true,targetSequence:requested,ackedSequence:Number(state.ackedSequence||0),checkpointPending:true};
   var limit=Math.max(1,Math.min(24,Number(maxBatches)||12));
   var batches=0,lastResult=null;
   while(batches<limit){
@@ -266,30 +296,17 @@ async function flushThroughInternal(targetSequence,reason,maxBatches){
   }
   state=await getState();
   var requiredSequence=Number(state.pendingCheckpointTargetSequence||target);
-  var ackedSequence=Number(state.ackedSequence||0);
-  var missingCheckpoint=state.lastCheckpointMissingSequence===requiredSequence;
-  var complete=ackedSequence>=requiredSequence&&!missingCheckpoint;
-  if(missingCheckpoint){
-    state.pendingCheckpointTargetSequence=0;state.pendingCheckpointReason=null;state.pendingCheckpointAt=null;
-  }else if(complete){
-    state.lastCheckpointFlushAt=state.lastCheckpointFlushAt||iso();
-    state.lastCheckpointSequence=requiredSequence;
-    state.pendingCheckpointTargetSequence=0;
-    state.pendingCheckpointReason=null;
-    state.pendingCheckpointAt=null;
+  var ackedSequence=Number(state.ackedSequence||0),reached=ackedSequence>=requiredSequence;
+  if(reached){
+    if(Number(state.pendingCheckpointTargetSequence||0)>0)settleCheckpoint(state,requiredSequence,false);
     if(!Number.isSafeInteger(state.pendingCount)||state.pendingCount<0){state.pendingCount=null;alarmScheduled=true;scheduleRetry(30000);}
     else if(state.pendingCount>0){alarmScheduled=true;scheduleRetry(30000);}
     else{alarmScheduled=false;try{chrome.alarms.clear(RETRY_ALARM);}catch(_){}}
   }else{
-    alarmScheduled=true;
-    scheduleRetry(Math.max(15000,Number(lastResult&&lastResult.retryMs)||15000));
+    alarmScheduled=true;scheduleRetry(Math.max(15000,Number(lastResult&&lastResult.retryMs)||15000));
   }
   await setState(state);
-  return{
-    ok:complete,completed:complete,incomplete:!complete,error:missingCheckpoint?"checkpoint-sequence-missing":null,targetSequence:requiredSequence,
-    ackedSequence:ackedSequence,batches:batches,remainingPending:Number.isSafeInteger(state.pendingCount)&&state.pendingCount>=0?state.pendingCount:null,
-    lastResult:lastResult||null
-  };
+  return {...checkpointOutcome(state,requested),targetSequence:requested,ackedSequence,batches,checkpointPending:!reached,remainingPending:Number.isSafeInteger(state.pendingCount)&&state.pendingCount>=0?state.pendingCount:null,lastResult:lastResult||null};
 }
 function flushThrough(targetSequence,reason,maxBatches){return queueFlush(function(){return flushThroughInternal(targetSequence,reason,maxBatches);});}
 function flush(reason){return queueFlush(async function(){var state=await getState();var target=Number(state.pendingCheckpointTargetSequence||0);if(target>Number(state.ackedSequence||0))return flushThroughInternal(target,state.pendingCheckpointReason||reason||"call-ended",12);return flushInternal(reason);});}
