@@ -73,11 +73,21 @@ jobs:
           import path from 'node:path';
           const dest = 'dist/SignalInterpreter';
           const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
-          if (manifest.version !== '0.10.53') throw new Error('Unexpected package version');
+          if (manifest.version !== '0.10.62') throw new Error('Unexpected package version');
           const inventory = JSON.parse(fs.readFileSync('payload-sha256.json', 'utf8'));
           const entries = inventory.files || inventory;
-          if (!Array.isArray(entries) || entries.length !== 64) throw new Error('Expected 64 inventoried payload files');
-          fs.cpSync('extension', path.join(dest, 'extension'), { recursive: true });
+          if (!Array.isArray(entries) || entries.length !== 61) throw new Error('Expected 61 inventoried payload files');
+          // Materialize exactly the declared payload, not unlisted historical files.
+          const { createHash } = await import('node:crypto');
+          const seen = new Set();
+          for (const entry of entries) {
+            if (!entry || typeof entry.path !== 'string' || path.isAbsolute(entry.path) ||
+                entry.path.split(/[\\/]/).includes('..') || seen.has(entry.path.toLowerCase()) ||
+                !/^[a-f0-9]{64}$/i.test(entry.sha256 || '')) throw new Error('Invalid inventory entry');
+            seen.add(entry.path.toLowerCase());
+            const actual = createHash('sha256').update(fs.readFileSync(entry.path)).digest('hex');
+            if (actual !== entry.sha256.toLowerCase()) throw new Error('Payload digest mismatch: ' + entry.path);
+          }
           for (const entry of entries) {
             if (!entry || typeof entry.path !== 'string' || !fs.existsSync(entry.path)) {
               throw new Error('Missing inventory payload: ' + (entry?.path || '(invalid entry)'));
