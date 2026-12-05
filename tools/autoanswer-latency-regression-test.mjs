@@ -153,3 +153,115 @@ changed.h.chrome.tabs.query=async()=>[{id:9,url:call}];
 assert.equal((await changed.h.guard.authorize({modality:'OPI',requestId:'racing-preflight'},changed.h.sender)).error,'call-already-open','in-flight stale result cannot recreate proof');
 
 console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'sender, expiry, single-use, invalidation, stale-proof, route, lock, lab, API failure'}));
+
+
+/* SI-AUTO-EXT-017: route-notice regression. Test the actual packaged functions. */
+{
+ const source=fs.readFileSync('extension/background.js','utf8');
+ const section=source.slice(source.indexOf('function installIncomingRouteNotice(api, dependencies)'),source.indexOf('  installIncomingRouteNotice(chrome,{'));
+ assert.ok(section.startsWith('function installIncomingRouteNotice') && section.length>1000);
+ const context=vm.createContext({URL,Date,console,setTimeout:()=>0,clearTimeout:()=>{}});
+ vm.runInContext(section+';this.install=installIncomingRouteNotice;',context);
+ const evt=()=>({handlers:[],addListener(fn){this.handlers.push(fn)},emit(...a){this.handlers.forEach(f=>f(...a))}});
+ const url='https://app.cloudinterpreter.com/call/';
+ const state={};
+ let clock=1000,seq=0,perm=true, restricted=new Set();
+ let tabs=new Map([[7,{id:7,windowId:4,url:url+'A',active:false}],[9,{id:9,windowId:1,url:'https://example.com',active:true}]]);
+ let injected=[],created=[],cleared=[],activated=[],focused=[],voice=[];
+ const make=()=>({
+  runtime:{id:'ext',getURL:p=>'chrome-extension://ext/'+p,onMessage:evt()},
+  storage:{session:{get:async k=>({[k]:state[k]}),set:async v=>Object.assign(state,JSON.parse(JSON.stringify(v)))}},
+  tabs:{onUpdated:evt(),onActivated:evt(),get:async id=>tabs.get(id),query:async()=>[...tabs.values()].filter(t=>t.active),
+    update:async(id,opt)=>{assert.deepEqual(JSON.parse(JSON.stringify(opt)),{active:true});activated.push(id);return tabs.get(id)}},
+  windows:{onFocusChanged:evt(),update:async(id,opt)=>{assert.deepEqual(JSON.parse(JSON.stringify(opt)),{focused:true});focused.push(id)}},
+  scripting:{executeScript:async spec=>{if(restricted.has(spec.target.tabId))throw Error('restricted');injected.push(spec);return [{result:true}]}},
+  permissions:{contains:async()=>perm,onAdded:evt()},
+  notifications:{onClicked:evt(),create:async(id,o)=>{assert.equal(o.silent,true);created.push({id,o})},clear:async id=>cleared.push(id)}
+ });
+ const deps={now:()=>clock,uuid:()=>('token-'+(++seq)),iconPath:'extension/icons/icon128.png',privateVoice:async n=>voice.push(n),report:()=>{}};
+ let a=make(), n=context.install(a,deps);
+ const wait=()=>new Promise(r=>setImmediate(r));
+ assert.equal(n.routeId(url+'A'),'A');
+ for(const bad of ['https://app.cloudinterpreter.com/profile/A','https://app.cloudinterpreter.com/call/A/rating','https://example.com/call/A','http://app.cloudinterpreter.com/call/A','https://app.cloudinterpreter.com/call/'])assert.equal(n.routeId(bad),null);
+ assert.equal(await n.activate(7,{status:'complete'}),false,'status-only must not announce');
+ assert.equal(await n.activate(7,{url:url+'WRONG'}),false,'stale route');
+ assert.equal(await n.activate(7,{url:url+'A'}),true);await wait();
+ assert.equal(injected.length,1);assert.equal(injected[0].target.tabId,9);
+ assert.equal(voice.length,1);assert.equal(activated.length,0);assert.equal(focused.length,0);
+ assert.equal(await n.activate(7,{url:url+'A'}),false,'duplicate');
+ const overlayFn=injected[0].func.toString();
+ const nodes=[],animations=[],messages=[];
+ class FakeNode {
+  constructor(tag){this.tagName=tag.toUpperCase();this.isConnected=false;this.children=[];this.handlers={};this.style={setProperty:()=>{}};nodes.push(this)}
+  setAttribute(){} attachShadow(){this.shadow=new FakeNode('shadow');return this.shadow}
+  append(...items){for(const i of items){this.children.push(i);i.isConnected=true}}
+  remove(){this.isConnected=false}
+  addEventListener(k,cb){this.handlers[k]=cb}
+  animate(frames,opts){animations.push({frames,opts})}
+ }
+ const doc={documentElement:new FakeNode('html'),fullscreenElement:null,createElement:t=>new FakeNode(t)};
+ const dom=vm.createContext({Date:{now:()=>clock},document:doc,matchMedia:()=>({matches:false}),setTimeout:()=>0,chrome:{runtime:{sendMessage:async m=>messages.push(m)}}});
+ assert.equal(vm.runInContext('('+overlayFn+')("notice-1",11000)',dom),true);
+ assert.equal(animations.length,2);assert.match(animations[0].frames[0].transform,/translateX/);assert.equal(animations[0].opts.duration,300);
+ assert.match(animations[1].frames[1].transform,/scale/);
+ const button=nodes.find(x=>x.tagName==='BUTTON');
+ button.handlers.click({isTrusted:false});assert.equal(messages.length,0);
+ button.handlers.click({isTrusted:true,preventDefault(){},stopPropagation(){}});await wait();
+ assert.equal(messages.length,1);assert.equal(messages[0].token,'notice-1');
+ assert.equal(vm.runInContext('('+overlayFn+')("notice-1",11000)',dom),false,'dismissed notice is not redrawn');
+ const reduced=vm.createContext({Date:{now:()=>clock},document:doc,matchMedia:()=>({matches:true}),setTimeout:()=>0,chrome:{runtime:{sendMessage:async()=>{}}}});
+ const priorAnim=animations.length;assert.equal(vm.runInContext('('+overlayFn+')("notice-r",11000)',reduced),true);assert.equal(animations.length,priorAnim);
+ // A service worker restart shares the session storage and must not repeat voice.
+ a=make();n=context.install(a,deps);assert.equal(await n.activate(7,{url:url+'A'}),false);await wait();assert.equal(voice.length,1);
+ const notice=(await n.read()).active;assert.equal(await n.focus('wrong-token'),false);
+ // Move the original tab into another window before click. The tab ID is authoritative.
+ tabs.get(7).windowId=22;assert.equal(await n.focus(notice.token),true);
+ assert.deepEqual(activated,[7]);assert.deepEqual(focused,[22]);assert.equal(await n.focus(notice.token),false);
+ // Restricted page: silent native fallback, click focuses only the existing tab.
+ restricted.add(9);tabs.get(7).url=url+'B';clock=2000;
+ a.tabs.onUpdated.emit(7,{url:url+'B'});await wait();await wait();
+ assert.equal(created.length,1);assert.equal(created[0].o.silent,true);
+ const nativeId=created[0].id; a.notifications.onClicked.emit(nativeId);await wait();await wait();
+ assert.deepEqual(activated,[7,7]);assert.deepEqual(focused,[22,22]);
+ // Permission denial remains quiet; stale tab and expired token must not focus.
+ perm=false;tabs.get(7).url=url+'C';clock=3000;
+ assert.equal(await n.activate(7,{url:url+'C'}),true);await wait();assert.equal(created.length,1);
+ const c=(await n.read()).active;tabs.get(7).url='https://app.cloudinterpreter.com/profile/A';
+ assert.equal(await n.focus(c.token),false);
+ tabs.get(7).url=url+'D';clock=4000;assert.equal(await n.activate(7,{url:url+'D'}),true);await wait();
+ const late=(await n.read()).active;clock=15000;assert.equal(await n.focus(late.token),false);
+ // No APIs for creation/navigation exist in the harness, and none were invoked.
+ assert.deepEqual(activated,[7,7]);
+ const manifest=JSON.parse(fs.readFileSync('manifest.json','utf8'));
+ assert.ok(manifest.optional_permissions.includes('notifications'));
+ assert.ok(!manifest.permissions.includes('notifications'),'no mandatory warning permission');
+ console.log('INCOMING_ROUTE_NOTICE=PASS (route, dedupe, restart, animation, reduced motion, trusted click, moved window, stale/expired tab, silent fallback)');
+ const off=fs.readFileSync('extension/offscreen.js','utf8');
+ const privateSource=off.slice(off.indexOf('// SI_PRIVATE_INCOMING_VOICE_BEGIN'),off.indexOf('// SI_PRIVATE_INCOMING_VOICE_END'));
+ assert.ok(privateSource.includes('setSinkId') && !privateSource.includes('getUserMedia'));
+ const voiceMatch=off.match(/const SI_PRIVATE_VOICE_WAV="data:audio\/wav;base64,([^"]+)";/);
+ assert.ok(voiceMatch);
+ const {createHash}=await import('node:crypto');
+ assert.equal(createHash('sha256').update(Buffer.from(voiceMatch[1],'base64')).digest('hex'),'0df933ae49db851b45166ac757149d789e376fc16409efb79927486f3f4f035f');
+ const audioCtx=vm.createContext({Date,setTimeout:()=>1,clearTimeout:()=>{}});
+ vm.runInContext(privateSource+';this.play=playPrivateIncomingVoice;',audioCtx);
+ const proof={schema:'si-private-audio-proof/v1',operatorAccepted:true,privateEndpoint:true,digitalIsolationPassed:true,acousticIsolationPassed:true,unplugIsolationPassed:true,captureScopeVerified:true,hardwareFailClosedPassed:true,sinkId:'headset-only',topologyFingerprint:'fp',evidenceRef:'synthetic',validUntil:9000};
+ const fixture=(p,opts={})=>{
+   let plays=0,pauses=0,change=()=>{},proofChange=()=>{},handlers={},srcWrites=0;
+   const audio={sinkId:'',setSinkId:async function(id){if(opts.deny)throw Error('denied');this.sinkId=opts.wrong?'default':id;if(opts.change)change()},
+     set src(v){srcWrites++;},addEventListener:(k,f)=>handlers[k]=f,play:async()=>{plays++;if(opts.revoke)proofChange();else handlers.ended()},pause:()=>{pauses++},removeAttribute(){},load(){}};
+   const args={now:()=>1000,storage:{get:async()=>({signalIncomingPrivateAudioProof:p})},
+     media:{enumerateDevices:async()=>opts.absent?[]:[{kind:'audiooutput',deviceId:'headset-only',groupId:'x'}],addEventListener:(k,cb)=>change=cb,removeEventListener(){}},
+     makeAudio:()=>audio,voiceSource:'data:audio/wav;base64,SYNTHETIC',digest:async()=>opts.topology?'bad':'fp',subscribeProof:fn=>{proofChange=fn;return()=>{}}};
+   return {args,plays:()=>plays,pauses:()=>pauses,srcWrites:()=>srcWrites};
+ };
+ for(const p of [null,{...proof,sinkId:'default'},{...proof,acousticIsolationPassed:false},{...proof,hardwareFailClosedPassed:false},{...proof,validUntil:1000}]){
+   const m=fixture(p);assert.equal(await audioCtx.play(2000,m.args),false);assert.equal(m.plays(),0);assert.equal(m.srcWrites(),0);
+ }
+ for(const opt of [{absent:true},{deny:true},{wrong:true},{change:true},{topology:true}]){
+   const m=fixture(proof,opt);assert.equal(await audioCtx.play(2000,m.args),false);assert.equal(m.plays(),0);assert.equal(m.srcWrites(),0);
+ }
+ const ok=fixture(proof);assert.equal(await audioCtx.play(2000,ok.args),true);assert.equal(ok.plays(),1);assert.equal(ok.srcWrites(),1);
+ const revoked=fixture(proof,{revoke:true});assert.equal(await audioCtx.play(2000,revoked.args),false);assert.ok(revoked.pauses()>0);
+ console.log('PRIVATE_FEMALE_VOICE=PASS (asset hash, fail-closed proof, endpoint, topology, revocation; synthetic only)');
+}

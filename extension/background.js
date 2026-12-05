@@ -1592,7 +1592,7 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
       offscreenCreation=chrome.offscreen.createDocument({
         url:extensionResource("offscreen.html"),
         reasons:["AUDIO_PLAYBACK"],
-        justification:"Reproducir exclusivamente los tonos breves de control de mute; nunca audio de la conversación."
+        justification:"Reproducir tonos de control de mute y un aviso privado local validado; nunca audio de la conversación."
       }).finally(function(){offscreenCreation=null});
     }
     await offscreenCreation;
@@ -4047,6 +4047,250 @@ importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.j
     });
   });
 
+// SI_INCOMING_ROUTE_NOTICE_BEGIN
+  function installIncomingRouteNotice(api, dependencies) {
+    // Independent of presence, offer detection, authorization, click and call audio.
+    if (!api.storage || !api.storage.session || !api.tabs || !api.tabs.onUpdated ||
+        !api.runtime || !api.runtime.onMessage || !api.scripting) return null;
+    const key = "signalIncomingRouteNoticeV1";
+    const now = dependencies.now || Date.now;
+    const uuid = dependencies.uuid || (() => crypto.randomUUID());
+    const report = dependencies.report || (() => {});
+    const origin = "https://app.cloudinterpreter.com";
+    const session = api.storage.session;
+    const maxAge = 10000;
+    let writes = Promise.resolve();
+    let notificationsBound = false; const nativeShown = new Set();
+    function routeId(raw) {
+      try {
+        const u = new URL(raw);
+        if (u.origin !== origin || u.username || u.password) return null;
+        const m = /^\/call\/([^/?#]+)\/?$/.exec(u.pathname);
+        return m && m[1].length <= 256 ? m[1] : null;
+      } catch (_) { return null; }
+    }
+    function serialize(fn) {
+      const next = writes.then(fn, fn);
+      writes = next.catch(() => {});
+      return next;
+    }
+    async function read() {
+      const value = (await session.get(key))[key];
+      return value && typeof value === "object" ? value : { recent: [], active: null };
+    }
+    async function liveTab(notice) {
+      if (!notice || !Number.isInteger(notice.tabId) || now() >= notice.expiresAt) return null;
+      try {
+        const tab = await api.tabs.get(notice.tabId);
+        if (!tab || tab.id !== notice.tabId || routeId(tab.url) !== notice.callId ||
+            (tab.pendingUrl && routeId(tab.pendingUrl) !== notice.callId)) return null;
+        return tab;
+      } catch (_) { return null; }
+    }
+    function renderNotice(token, expiresAt) {
+      // Runs only in the top-level isolated world. No page text, audio or call ID.
+      if (Date.now() >= expiresAt || !document.documentElement) return false;
+      const prev = globalThis.__siIncomingRouteNotice;
+      if (prev && prev.token === token) return prev.host.isConnected;
+      if (prev && prev.host.isConnected) prev.host.remove();
+      const parent = document.fullscreenElement || document.documentElement;
+      if (!parent || /^(VIDEO|IFRAME|IMG|OBJECT|EMBED|CANVAS)$/.test(parent.tagName)) return false;
+      const host = document.createElement("div");
+      host.setAttribute("data-signal-incoming-notice", "");
+      for (const [name, value] of Object.entries({
+        all:"initial", position:"fixed", top:"18px", right:"18px", width:"min(310px, calc(100vw - 36px))",
+        "z-index":"2147483647", "pointer-events":"none", display:"block", visibility:"visible", opacity:"1"
+      })) host.style.setProperty(name, value, "important");
+      const root = host.attachShadow({mode:"closed"});
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-label","Llamada entrante. Ir a la pestaña de la llamada");
+      for (const [name, value] of Object.entries({
+        all:"initial", display:"flex", "box-sizing":"border-box", width:"100%", padding:"15px 18px",
+        "align-items":"center", gap:"12px", background:"#12392b", color:"#f1fff7", border:"1px solid #5bcf91",
+        "border-radius":"14px", "box-shadow":"0 8px 28px rgba(0,0,0,.28)", cursor:"pointer",
+        "pointer-events":"auto", font:"600 15px system-ui, sans-serif", "text-align":"left"
+      })) button.style.setProperty(name,value);
+      const icon = document.createElement("span");
+      icon.textContent = "☎";
+      icon.setAttribute("aria-hidden","true");
+      icon.style.setProperty("font-size","26px");
+      icon.style.setProperty("color","#83e7ac");
+      const body = document.createElement("span");
+      const heading = document.createElement("strong");
+      heading.textContent = "LLAMADA ENTRANTE";
+      heading.style.setProperty("display","block");
+      heading.style.setProperty("letter-spacing",".3px");
+      const detail = document.createElement("span");
+      detail.textContent = "Ir a la llamada";
+      detail.style.setProperty("display","block");
+      detail.style.setProperty("font","400 12px system-ui, sans-serif");
+      detail.style.setProperty("color","#b6e6ca");
+      detail.style.setProperty("margin-top","4px");
+      body.append(heading,detail); button.append(icon,body); root.append(button); parent.append(host);
+      globalThis.__siIncomingRouteNotice = {token,host};
+      const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!reduced && typeof button.animate === "function") {
+        try {
+          button.animate([{transform:"translateX(calc(100% + 22px))",opacity:.2},{transform:"translateX(0)",opacity:1}],
+            {duration:300,easing:"cubic-bezier(.22,.61,.36,1)",fill:"none"});
+          button.animate([{transform:"scale(1)"},{transform:"scale(.98)"},{transform:"scale(1)"}],
+            {duration:1500,delay:350,iterations:3,easing:"ease-in-out"});
+        } catch (_) {}
+      }
+      const dismiss = () => { if (host.isConnected) host.remove(); };
+      button.addEventListener("click", event => {
+        if (!event.isTrusted || Date.now() >= expiresAt) return;
+        event.preventDefault(); event.stopPropagation();
+        dismiss();
+        try { chrome.runtime.sendMessage({type:"SIGNAL_INCOMING_ROUTE_NOTICE_FOCUS",token}).catch(()=>{}); } catch (_) {}
+      });
+      setTimeout(dismiss,Math.max(0,expiresAt-Date.now()));
+      return true;
+    }
+    function dismissNotice(token) {
+      const entry=globalThis.__siIncomingRouteNotice;
+      if(entry && entry.token===token && entry.host.isConnected) entry.host.remove();
+      return true;
+    }
+    async function nativeFallback(notice) {
+      if (!api.notifications || !api.notifications.create || !api.permissions ||
+          !await api.permissions.contains({permissions:["notifications"]})) return false;
+      if (now() >= notice.expiresAt || !await liveTab(notice)) return false;
+      if(nativeShown.has(notice.token)) return true; nativeShown.add(notice.token); bindNotifications();
+      try {
+        await api.notifications.create("si-incoming-"+notice.token,{
+          type:"basic",iconUrl:api.runtime.getURL(dependencies.iconPath),
+          title:"Llamada entrante",message:"Ir a la pestaña de Signal Interpreter",
+          priority:1,silent:true,requireInteraction:false
+        });
+      } catch(error) {nativeShown.delete(notice.token);throw error;}
+      setTimeout(() => {clearNative(notice);nativeShown.delete(notice.token);},Math.max(0,notice.expiresAt-now()));
+      return true;
+    }
+    function clearNative(notice) {
+      try {
+        if (api.notifications && api.notifications.clear) {
+          Promise.resolve(api.notifications.clear("si-incoming-"+notice.token)).catch(()=>{});
+        }
+      } catch (_) {}
+    }
+    async function showTab(tabId, notice) {
+      if (!Number.isInteger(tabId) || now() >= notice.expiresAt) return false;
+      try {
+        const result=await api.scripting.executeScript({
+          target:{tabId,frameIds:[0]},world:"ISOLATED",func:renderNotice,args:[notice.token,notice.expiresAt]
+        });
+        return Array.isArray(result) && result.some(r=>r.result===true);
+      } catch (_) { return false; }
+    }
+    async function showActive(notice) {
+      if (!await liveTab(notice)) return;
+      const tabs=await api.tabs.query({active:true});
+      const outcomes=await Promise.all((tabs||[]).filter(t=>Number.isInteger(t.id)).map(t=>showTab(t.id,notice)));
+      if (!outcomes.length || outcomes.some(x=>!x)) await nativeFallback(notice);
+    }
+    function focus(token) {
+      return serialize(async () => {
+        const state=await read();
+        const notice=state.active;
+        if (!notice || notice.token!==token) return false;
+        const tab=await liveTab(notice);
+        if (!tab) return false;
+        // No navigation, new tabs or focus unless the user explicitly clicked.
+        const activated=await api.tabs.update(tab.id,{active:true});
+        if (!activated || activated.id!==tab.id || routeId(activated.url)!==notice.callId ||
+            (activated.pendingUrl && routeId(activated.pendingUrl)!==notice.callId)) return false;
+        if (Number.isInteger(activated.windowId) && api.windows && api.windows.update) {
+          await api.windows.update(activated.windowId,{focused:true});
+        }
+        await session.set({[key]:{recent:state.recent,active:null}});
+        clearNative(notice);
+        try {
+          const tabs=await api.tabs.query({active:true});
+          await Promise.allSettled((tabs||[]).filter(t=>Number.isInteger(t.id)).map(t=>
+            api.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},world:"ISOLATED",func:dismissNotice,args:[token]})));
+        } catch (_) {}
+        return true;
+      }).catch(()=>false);
+    }
+    function bindNotifications() {
+      if (notificationsBound || !api.notifications || !api.notifications.onClicked) return;
+      api.notifications.onClicked.addListener(id=>{
+        if (typeof id==="string" && id.startsWith("si-incoming-")) void focus(id.slice(12));
+      });
+      notificationsBound=true;
+    }
+    bindNotifications();
+    if (api.permissions && api.permissions.onAdded) api.permissions.onAdded.addListener(bindNotifications);
+    api.runtime.onMessage.addListener((message,sender,respond)=>{
+      if (!message || message.type!=="SIGNAL_INCOMING_ROUTE_NOTICE_FOCUS") return false;
+      if (!sender || sender.id!==api.runtime.id || !sender.tab || !Number.isInteger(sender.tab.id) ||
+          typeof message.token!=="string") return false;
+      focus(message.token).then(ok=>respond({ok})); return true;
+    });
+    function activate(tabId, changeInfo) {
+      const route=changeInfo && routeId(changeInfo.url);
+      if (!route || !Number.isInteger(tabId)) return Promise.resolve(false);
+      const detectedAt=now();
+      return serialize(async ()=>{
+        const state=await read();
+        const recent=(Array.isArray(state.recent)?state.recent:[]).filter(x=>x && x.until>detectedAt);
+        if (recent.some(x=>x.callId===route)) return null;
+        const notice={token:uuid(),tabId,callId:route,detectedAt,expiresAt:detectedAt+maxAge};
+        if (!await liveTab(notice)) return null;
+        // Claim before side effects; session storage survives service-worker restarts.
+        recent.push({callId:route,until:detectedAt+86400000});
+        await session.set({[key]:{recent:recent.slice(-128),active:notice}});
+        return notice;
+      }).then(notice=>{
+        if (!notice) return false;
+        // Parallel, deferred and never awaited by the acceptance path.
+        void Promise.resolve().then(()=>showActive(notice)).catch(()=>report("visual-unavailable"));
+        void Promise.resolve().then(()=>dependencies.privateVoice(notice,liveTab)).catch(()=>report("private-audio-unavailable"));
+        return true;
+      }).catch(()=>{report("notice-state-unavailable");return false;});
+    }
+    api.tabs.onUpdated.addListener((tabId,changeInfo)=>{
+      if (changeInfo && typeof changeInfo.url==="string") void activate(tabId,changeInfo);
+      if (changeInfo && changeInfo.status==="complete") void refreshActive(tabId);
+    });
+    async function refreshActive(tabId) {
+      try {
+        const state=await read(), notice=state.active;
+        if (!notice || now()>=notice.expiresAt || !await liveTab(notice)) return;
+        const tab=await api.tabs.get(tabId);
+        if (!tab || !tab.active) return;
+        if (!await showTab(tabId,notice)) await nativeFallback(notice);
+      } catch (_) {}
+    }
+    if(api.tabs.onActivated) api.tabs.onActivated.addListener(info=>{if(info)void refreshActive(info.tabId);});
+    if(api.windows && api.windows.onFocusChanged) api.windows.onFocusChanged.addListener(windowId=>{
+      if(windowId<0) return;
+      api.tabs.query({active:true,windowId}).then(tabs=>(tabs||[]).forEach(t=>void refreshActive(t.id))).catch(()=>{});
+    });
+    return {activate,focus,routeId,read,refreshActive};
+  }
+  installIncomingRouteNotice(chrome,{
+    iconPath:extensionResource("icons/icon128.png"),
+    report:code=>{try{record("INCOMING_ROUTE_NOTICE_DIAGNOSTIC",{reason:code},"warn","background");}catch(_){}},
+    privateVoice:async function(notice,liveTab) {
+      const deadline=notice.detectedAt+1500;
+      if(Date.now()>=deadline) return;
+      const proof=(await chrome.storage.local.get("signalIncomingPrivateAudioProof")).signalIncomingPrivateAudioProof;
+      if(!proof || proof.schema!=="si-private-audio-proof/v1" || proof.operatorAccepted!==true ||
+         proof.privateEndpoint!==true || proof.digitalIsolationPassed!==true || proof.acousticIsolationPassed!==true ||
+         proof.unplugIsolationPassed!==true || proof.captureScopeVerified!==true || proof.hardwareFailClosedPassed!==true ||
+         typeof proof.sinkId!=="string" || !proof.sinkId || /^(default|communications)$/i.test(proof.sinkId) ||
+         typeof proof.topologyFingerprint!=="string" || !proof.topologyFingerprint || !proof.evidenceRef ||
+         !Number.isFinite(proof.validUntil) || Date.now()>=proof.validUntil) return;
+      if(!await liveTab(notice) || Date.now()>=deadline) return;
+      await ensureOffscreen();
+      if(Date.now()>=deadline || !await liveTab(notice)) return;
+      await chrome.runtime.sendMessage({target:"offscreen",type:"SI_PRIVATE_INCOMING_VOICE",deadline});
+    }
+  });
+  // SI_INCOMING_ROUTE_NOTICE_END
   function checkMicrophoneCommandShortcut(trigger) {
     if (!chrome.commands || typeof chrome.commands.getAll !== "function") return;
     chrome.commands.getAll(function (commands) {
