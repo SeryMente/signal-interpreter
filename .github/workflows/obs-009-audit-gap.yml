@@ -1,0 +1,67 @@
+name: OBS-009 audit contract gap inventory
+on:
+  push:
+    branches:
+      - ocp/observabilidad/OBS-009-11-cloud-checks-20261204
+    paths:
+      - '.github/workflows/obs-009-audit-gap.yml'
+permissions:
+  contents: read
+jobs:
+  audit-gap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 05dad9819b7ad81a23aa1104bf491171ad88d140
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Enumerate original audit commands, run isolated source-only fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "05dad9819b7ad81a23aa1104bf491171ad88d140"
+          mkdir -p "$RUNNER_TEMP/obs-audit-src"
+          git archive HEAD -- .github extension tools bridge manifest.json payload-sha256.json INSTALAR.cmd INSTALAR.ps1 PROBAR.cmd PROBAR.ps1 PREPARAR-Y-CARGAR.cmd README.md GUIA-PREPARACION.md INSTRUCCIONES-ENTREGA.txt .gitattributes .gitignore | tar -x -C "$RUNNER_TEMP/obs-audit-src"
+          test ! -e "$RUNNER_TEMP/obs-audit-src/observations"
+          test ! -e "$RUNNER_TEMP/obs-audit-src/diagnostics"
+          cat > "$RUNNER_TEMP/gap.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import os from 'node:os';
+          import {spawnSync} from 'node:child_process';
+          const root='/src',native=fs.readFileSync(path.join(root,'.github/workflows/observability-audit.yml'),'utf8');
+          const commands=native.split('\n').map(s=>s.trim().replace(/^run:\s+/, '')).filter(s=>/^node\s+/.test(s)).map(s=>s.split(/\s+/));
+          const covered=new Set('autoanswer-latency-regression autoanswer-profile-overlay-regression autoanswer-runtime-guard dashboard-navigation microphone-global-toggle microphone-guard overlay-activation-regression overlay-global-toggle-regression portable-root presence-connect presence-guard signal-interpreter-longitudinal-regression tab-audio-preflight transcription-disabled-regression observability-branch-config microphone-preflight microphone-local-preflight-guard microphone-frame-routing microphone-legacy-hotload observability-call-lifecycle-sync observability-relay-batch observability-freshness-audit'.split(' ').map(t=>'tools/'+t+'-test.mjs'));
+          const results=[];
+          for (const cmd of commands) {
+            if(cmd[1]==='--check'){
+              const rel=cmd[2],file=path.join(root,rel);
+              if(!fs.existsSync(file)){results.push({kind:'syntax',path:rel,result:'FAIL_REMOVED_PATH'});continue;}
+              const r=spawnSync(process.execPath,['--check',file],{encoding:'utf8',timeout:10000});
+              results.push({kind:'syntax',path:rel,result:r.status===0?'PASS':'FAIL_SYNTAX'});continue;
+            }
+            const rel=cmd[1];
+            if(cmd.length!==2){results.push({kind:'test',path:rel,result:'NOT_EXECUTED_REAL_DATA_OR_ARGUMENTS'});continue;}
+            if(covered.has(rel)){results.push({kind:'test',path:rel,result:'PASS_ALREADY_EXACT_SHA_RUN_47455120054'});continue;}
+            if(!fs.existsSync(path.join(root,rel))){results.push({kind:'test',path:rel,result:'FAIL_REMOVED_TEST'});continue;}
+            const dir=fs.mkdtempSync(path.join(os.tmpdir(),'obs-audit-'));
+            try{
+              fs.cpSync(root,dir,{recursive:true});
+              const r=spawnSync(process.execPath,[rel],{cwd:dir,encoding:'utf8',timeout:20000,maxBuffer:1024*1024,env:{PATH:process.env.PATH,HOME:dir,GIT_TERMINAL_PROMPT:'0',CI:'true'}});
+              const stderr=String(r.stderr||''),stdout=String(r.stdout||'');
+              const match=(stderr+'\n'+stdout).match(/(?:ENOENT[^\n]*|Cannot find module[^\n]*|AssertionError[^\n]*)/);
+              const hint=match?match[0].replaceAll(dir,'<fixture>').replaceAll(root,'<source>').slice(0,280):null;
+              results.push({kind:'test',path:rel,result:r.status===0?'PASS':r.error?.code==='ETIMEDOUT'?'TIMEOUT':'FAIL',exit:r.status,hint});
+            }finally{fs.rmSync(dir,{recursive:true,force:true});}
+          }
+          console.log('AUDIT_GAP_MATRIX='+JSON.stringify({source:'05dad9819b7ad81a23aa1104bf491171ad88d140',commands:commands.length,network:'disabled',productionData:false,results}));
+          const counts={};for(const r of results)counts[r.result]=(counts[r.result]||0)+1;
+          console.log('AUDIT_GAP_COUNTS='+JSON.stringify(counts));
+          if(!results.some(r=>r.result==='FAIL_REMOVED_PATH'))throw Error('expected legacy native audit failure not reproduced');
+          EOF
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 2g -v "$RUNNER_TEMP/obs-audit-src:/src:ro" -v "$RUNNER_TEMP/gap.mjs:/gap.mjs:ro" node:22 node /gap.mjs
+          echo 'AUDIT_NATIVE_FAILURE_PRESERVED=TRUE; inventory only, no native gate modified'
