@@ -2,6 +2,27 @@
 
 <!-- BEGIN_CANONICAL_CORE -->
 
+<!-- BEGIN_CORTE_VIGENTE_20261201_GROQ_WHISPER -->
+## Corte vigente de continuidad · 2026-12-01 · Groq Whisper y aislamiento acústico
+
+La retoma más reciente está en [Crónica Groq Whisper y aislamiento acústico](cronica/C-SIGNAL-RETOMA-GROQ-WHISPER-20261201-1615.md). Se leyó completo el export local `ChatGPT-SI-20261201-1615.md` (674 líneas); el transcript original permanece local y no se publica.
+
+- **Línea estable:** `main/manifest.json` declara **0.10.53**; todavía carga `live-caption-core.js` y `live-caption-overlay.js`, y mantiene `nativeMessaging`/ `tabCapture`. No declarar retirada completa de Live Caption en `main`.
+- **Candidata:** PR [#110](https://github.com/SeryMente/signal-interpreter/pull/110), 0.10.55, HEAD `771cee989af8d26f434196c2c3e5834c924f9fa9`, abierta/no fusionada/mergeable al momento de consulta. Su manifiesto no carga Live Caption ni conserva `nativeMessaging`, pero mantiene `tabCapture`; se debe auditar ese permiso y la purga del resto de archivos/inventarios.
+- **Overlays:** Earnings y Transcripción tienen controles separados dentro de la llamada. Transcripción alterna de forma excluyente entre panel flotante redimensionable y TAB dedicado. La superficie `/call/` queda protegida frente a refresh/navegación/reemplazo/cierre; hotload se difiere ante llamada activa, pendiente, finalización, ruta abierta o estado incierto.
+- **Groq Whisper:** existe cliente y prueba unitaria simulada, pero no hay fuente de audio autorizada conectada, captura conversacional, envío continuo ni transcripción en vivo. La interfaz de 0.10.55 sigue siendo presentación de sesiones históricas/notas, no ASR en tiempo real.
+- **Invariante crítico:** la transcripción es secundaria. Si falla, se congestiona o agota recursos, se descarta transcripción; jamás se bloquea, altera, retrasa ni reencamina el audio original que recibe el intérprete o el cliente.
+- **Prioridad técnica:** diseñar una fuente independiente para cada dirección de audio. WASAPI Process Loopback es solo una hipótesis para el audio renderizado; no prueba captura de la voz saliente del intérprete ni está aprobado/implementado. Después diseñar cola acotada, procesamiento asíncrono, reconstrucción temporal y atribución por canal, y medir aislamiento antes de activar.
+- **PRs observadas:** #105 abierta/no mergeable; #106 abierta/mergeable pero basada en feature 0.10.56; #107 documental abierta/no mergeable; #108 y #109 cerradas sin merge; #110 abierta/mergeable. No se modificó el estado de ninguna PR.
+
+
+
+La auditoría de la antigua PR #84 está en [C-SIGNAL-GROQ-CAPTURA-AISLAMIENTO-AUDITORIA-20261201.md](cronica/C-SIGNAL-GROQ-CAPTURA-AISLAMIENTO-AUDITORIA-20261201.md). La captura histórica `getDisplayMedia + getUserMedia + AudioWorklet` añade trabajo en Chrome y no demuestra aislamiento; no debe reactivarse. El antecedente local de aislamiento del 13-11 protege tonos de control, no valida Whisper. Se investigarán por separado Windows Process Loopback para el render de Chrome y una copia pasiva de la pista WebRTC saliente; ambos son candidatos, no soluciones aceptadas. En PR #110 la retirada de archivos/manifest ya ocurrió, pero queda código heredado de Live Caption en `background.js` y el permiso `tabCapture`; la purga del runtime fuente sigue incompleta.
+
+Este corte registra tareas técnicas, no autoriza captura, llamada real, prueba acústica, Chrome, API Groq con audio, merge, deploy o release. Tampoco actualiza `CONTROL-RESPONSABILIDAD.json` ni otros registros de gobernanza.
+
+<!-- END_CORTE_VIGENTE_20261201_GROQ_WHISPER -->
+
 <!-- BEGIN_CORTE_VIGENTE_20261129 -->
 ## Corte vigente de continuidad · Sprint 2A · 2026-11-29
 
@@ -861,3 +882,163 @@ La PR de blindaje `sprint/anti-regression-scope-lock-20261129` introduce dos com
 El alcance de esta PR no autoriza ni cambia runtime: no modifica `manifest.json`, `extension/*.js`, `bridge/**`, `INSTALAR.ps1`, `PROBAR.ps1` ni `PREPARAR-Y-CARGAR.cmd`. Modifica únicamente documentación, instrucciones de entrega, digest correspondiente, herramientas de CI/tests y workflows.
 
 **Estado:** PR de blindaje pendiente de los workflows verdes y merge. Hasta la integración en `main`, estas compuertas se consideran candidatas; el Scope Lock y Version Consistency quedan activos para futuras PRs cuando se fusione esta política. La prueba de versión se ejecuta también en `package-integrity` de esta propia PR.
+
+
+## 24. Retoma G16 y aprobación B/C del centro de control por pestañas · 2026-12-01
+
+### 24.1 Fuente y literal del operador
+
+Se recuperó por RDC, en modo lectura, el export `C:\Users\fila4\Downloads\ChatGPT-SI-20261201-0958.md`: 51,871 bytes, 1,217 líneas, creado el 2026-12-01 a las 15:58:30Z y exportado a las 09:58:30 hora de Ciudad de México. Se leyó completo. El original permanece en Downloads y no se copia al repositorio, porque contiene material personal ajeno al propósito técnico.
+
+Instrucción literal de esta retoma:
+
+```text
+ChatGPT-SI-20261201-0958.md
+Esta en Downloads de FIla4
+Accedelo via RDC
+Leelo cuidadosamente
+Adquiere contexto
+
+Documenta converacion  enfrente de trabajo: SIGNAL INTERPRETER
+
+Repite textual/literal y con el mismo formto la salida del ultimo ciclo de la conversacion. 
+Retomemos donde nos quedamos.
+```
+
+### 24.2 Aprobación expresa de arquitectura
+
+La pregunta pendiente en la conversación recuperada exigía revisión explícita B/C de la distribución y jerarquía visual del TAB. La respuesta del operador fue literalmente:
+
+```text
+LA RESPUESTA ES SIIII
+```
+
+La frase exacta solicitada como clave de confirmación en el hilo anterior fue:
+
+`REVISIÓN B/C APROBADA - ARQUITECTURA DEL TAB`
+
+Esta aprobación autoriza iniciar/continuar la construcción de la arquitectura UX/UI propuesta: TAB dedicado, apertura idempotente desde el icono, seis áreas (Inicio, Audio, Disponibilidad, Subtítulos, Actividad y Ajustes), preservación de controles/IDs/handlers y navegación accesible. No equivale a aceptación visual en Chrome, aceptación funcional, permiso de merge, despliegue, release, intervención de llamadas, captura de audio o rearme de Auto-Answer.
+
+### 24.3 Candidata preexistente y estado GitHub
+
+Se identificó PR #106: [feat(signal-interpreter): tabbed control center overhaul](https://github.com/SeryMente/signal-interpreter/pull/106), rama `feat/signal-interpreter-0-10-56-tabbed-dashboard`, HEAD `db2071c3c4d661ad15de063bc5fe053132d24411`, base `feat/signal-interpreter-0-10-56-quick-autoanswer-widget` en `31c9a492f59bf5da0795f1761b3b8a5b700e60db`. Al corte de esta retoma estaba OPEN / NOT MERGED, no draft, mergeable respecto de su base actual y cuatro commits ahead de esa base.
+
+La inspección del diff encontró el router `extension/action-router.js`, la navegación `extension/ui/dashboard-navigation.js`, estilos/markup del dashboard, manifiesto, inventario, pruebas y workflows. El router importa `background.js`, abre/reutiliza el TAB y evita aperturas concurrentes duplicadas. La navegación mueve nodos existentes en seis paneles, preserva IDs y carga los controladores existentes; incorpora contratos ARIA/teclado, responsive, foco visible y movimiento reducido. El PR no modifica `background.js`, `presence-guard.js`, `quick-autoanswer-widget.js` ni `popup.js` respecto de su base declarada y no agrega permisos respecto de esa base.
+
+La consulta de ejecuciones asociadas devolvió cinco runs, todos completed/success; el cuerpo del PR declara 6/6 workflows. Esto es evidencia automatizada, no aceptación visual de Chrome.
+
+### 24.4 Bloqueo de integración
+
+La base del PR #106 está divergida de `main`: merge-base `d18a3fc7aecad81da889e2bbe06130089d7d068f`; `main` tiene 834 commits posteriores exclusivos y la base del PR tiene cuatro. Esos cuatro commits de la base contienen código funcional de la candidata 0.10.56, con cambios en `background.js`, `presence-guard.js`, `content.js`, widget de Auto-Answer, manifiesto y pruebas.
+
+Por ello, PR #106 no debe fusionarse directamente a `main`. La aprobación B/C no ratifica por inferencia la base funcional 0.10.56. Mantener la PR sin merge hasta reconciliar expresamente la base con la punta fresca de `main`, preservar los cambios UX/UI autorizados y repetir inventario, antirregresión y CI en un único SHA. La revisión visual debe realizarse luego en un perfil Chrome aislado y sin llamadas laborales.
+
+### 24.5 Estado local y salvaguardas
+
+El worktree observado en `C:\Users\fila4\Desktop\SeryMente\signal-interpreter` estaba en `work/g14-groq-dual-clean-20261111`, HEAD `305d8d862be629af0fc96e35701adc29be15013c`, 12 commits ahead y 843 behind de `origin/main`, con 51 rutas modificadas, incluidas eliminaciones dentro de `extension/`. No se usó ni modificó ese worktree.
+
+Auto-Answer permanece DESARMADO; no se modificó su preferencia ni su autorización. No se utilizó la GUI de Chrome, no se recargó la extensión, no se abrió ni intervino una llamada, no se capturó audio/micrófono real, no hubo merge, deploy ni release. La candidata no está visualmente aceptada.
+
+Crónica de esta retoma: [C-SIGNAL-RETOMA-TABBED-DASHBOARD-20261201-G16-C2A41BFC.md](cronica/C-SIGNAL-RETOMA-TABBED-DASHBOARD-20261201-G16-C2A41BFC.md). La transferencia de responsabilidad G15→G16 y la aprobación B/C se registran en `CONTROL-RESPONSABILIDAD.json` mediante actualización condicionada al blob observado y lectura de vuelta.
+
+## 25. Feedback de overlays dentro de llamada y reanudación tras reload · 2026-12-01
+
+### 25.1 Fuente adquirida
+
+Se localizó mediante RDC y se leyó completo el export:
+
+- Archivo: `ChatGPT-SI-20261201-1349.md`
+- Ruta local: `C:\\Users\\fila4\\Downloads\\ChatGPT-SI-20261201-1349.md`
+- Equipo RDC: `PC10RCIF4EI4`
+- Extensión: Markdown; 1,361 líneas.
+- Encabezado del export: conversación creada el 2026-12-01 09:56:45, actualizada el 2026-12-01 13:44:18 y exportada a las 13:49:40 (horario local indicado en el archivo).
+
+El archivo original permanece en Downloads. No se copia el transcript completo al repositorio; solo se registra la información técnica necesaria para continuar SIGNAL INTERPRETER.
+
+### 25.2 Retroalimentación del operador
+
+La instrucción recuperada en el export y confirmada para la continuidad del frente es:
+
+```text
+Ok, retroalimentación para que, para que corrija, se actualice la versión Estoy viendo que todavía falta el overlay, el control de overlay dentro de la llamada. Te recuerdo que el resumen de ganancias también debe de estar dentro de la llamada. Y también debe haber un control de overlay para la transcripción. Además, la transcripción debe de poder aparecer en un tab aparte. Es decir, se puede tener dentro de la llamada como una ventana de dimensiones reconfigurables arrastrando en los bordes o en las esquinas, como cualquier ventana de Windows, o mediante un botón moverla a un tab. No puede estar de las dos formas al mismo tiempo, o está en un solo tab o está dentro de la llamada. La ventana de la llamada debe de ser protegida. Obviamente no se debe ni de refrescar ni de alterar de ninguna manera porque se perdería y sería una falla crítica. Configura eso. Otra cosa, cuando recargo la extensión se debe de actualizar la, si no estoy en llamada, se debe de actualizar la ventana de la plataforma para que me aparezca el overlay posteriormente. Porque en estos momentos recargué la extensión. Bueno, ahora mismo, hace un momento cargué la extensión, pero no vi cambios en la pantalla de prellamada de Cloud Interpreter. Realiza todos estos cambios sin regresiones, sin afectar de ninguna manera los candados que tenemos para que no se afecten las llamadas en curso. Realiza con todos los cuidados pertinentes. Haz housekeeping eliminando push requests, mejor dicho, resolviendo push requests que estén pendientes y solo hasta que esté todo al día entregas
+```
+
+### 25.3 Requisitos funcionales que amplían la candidata 0.10.54
+
+El feedback actual amplía la aceptación de overlays registrada en PR #109. La candidata que aparece en esa PR no debe darse por aceptada solo porque sus pruebas previas pasaron: el operador reporta que faltan controles dentro de la llamada y que no vio la actualización esperada en la pantalla prellamada de Cloud Interpreter.
+
+Requisitos:
+
+1. **Controles dentro de la llamada:** la interfaz de llamada debe disponer de controles explícitos para mostrar/ocultar los overlays pertinentes. El resumen de ganancias debe permanecer disponible dentro de la llamada; su control de visibilidad también debe estar dentro del contexto de llamada.
+2. **Transcripción:** debe existir un control específico para su overlay. La transcripción podrá mostrarse en uno de dos modos excluyentes:
+   - **Modo overlay en llamada:** ventana flotante dentro del contexto visual de la llamada, arrastrable y redimensionable desde bordes y esquinas.
+   - **Modo TAB dedicado:** un botón mueve la transcripción a una pestaña propia, reutilizando/enfocando una existente cuando corresponda.
+3. **Exclusión mutua:** nunca se renderiza la transcripción simultáneamente en overlay y TAB. El cambio de modo debe apagar/desmontar la presentación anterior antes de mostrar la nueva. La fuente de transcripción y su sesión no deben duplicarse ni reiniciarse por cambiar la presentación.
+4. **Nombre y alcance:** la sección del producto sigue llamándose **Transcripción**, no Subtítulos. La retirada de Live Caption y de su infraestructura Windows UIA/Native Messaging continúa vigente; no se deben reintroducir por inferencia para resolver el nuevo requisito. La fuente real de los datos de transcripción debe verificarse antes de reactivar cualquier captura o pipeline.
+5. **Actualización tras recargar la extensión:** cuando la extensión se recarga y no existe llamada activa ni pendiente, la pestaña de Cloud Interpreter debe actualizarse de forma controlada para que vuelva a ejecutar la integración de la versión nueva y aparezcan los overlays en la pantalla prellamada. La experiencia observada por el operador fue: recargó la extensión, pero no vio cambios en la pantalla prellamada.
+
+La versión siguiente debe asignarse después de reconciliar las ramas y comprobar la versión real de la base elegida. No se fija aquí un número de versión por suposición.
+
+### 25.4 Invariante crítico: protección absoluta de la ventana de llamada
+
+La ventana/superficie de llamada es un recurso crítico. Ninguna operación de actualización de extensión, navegación, recuperación, cambio de modo de transcripción o housekeeping puede refrescarla, recargarla, navegarla, cerrarla, reemplazarla ni alterar el documento/superficie de llamada o sus controles. Una pérdida de llamada por una operación de overlay constituye una falla crítica.
+
+Diseño de seguridad requerido:
+
+- Los overlays deben ser una capa de interfaz propiedad de la extensión, desacoplada de los nodos, controles y ciclo de vida centrales de llamada.
+- No interceptar ni sustituir handlers, controles, streams, audio, micrófono o estado de llamada para dibujar o mover los overlays.
+- No usar la actualización de extensión como motivo para refrescar una pestaña que contenga una llamada activa o pendiente.
+- Si no es posible demostrar que una ubicación de overlay es no invasiva, fallar de forma segura: no montar el overlay ni tocar la ventana de llamada.
+- La detección de llamada activa/pendiente debe ser fail-closed. Estado desconocido, inconsistente o no verificable se trata como protegida, nunca como prellamada.
+
+### 25.5 Contrato de actualización tras reload
+
+Al detectar la recarga de la extensión:
+
+- Si no hay llamada activa ni pendiente y la plataforma está en pantalla prellamada, localizar la pestaña de Cloud Interpreter y refrescarla de forma controlada para reinyectar/activar la integración.
+- Si hay llamada activa, pendiente o estado incierto, no refrescar ni navegar la pestaña; diferir la actualización hasta que el guard confirme un estado seguro.
+- La acción debe ser idempotente y no generar pestañas duplicadas ni reiniciar el estado de Auto-Answer.
+- El proceso no debe modificar micrófono, salida de audio, streams, controles de llamada ni cálculos de ganancias.
+
+### 25.6 Pruebas de aceptación y antirregresión requeridas
+
+La nueva versión no se considera lista hasta cubrir, en el mismo SHA:
+
+- Pantalla prellamada: al recargar la extensión sin llamada activa/pendiente, Cloud Interpreter se actualiza y los overlays configurados aparecen.
+- Llamada activa y llamada pendiente: reload de extensión no provoca refresh, navegación, desmontaje ni sustitución de la ventana/superficie de llamada.
+- Estado desconocido del guard: se bloquea la actualización y se preserva la llamada.
+- Overlay de ganancias: disponible dentro de la llamada; su control no altera el cálculo ni el estado de la llamada.
+- Transcripción en overlay: mostrar/ocultar, arrastrar y redimensionar por bordes y esquinas.
+- Transcripción en TAB: abrir/enfocar TAB único y recuperar la sesión existente.
+- Exclusión mutua: cambiar entre overlay y TAB nunca deja ambas presentaciones visibles al mismo tiempo.
+- Cambio de modo: no crea sesiones ni fuentes duplicadas, no reinicia una llamada y no altera datos guardados.
+- Auto-Answer, presence guard, micrófono, audio, ciclo de llamada, exportación, historial y notas manuales: regresión de sus contratos preexistentes.
+- Live Caption, Windows UIA y Native Messaging: siguen retirados.
+- Inventario SHA-256, identidad del paquete, versión y CI: todos corresponden al mismo SHA final.
+
+Los ensayos de llamada real, audio o aceptación operativa requieren un entorno aislado y una autorización específica; nunca se deben probar sobre una llamada laboral activa.
+
+### 25.7 Estado GitHub observado durante esta retoma
+
+Repositorio: `SeryMente/signal-interpreter`. Se consultaron las cinco PR abiertas del frente:
+
+| PR | Estado observado | Base / observación |
+|---|---|---|
+| #105 | OPEN · NOT MERGED · mergeable=false | Sprint Auto-Answer 0.10.54; requiere revisar si conserva cambios únicos antes de cerrar o integrar. |
+| #106 | OPEN · NOT MERGED · mergeable=true | Dashboard 0.10.56; su base es `feat/signal-interpreter-0-10-56-quick-autoanswer-widget`, no `main`. |
+| #107 | OPEN · NOT MERGED · mergeable=true | PR documental sobre `main`; esta actualización persiste el contexto dentro de esta rama. |
+| #108 | OPEN · NOT MERGED · mergeable=false | Port del dashboard a `main`; trabajo parcialmente superpuesto con #106. |
+| #109 | OPEN · NOT MERGED · mergeable=false | Overlay Auto-Answer y retiro de Live Caption; HEAD observado `9ef0e1561a2e4bea923eb65ebbd1750344409d98`, base `main`. No tiene hilos inline de revisión pendientes (0). |
+
+La metadata de mergeability es una fotografía de la consulta; no certifica que una PR esté lista para integración. No se cerró, fusionó ni reescribió ninguna PR en esta actualización documental.
+
+### 25.8 Secuencia mínima para retomar ingeniería
+
+1. Usar una sola rama de implementación basada en la punta actual de `main`; revisar los diffs de #105, #106, #108 y #109 para conservar cambios únicos y evitar duplicar el dashboard.
+2. Incorporar los requisitos de los apartados 25.3–25.5 y definir la siguiente versión desde el manifest de la base reconciliada.
+3. Implementar guardas fail-closed y una capa de overlay desacoplada del ciclo de vida de llamada.
+4. Añadir las pruebas del apartado 25.6 y ejecutar CI/integridad sobre el mismo SHA.
+5. Resolver las PR pendientes de forma explícita: preservar primero todo cambio único; después cerrar o integrar únicamente las candidatas que se demuestren sustituidas o redundantes. No dejar PRs contradictorias como fuente de verdad.
+6. Entregar la candidata y el estado de housekeeping cuando la rama, el paquete, las pruebas y las PR estén consistentes.
+
+**Estado de esta actualización:** contexto y requisitos persistidos en documentación. No se modificó runtime, manifiesto, paquete instalable, navegador ni estado de llamada. No hubo merge, deploy ni release.
