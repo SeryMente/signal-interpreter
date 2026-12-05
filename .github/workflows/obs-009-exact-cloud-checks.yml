@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e7d755cdac90359342932755f83af49953d01595
+          ref: 05dad9819b7ad81a23aa1104bf491171ad88d140
           persist-credentials: false
           fetch-depth: 1
       - uses: actions/setup-node@v4
@@ -24,7 +24,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne 'e7d755cdac90359342932755f83af49953d01595') { throw 'Unexpected checkout SHA' }
+          if ((git rev-parse HEAD) -ne '05dad9819b7ad81a23aa1104bf491171ad88d140') { throw 'Unexpected checkout SHA' }
           if ((Get-FileHash payload-sha256.json).Hash.ToLowerInvariant() -ne 'a2c35fb5a98d4097aa8ab10e3a8826014e4a747a8c9eff9d41d19ba87e966622') { throw 'Inventory hash mismatch' }
           $entries = (Get-Content payload-sha256.json -Raw | ConvertFrom-Json).files
           if ($entries.Count -ne 61) { throw 'Inventory count mismatch' }
@@ -127,7 +127,7 @@ jobs:
           # separate materialization, not an exemption for tracked obsolete files.
           $residue = @('extension/live-caption-overlay.js','extension/live-caption-core.js','extension/live-caption-bridge.js','extension/manifest.json','extension/native/SignalInterpreter.CaptionHost.cs','.github/workflows/native-caption-host.yml') | Where-Object { Test-Path -LiteralPath $_ }
           if ($residue.Count -gt 0) { Write-Output ('FULL_TREE_RESIDUE=FAIL '+($residue -join ', ')); $failed++ } else { Write-Output 'FULL_TREE_RESIDUE=PASS' }
-          "Product SHA: e7d755cdac90359342932755f83af49953d01595; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
+          "Product SHA: 05dad9819b7ad81a23aa1104bf491171ad88d140; cumulative PASS $passed/15; total failures $failed." >> $env:GITHUB_STEP_SUMMARY
           if ($failed -ne 0) { exit 1 }
       - name: Real IndexedDB retention and ring-fence tests in headless Chromium
         if: always()
@@ -246,3 +246,65 @@ jobs:
         shell: pwsh
         run: |
           "Read-only synthetic regression execution on exact candidate. No release, deployment, production data, or authority claim. Native mandatory scope/version/package controls remain independent." >> $env:GITHUB_STEP_SUMMARY
+  exact-reconciliation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 05dad9819b7ad81a23aa1104bf491171ad88d140
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify authorized tree and reproduce previous patch exactly
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=82f2286deaa6f2f025db0da0f6273069cfdb3f26
+          head=05dad9819b7ad81a23aa1104bf491171ad88d140
+          test "$(git rev-parse HEAD)" = "$head"
+          test "$(git rev-parse HEAD:observations)" = "$(git rev-parse "$base:observations")"
+          test "$(git merge-base "$base" "$head")" = "$base"
+          node tools/scope-guard.mjs --base "$base" --head "$head"
+          node tools/version-consistency.mjs --ref "$head"
+          node tools/tests/scope-guard-test.mjs
+          node tools/tests/version-consistency-test.mjs
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {execFileSync} from 'node:child_process';
+          const s=JSON.parse(fs.readFileSync('.github/sprint-scope.json','utf8'));
+          const a=s.criticalPathAuthorization;
+          assert.equal(a.approved,true);
+          assert.equal(a.approvalReference,'SeryMente/Language#13 comment 7428336118; explicit OBS-009/16 authorization, 49 paths including the identified 11 critical paths; run 47434901273');
+          assert.equal(s.allowedPaths.length,49);
+          assert.equal(a.paths.length,11);
+          assert.deepEqual(execFileSync('git',['diff','--name-only','--no-renames','82f2286deaa6f2f025db0da0f6273069cfdb3f26','05dad9819b7ad81a23aa1104bf491171ad88d140'],{encoding:'utf8'}).trim().split('\n').sort(),s.allowedPaths);
+          s.purpose='OBS-009 integration rehearsal against pinned main: preserve prior product delta and observation tree; pending explicit critical authorization';
+          s.criticalPathAuthorization={approved:false,paths:a.paths,reason:'REHEARSAL ONLY. Explicit approval of exact integration paths is not recorded.'};
+          fs.writeFileSync('.github/sprint-scope.json',JSON.stringify(s,null,2)+'\n');
+          NODE
+          git diff --binary --full-index "$base" -- . ':!observations/' > "$RUNNER_TEMP/reconstructed.patch"
+          echo "4384f8e32916d87e90190c45be64505fed006d359d03922fb5830742ce800407  $RUNNER_TEMP/reconstructed.patch" | sha256sum -c -
+          git restore -- .github/sprint-scope.json
+          test -z "$(git status --porcelain)"
+          echo 'OBS17_AUTHORIZED_PROPOSAL_EQUIVALENCE=PASS'
+          git diff --binary --full-index "$base" "$head" -- . ':!observations/' > "$RUNNER_TEMP/OBS-009-17-APPROVED.patch"
+          sha256sum "$RUNNER_TEMP/OBS-009-17-APPROVED.patch"
+          git worktree add --detach "$RUNNER_TEMP/rollback" "$base"
+          git -C "$RUNNER_TEMP/rollback" apply --index "$RUNNER_TEMP/OBS-009-17-APPROVED.patch"
+          test "$(git -C "$RUNNER_TEMP/rollback" write-tree)" = "$(git rev-parse "$head^{tree}")"
+          git -C "$RUNNER_TEMP/rollback" apply --reverse --index "$RUNNER_TEMP/OBS-009-17-APPROVED.patch"
+          test "$(git -C "$RUNNER_TEMP/rollback" write-tree)" = "$(git rev-parse "$base^{tree}")"
+          echo 'OBS17_EXACT_RECONSTRUCTION_ROLLBACK=PASS'
+      - name: Regressions on exact authorized full tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          for t in autoanswer-latency-regression autoanswer-profile-overlay-regression autoanswer-runtime-guard dashboard-navigation microphone-global-toggle microphone-guard overlay-activation-regression overlay-global-toggle-regression portable-root presence-connect presence-guard signal-interpreter-longitudinal-regression tab-audio-preflight transcription-disabled-regression observability-branch-config microphone-preflight microphone-local-preflight-guard microphone-frame-routing microphone-legacy-hotload observability-call-lifecycle-sync observability-relay-batch observability-freshness-audit; do
+            node "tools/$t-test.mjs"
+          done
+          node tools/verify-release-package.mjs
+          echo 'OBS17_FULL_TREE_REGRESSIONS=23/23'
