@@ -12,20 +12,16 @@
     telemetryHeartbeatSeconds: 30,
     soundEnabled: true,
     volume: 0.8,
-    transcriptionAvailable: true,
-    transcriptionEnabled: true,
-    groqModel: "whisper-large-v3-turbo",
+    transcriptionAvailable: false,
+    transcriptionEnabled: false,
     opiRatePerMinute: 0.20,
     vriRatePerMinute: 0.25,
     currency: "USD",
     billingRule: "pro_rata_by_second_assumed",
     overlayEnabled: true,
     overlaysGlobalEnabled: true,
+    quickAutoAnswerWidgetEnabled: true,
     overlayCompact: true,
-    liveCaptionOverlayEnabled: true,
-    liveCaptionOverlayScope: "source-only",
-    liveCaptionInterpreterEnabled: false,
-    liveCaptionBilingualTabEnabled: false,
     usdMxnRate: null,
     exchangeRateDate: null,
     exchangeRateUpdatedAt: null
@@ -164,19 +160,15 @@
     $("telemetryMaxEvents").value = String(config.telemetryMaxEvents || 250000);
     $("telemetryHeartbeatSeconds").value = String(config.telemetryHeartbeatSeconds || 30);
     $("overlayEnabled").checked = !!config.overlayEnabled;
-    if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").checked = config.overlaysGlobalEnabled !== false;
-    if ($("captionOverlayEnabled")) $("captionOverlayEnabled").checked = config.liveCaptionOverlayEnabled !== false;
-    if ($("captionOverlayScope")) $("captionOverlayScope").value = config.liveCaptionOverlayScope === "all-tabs" ? "all-tabs" : "source-only";
-    if ($("captionInterpreterEnabled")) { $("captionInterpreterEnabled").checked = false; $("captionInterpreterEnabled").disabled = true; }
-    if ($("captionBilingualTabEnabled")) { $("captionBilingualTabEnabled").checked = false; $("captionBilingualTabEnabled").disabled = true; }
+    if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").checked = config.overlaysGlobalEnabled !== false && config.quickAutoAnswerWidgetEnabled !== false && config.overlayEnabled !== false;
+    if ($("quickAutoAnswerWidgetEnabled")) $("quickAutoAnswerWidgetEnabled").checked = config.quickAutoAnswerWidgetEnabled !== false;
+    if ($("transcriptionStatus")) $("transcriptionStatus").textContent = "Desactivada temporalmente";
     $("volume").value = String(config.volume);
     $("volumeValue").textContent = Math.round(config.volume * 100) + "%";
-    $("groqModel").value = config.groqModel || "whisper-large-v3-turbo";
     var loginUsernameInput = $("cloudInterpreterUsername");
     if (loginUsernameInput && document.activeElement !== loginUsernameInput) {
       loginUsernameInput.value = cloudInterpreterLoginUsername;
     }
-    $("groqStatus").textContent = "Live Caption nativo · sin captura de audio";
     if ($("telemetryVersion")) $("telemetryVersion").textContent = BUILD_LABEL;
     $("sessionTimer").textContent = duration(state.sessionStartedAt);
     $("onlineTimer").textContent = duration(state.onlineStartedAt);
@@ -282,27 +274,10 @@
     }catch(error){ status("MIC ERR · permanece silenciado",true); }
     finally{ button.disabled=false; renderMicrophone(); }
   });
-  if ($("captionInterpreterEnabled")) $("captionInterpreterEnabled").addEventListener("change", function () {
-    save({ liveCaptionInterpreterEnabled: false });
-  });
-  if ($("captionBilingualTabEnabled")) $("captionBilingualTabEnabled").addEventListener("change", function () {
-    save({ liveCaptionBilingualTabEnabled: false });
-  });
 
-  var youtubeCaptionCaptureButton = $("youtubeCaptionCapture");
-  var youtubeCaptionCaptureHelp = $("youtubeCaptionCaptureHelp");
-  var youtubeCaptionCapturePending = false;
-  function refreshYoutubeCaptionCaptureButton() {
-    if (youtubeCaptionCaptureButton) youtubeCaptionCaptureButton.hidden = true;
-    if (youtubeCaptionCaptureHelp) youtubeCaptionCaptureHelp.hidden = true;
-  }
-
-  refreshYoutubeCaptionCaptureButton();
-  if($("openLab"))$("openLab").onclick=function(){chrome.tabs.create({url:chrome.runtime.getURL("extension/ui/lab.html")});};
 
   var openTranscript=$("openTranscript");
   if(openTranscript)openTranscript.addEventListener("click",function(){chrome.tabs.query({active:true,currentWindow:true}).then(function(tabs){var tab=tabs&&tabs[0];if(!tab)throw new Error("No hay pestaña activa.");return chrome.runtime.sendMessage({type:"OPEN_SIGNAL_LIVE_WINDOW",tabId:tab.id,sourceUrl:tab.url||"",sourceTitle:tab.title||""});}).catch(function(){status("No se pudo abrir el historial",true);});});
-  $("groqModel").addEventListener("change",function(){save({groqModel:this.value});});
   var loginUsernameInput = $("cloudInterpreterUsername");
   if (loginUsernameInput) loginUsernameInput.addEventListener("change", function () {
     cloudInterpreterLoginUsername = String(this.value || "").trim() || DEFAULT_CLOUD_INTERPRETER_LOGIN_USERNAME;
@@ -341,9 +316,11 @@
   $("telemetryMaxEvents").addEventListener("change", function () { save({ telemetryMaxEvents: Math.max(1000, Math.min(1000000, Number(this.value) || 250000)) }); });
   $("telemetryHeartbeatSeconds").addEventListener("change", function () { save({ telemetryHeartbeatSeconds: Math.max(10, Math.min(300, Number(this.value) || 30)) }); });
   $("overlayEnabled").addEventListener("change", function () { save({ overlayEnabled: this.checked }); });
-  if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").addEventListener("change", function () { save({ overlaysGlobalEnabled: this.checked }); });
-  if ($("captionOverlayEnabled")) $("captionOverlayEnabled").addEventListener("change", function () { save({ liveCaptionOverlayEnabled: this.checked }); });
-  if ($("captionOverlayScope")) $("captionOverlayScope").addEventListener("change", function () { save({ liveCaptionOverlayScope: this.value === "all-tabs" ? "all-tabs" : "source-only" }); });
+  if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").addEventListener("change", function () {
+    if (this.checked) save({ overlaysGlobalEnabled: true, quickAutoAnswerWidgetEnabled: true, overlayEnabled: true });
+    else save({ overlaysGlobalEnabled: false });
+  });
+  if ($("quickAutoAnswerWidgetEnabled")) $("quickAutoAnswerWidgetEnabled").addEventListener("change", function () { save({ quickAutoAnswerWidgetEnabled: this.checked }); });
   $("volume").addEventListener("input", function () {
     config.volume = Number(this.value);
     $("volumeValue").textContent = Math.round(config.volume * 100) + "%";
@@ -584,7 +561,6 @@
   try {
     chrome.runtime.sendMessage({type:"RECONCILE_PLATFORM_TELEMETRY",trigger:"popup-open"}, function(){ loadPopupState(); });
   } catch (_) { loadPopupState(); }
-  chrome.runtime.sendMessage({type:"SIGNAL_CAPTION_RETRY_ACTIVE_CALL"}).catch(function(){});
   setTimeout(loadPopupState, 750);
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local") return;

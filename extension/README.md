@@ -1,3 +1,11 @@
+# Signal Interpreter — runtime v0.10.55
+
+> **Estado actual:** Live Caption, su lector Windows UI Automation, laboratorio y host Native Messaging de captions han sido retirados del runtime y del paquete. La sección **Transcripción** indica que la captura está temporalmente desactivada. El visor de historial conserva segmentos ya almacenados y anotaciones manuales; no inicia captura de audio.
+>
+> El overlay de Auto-Answer aparece solamente en My Profile, Appointments y Statistics cuando no existe una llamada activa. Puede ocultarse desde el propio overlay. La sección **Overlays** controla tanto ese panel como el resumen de ingresos, que sigue limitado a la llamada.
+>
+> Las notas de versiones anteriores que mencionan Live Caption describen comportamiento histórico y no son instrucciones operativas para v0.10.55.
+
 ## 0.10.52 — preflight local separado del mute de salida
 
 La protección ya no deshabilita pistas crudas obtenidas por `getUserMedia()`, porque también se usan en las pruebas locales de dispositivo. Al crear o reemplazar un emisor RTP, la pista saliente continúa silenciada mientras el estado de protección sea `muted=true`. En hotload se elimina el wrapper de `getUserMedia()` de versiones anteriores para que una pestaña ya abierta deje de bloquear la prueba local.
@@ -61,7 +69,7 @@ En Más controles → Acceso a Cloud Interpreter, guarda el usuario o correo. Se
 
 ## Pruebas
 
-Pruebas vigentes: tools/call-caption-runtime-test.mjs, live-caption-bridge-tests.mjs, live-caption-offscreen-tests.mjs, call-export-runtime-test.mjs, call-observability-report-test.mjs y auditorías. groq-transcriber-tests.mjs conserva la prueba unitaria histórica del módulo, que no se carga ni usa en el runtime vigente.
+Pruebas vigentes: tools/autoanswer-profile-overlay-regression-test.mjs, tools/transcription-disabled-regression-test.mjs, tools/overlay-global-toggle-regression-test.mjs, tools/overlay-activation-regression-test.mjs, tools/call-export-runtime-test.mjs, tools/call-observability-report-test.mjs y auditorías. groq-transcriber-tests.mjs conserva una prueba unitaria histórica del módulo independiente; no está conectado al runtime de transcripción.
 
 
 ## Control de Auto-Answer por perfil y disponibilidad

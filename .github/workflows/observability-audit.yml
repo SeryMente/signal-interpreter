@@ -18,9 +18,10 @@ jobs:
           node-version: 22
       - name: JavaScript syntax
         run: |
-          node --check extension/caption-lab.js
-          node --check extension/ui/lab.js
           node --check extension/background.js
+          node --check extension/quick-autoanswer-widget.js
+          node --check extension/transcription-disabled.js
+          node --check extension/ui/dashboard-navigation.js
           node --check extension/auth-bootstrap.js
           node --check extension/auth-signin-assist.js
           node --check tools/cloud-login-bootstrap-test.mjs
@@ -38,20 +39,12 @@ jobs:
           node --check tools/hotload-active-call-test.mjs
           node --check extension/groq-transcriber.js
           node --check tools/groq-transcriber-tests.mjs
-          node --check tools/live-caption-core-test.mjs
-          node --check tools/live-caption-bridge-tests.mjs
-          node --check tools/live-caption-offscreen-tests.mjs
-          node --check tools/live-caption-static-audit.mjs
           node --check tools/earnings-overlay-tests.mjs
           node --check tools/official-sync-scheduled-no-tab-test.mjs
           node --check tools/installer-inventory-shape-test.mjs
           node --check tools/pipeline-hotkey-consistency-test.mjs
           node --check tools/overlay-global-toggle-regression-test.mjs
           node --check tools/call-earnings-baseline-tests.mjs
-          node --check extension/live-caption-core.js
-          node --check extension/live-caption-bridge.js
-          node --check extension/live-caption-overlay.js
-          node --check extension/youtube-caption-adapter.js
           node --check extension/ui/popup.js
           node --check extension/ui/microphone-preflight.js
           node --check extension/ui/tab-audio-preflight.js
@@ -85,7 +78,10 @@ jobs:
           node tools/presence-guard-test.mjs
           node tools/presence-connect-test.mjs
           node tools/autoanswer-runtime-guard-test.mjs
-          node tools/caption-language-spans-test.mjs
+      - name: Profile-only Auto-Answer overlay and transcription-disabled regression
+        run: |
+          node tools/autoanswer-profile-overlay-regression-test.mjs
+          node tools/transcription-disabled-regression-test.mjs
       - name: Platform availability microphone policy regression
         run: node tools/availability-microphone-policy-test.mjs
       - name: Platform learning unit test
@@ -94,8 +90,6 @@ jobs:
         run: node tools/observability-screenshot-relay-test.mjs
       - name: Cloud login bootstrap unit test
         run: node tools/cloud-login-bootstrap-test.mjs
-      - name: Hotload caption reinjection runtime regression
-        run: node tools/hotload-caption-runtime-test.mjs
       - name: Hotload during active call unit test
         run: node tools/hotload-active-call-test.mjs
       - name: Microphone guard unit test
@@ -153,26 +147,9 @@ jobs:
       - name: Groq transcriber unit test
         run: node tools/groq-transcriber-tests.mjs
       - name: Independent call preview runtime regression
-        run: node tools/call-caption-runtime-test.mjs
       - name: Automatic call export and privacy runtime regression
         run: node tools/call-export-runtime-test.mjs
-      - name: Live Caption core unit test
-        run: node tools/live-caption-core-test.mjs
-      - name: Live Caption Native Messaging bridge transition test
-        run: node tools/live-caption-bridge-tests.mjs
-      - name: Live Caption offscreen preview lifecycle test
-        run: node tools/live-caption-offscreen-tests.mjs
       - name: Longitudinal microphone and overlays regression
         run: node tools/signal-interpreter-longitudinal-regression-test.mjs
-      - name: Native caption reader privacy regression
-        run: node tools/live-reader-native-caption-regression-test.mjs
-      - name: Live Caption static audit
-        run: node tools/live-caption-static-audit.mjs
       - name: Observability static audit
         run: node tools/observability-static-audit.mjs
-
-      - name: Portable root and caption laboratory regression
-        run: |
-          node tools/portable-root-test.mjs
-          node tools/caption-lab-test.mjs
-          node tools/bundled-lab-sample-test.mjs

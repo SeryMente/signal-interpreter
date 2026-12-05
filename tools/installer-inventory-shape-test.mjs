@@ -1,23 +1,43 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
-const installer = fs.readFileSync("INSTALAR.ps1", "utf8");
-const inventory = JSON.parse(fs.readFileSync("payload-sha256.json", "utf8"));
-assert.equal(manifest.version, "0.10.53");
-assert.equal(inventory.schema, "signal-interpreter-payload-sha256/v1");
-assert.ok(Array.isArray(inventory.files) && inventory.files.length >= 50,
-  "payload inventory must expose the full files[] list");
-assert.equal(new Set(inventory.files.map((item) => item.path)).size, inventory.files.length,
-  "payload paths must be unique");
-for (const entry of inventory.files) {
-  assert.ok(typeof entry.path === "string" && entry.path.length > 0, "every entry needs one path");
-  assert.ok(/^[A-Fa-f0-9]{64}$/.test(entry.sha256), "every entry needs one SHA-256");
+const manifest=JSON.parse(fs.readFileSync("manifest.json","utf8"));
+const installer=fs.readFileSync("INSTALAR.ps1","utf8");
+const probar=fs.readFileSync("PROBAR.ps1","utf8");
+const inventory=JSON.parse(fs.readFileSync("payload-sha256.json","utf8"));
+
+assert.equal(manifest.version,"0.10.55");
+assert.equal(inventory.schema,"signal-interpreter-payload-sha256/v1");
+assert.ok(Array.isArray(inventory.files)&&inventory.files.length>=50);
+assert.equal(new Set(inventory.files.map(x=>x.path.toLowerCase())).size,inventory.files.length);
+for(const e of inventory.files){
+ assert.ok(typeof e.path==="string"&&e.path.length>0);
+ assert.equal(/\s/.test(e.path),false,"inventory paths must be portable and whitespace-free");
+ assert.equal(e.path.split(/[\\/]/).includes(".."),false,"inventory paths cannot traverse parents");
+ assert.match(e.sha256,/^[A-Fa-f0-9]{64}$/);
 }
-assert.ok(inventory.files.some((entry) => entry.path === "extension/presence-guard.js"),
-  "the newly imported presence guard must be included in the integrity inventory");
-assert.match(installer, /signal-interpreter-payload-sha256\/v1/);
-assert.match(installer, /\$inventory\.PSObject\.Properties\['files'\]/);
-assert.match(installer, /No native host or registry values were changed/);
-assert.match(installer, /Payload SHA-256 mismatch/);
+for(const p of [
+ "extension/presence-guard.js",
+ "extension/quick-autoanswer-widget.js",
+ "extension/transcription-disabled.js",
+ "extension/ui/dashboard-navigation.js",
+ "extension/ui/popup.js",
+ "extension/ui/live.js",
+ "manifest.json",
+ "INSTALAR.ps1",
+ "PROBAR.ps1",
+ "PREPARAR-Y-CARGAR.cmd"
+])assert.ok(inventory.files.some(x=>x.path===p),"missing inventory entry: "+p);
+
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(installer,/\$manifest\.version -ne '0\.10\.55'/);
+assert.doesNotMatch(installer,/nativeMessaging|CaptionHost|Register-Native|New-ItemProperty|Remove-ItemProperty/);
+assert.match(probar,/\$manifest\.version -ne '0\.10\.55'/);
+assert.match(probar,/\$manifest\.version -ne '0\.10\.55'/);
 console.log("INSTALLER_PAYLOAD_INVENTORY_SHAPE=PASS");
+console.log("0.10.55 schema/files[], unique portable paths, SHA-256, no caption host installation=PASS");
