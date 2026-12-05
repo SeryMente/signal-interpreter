@@ -1,0 +1,69 @@
+name: OBS-009 exact audit failure triage
+on:
+  push:
+    branches:
+      - ocp/observabilidad/OBS-009-11-cloud-checks-20261204
+    paths:
+      - '.github/workflows/obs-009-audit-failure-triage.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 82f2286deaa6f2f025db0da0f6273069cfdb3f26
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 05dad9819b7ad81a23aa1104bf491171ad88d140
+          path: candidate
+          persist-credentials: false
+      - name: Compare only failed audit tests, no production data or network
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C base rev-parse HEAD)" = "82f2286deaa6f2f025db0da0f6273069cfdb3f26"
+          test "$(git -C candidate rev-parse HEAD)" = "05dad9819b7ad81a23aa1104bf491171ad88d140"
+          mkdir -p "$RUNNER_TEMP/audit-compare/base" "$RUNNER_TEMP/audit-compare/candidate"
+          for repo in base candidate; do
+            git -C "$repo" archive HEAD -- .github extension tools bridge manifest.json payload-sha256.json INSTALAR.cmd INSTALAR.ps1 PROBAR.cmd PROBAR.ps1 PREPARAR-Y-CARGAR.cmd README.md GUIA-PREPARACION.md INSTRUCCIONES-ENTREGA.txt .gitattributes .gitignore | tar -x -C "$RUNNER_TEMP/audit-compare/$repo"
+            cp -a "$repo/.github" "$RUNNER_TEMP/audit-compare/$repo/"
+            test ! -e "$RUNNER_TEMP/audit-compare/$repo/observations"
+            test ! -e "$RUNNER_TEMP/audit-compare/$repo/diagnostics"
+          done
+          cat > "$RUNNER_TEMP/triage.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import os from 'node:os';
+          import {spawnSync} from 'node:child_process';
+          const tests=["tools/caption-language-spans-test.mjs","tools/cloud-login-bootstrap-test.mjs","tools/hotload-caption-runtime-test.mjs","tools/hotload-active-call-test.mjs","tools/microphone-feedback-test.mjs","tools/platform-screenshot-test.mjs","tools/earnings-overlay-tests.mjs","tools/installer-inventory-shape-test.mjs","tools/pipeline-hotkey-consistency-test.mjs","tools/call-caption-runtime-test.mjs","tools/call-export-runtime-test.mjs","tools/live-caption-core-test.mjs","tools/live-caption-bridge-tests.mjs","tools/live-reader-native-caption-regression-test.mjs","tools/live-caption-static-audit.mjs","tools/observability-static-audit.mjs","tools/bundled-lab-sample-test.mjs"];
+          const results=[];
+          for(const name of tests){
+            const result={test:name};
+            for(const rev of ['base','candidate']){
+              const root='/src/'+rev;
+              if(!fs.existsSync(path.join(root,name))){result[rev]={status:'ABSENT'};continue;}
+              const dir=fs.mkdtempSync(path.join(os.tmpdir(),'obs-'));
+              try{
+                fs.cpSync(root,dir,{recursive:true});
+                const r=spawnSync(process.execPath,[name],{cwd:dir,encoding:'utf8',timeout:15000,maxBuffer:1024*1024,env:{PATH:process.env.PATH,HOME:dir,GIT_TERMINAL_PROMPT:'0',CI:'true'}});
+                const error=(String(r.stderr||'')+'\n'+String(r.stdout||'')).replaceAll(dir,'<fixture>').replaceAll(root,'<source>');
+                const relevant=error.split('\n').filter(l=>/AssertionError|TypeError|ReferenceError|SyntaxError|ENOENT|Error:|actual:|expected:|operator:|\+ actual|- expected|^\+ |^- |at file:.*\.mjs:\d+:\d+/.test(l)).slice(0,14).map(l=>l.slice(0,250));
+                const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+                const match=error.match(new RegExp(escaped+':(\\d+):(\\d+)'));
+                const line=match?Number(match[1]):null;
+                const sourceLine=line?fs.readFileSync(path.join(root,name),'utf8').split('\n')[line-1]?.slice(0,400):null;
+                result[rev]={status:r.status===0?'PASS':r.error?.code==='ETIMEDOUT'?'TIMEOUT':'FAIL',exit:r.status,line,sourceLine,error:relevant};
+              }finally{fs.rmSync(dir,{recursive:true,force:true});}
+            }
+            results.push(result);
+          }
+          const counts={};for(const row of results){const k=row.base.status+'->'+row.candidate.status;counts[k]=(counts[k]||0)+1;}
+          console.log('AUDIT_TRIAGE='+JSON.stringify({base:'82f2286deaa6f2f025db0da0f6273069cfdb3f26',candidate:'05dad9819b7ad81a23aa1104bf491171ad88d140',productionData:false,network:'disabled',counts,results}));
+          EOF
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 2g -v "$RUNNER_TEMP/audit-compare:/src:ro" -v "$RUNNER_TEMP/triage.mjs:/triage.mjs:ro" node:22@sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844 node /triage.mjs
+          echo 'TRIAGE_ONLY; no product or native workflow mutation'
