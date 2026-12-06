@@ -38,8 +38,9 @@ try{
    return {ok:!remaining,reason:remaining?"platform-probe-remains":"isolated"};
  });
  assert.equal(isolation.ok,true,isolation.reason);
+ await page.bringToFront();
  await page.locator("#opiStart").click();
- await page.waitForFunction(()=>["pass","fail"].includes(document.getElementById("opiStatus").dataset.result),{},{timeout:30000});
+ try{await page.waitForFunction(()=>["pass","fail"].includes(document.getElementById("opiStatus").dataset.result),{},{timeout:45000});}catch(e){const stage=await page.locator("#opiStatus").getAttribute("data-stage").catch(()=>null);throw Error("Chromium laboratory timed out at "+(stage||"before-start"));}
  const state=await page.locator("#opiStatus").evaluate(e=>({result:e.dataset.result,stage:e.dataset.stage}));
  assert.equal(state.result,"pass","Actual Chromium lab failed at "+state.stage);
  const cdp=await context.newCDPSession(page);

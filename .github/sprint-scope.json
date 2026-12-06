@@ -1,31 +1,36 @@
 {
   "schemaVersion": 1,
-  "purpose": "Decouple observability ingestion and derived artifacts onto the observations data branch while keeping main PR-only for reviewed code and documentation.",
+  "purpose": "TRN-WHISPER-01: independent OPI Whisper candidate, three roles, isolated laboratory and verified package; preserve call, microphone and privacy controls.",
   "allowedPaths": [
     ".github/sprint-scope.json",
     ".github/workflows/extension-package.yml",
-    ".github/workflows/observability-audit.yml",
-    ".github/workflows/observability-build.yml",
-    ".github/workflows/observability-freshness.yml",
-    "docs/frentes/signal-interpreter/MAPA-VIVO.md",
-    "docs/frentes/signal-interpreter/REGISTRO-INCIDENCIAS.md",
-    "tools/observability-branch-config-test.mjs",
-    "tools/observability-model-context-access.mjs",
-    "tools/observability-relay-batch-test.mjs",
-    "tools/observability-relay/api/batch.js",
-    "tools/observability-relay/api/branch-config.mjs",
-    "tools/observability-relay/api/screenshot.js",
-    "tools/observability-screenshot-relay-test.mjs",
-    "tools/observability-static-audit.mjs"
+    ".github/workflows/tra-opi-candidate.yml",
+    "extension/live-caption-overlay.js",
+    "extension/tra-opi/capture.mjs",
+    "extension/tra-opi/engine.mjs",
+    "extension/tra-opi/pcm-worklet.js",
+    "extension/tra-opi/relay-client.mjs",
+    "extension/ui/lab.html",
+    "extension/ui/opi-lab.mjs",
+    "payload-sha256.json",
+    "tools/tra-opi/README.md",
+    "tools/tra-opi/browser-smoke.mjs",
+    "tools/tra-opi/engine.test.mjs",
+    "tools/tra-opi/groq-transport.mjs",
+    "tools/tra-opi/lab-static-test.mjs",
+    "tools/tra-opi/package-candidate.mjs",
+    "tools/tra-opi/relay-handler.mjs",
+    "tools/tra-opi/relay.test.mjs"
   ],
   "criticalPathAuthorization": {
     "approved": true,
     "paths": [
-      ".github/sprint-scope.json"
+      ".github/sprint-scope.json",
+      "extension/live-caption-overlay.js"
     ],
     "approver": "1interprete1",
-    "approvedAt": "2026-11-29T23:09:51.212Z",
-    "approvalReference": "Explicit operator authorization for INC-006 migration to a dedicated observations data branch with PR-only main.",
-    "reason": "The operator authorized completing the main protection prerequisite; this declaration authorizes only this PR's scope manifest and does not alter Scope Lock policy enforcement."
+    "approvedAt": "2026-12-06T20:12:11Z",
+    "approvalReference": "Interprete: «Considerate previamente autorizado para todo eso que necesitas», 2026-12-06; response to explicit request to modify critical Transcription paths preserving existing locks and requiring privacy evidence before real conversations.",
+    "reason": "Explicit operator authorization for the TRA scope declaration and existing lab-only overlay projection. This declaration covers only the exact changed critical files; does not authorize unverified processing of third-party data or weaken trusted CI."
   }
 }
