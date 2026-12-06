@@ -11,3 +11,8 @@ assert.ok(overlay.includes('caption.source !== "chrome-live-caption"'));
 assert.ok(!JSON.stringify(manifest.content_scripts).includes("tra-opi"));
 assert.ok(!manifest.content_security_policy.extension_pages.includes("api.groq.com"));
 console.log("TRA_LAB_WIRING=PASS; mock-only, live capture gate unchanged");
+
+// A hidden panel is not a cleared transcript; never rely on the visibility branch.
+assert.ok(overlay.includes("else clearOpiLabProjection()"));
+assert.ok(overlay.includes("if(transcript)transcript.replaceChildren()"));
+assert.ok(lab.includes("publishProjection=false")&&lab.includes("if(publishProjection)rt()?.setOpiLab"));

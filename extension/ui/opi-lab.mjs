@@ -24,10 +24,10 @@ async function guard(){
 async function run(){
  if(active)return;
  rt()?.setOpiLab?.(null);status.dataset.result="";status.dataset.stage="guard";status.dataset.reason="";start.disabled=true;nativeStart.disabled=true;clear.disabled=true;
- let ctx=null,cap=null,timer=null,allowed=true,policyListener=null,monitor=null,monitoring=true,checking=false,recheck=false;
+ let ctx=null,cap=null,timer=null,allowed=true,publishProjection=true,policyListener=null,monitor=null,monitoring=true,checking=false,recheck=false;
  const tracks=[],oscillators=[];
  const revoke=(reason)=>{if(!allowed)return;allowed=false;status.dataset.reason=reason;policyListener?.();cap?.stop("identity-lost");};
- const clearSession=()=>{revoke("operator-clear");cap?.clear();rt()?.setOpiLab?.(null);};
+ const clearSession=()=>{publishProjection=false;revoke("operator-clear");cap?.clear();rt()?.setOpiLab?.(null);};
  active={clear:clearSession};
  // Coalesce unrelated storage/telemetry updates. A positive call or platform-tab
  // event revokes immediately; uncertain state still fails closed on the bounded check.
@@ -57,11 +57,11 @@ async function run(){
    const policy=()=>allowed?{...binding,callActive:true,captureAuthorized:true,providerAuthorized:true,microphoneAllowed:true,trackIds:Object.fromEntries(sources.map(s=>[s.id,s.track.id])),participantRoles:{client:ROLE.client,lep:ROLE.lep}}:null;
    // All authorizations and responses are fixtures, restricted to this test page.
    const send=async(w,{signal})=>{if(!allowed||signal.aborted)throw Error("cancelled");validateWav(w.wav);return {sessionId:w.sessionId,source:w.source,sequence:w.sequence,model:PROFILE.model,segments:w.sequence===1?[{startMs:w.startMs,endMs:Math.min(w.endMs,w.startMs+500),text:texts[w.source],language:w.source==="mic"?"es":"en"}]:[]};};
-   status.dataset.stage="capture-start";cap=await startOpiCapture({binding,sources,getPolicy:policy,subscribePolicy:fn=>{policyListener=fn;return()=>{policyListener=null;};},send,workletUrl:chrome.runtime.getURL("extension/tra-opi/pcm-worklet.js"),onChange:s=>{rt()?.setOpiLab?.(s,cap?.assignRole);}});
+   status.dataset.stage="capture-start";cap=await startOpiCapture({binding,sources,getPolicy:policy,subscribePolicy:fn=>{policyListener=fn;return()=>{policyListener=null;};},send,workletUrl:chrome.runtime.getURL("extension/tra-opi/pcm-worklet.js"),onChange:s=>{if(publishProjection)rt()?.setOpiLab?.(s,cap?.assignRole);}});
    status.dataset.stage="capture-running";say("Prueba sintética activa. Tres pistas generadas localmente; no se envía audio.");
    await new Promise(resolve=>{timer=setTimeout(resolve,7200);});
    const finalGuard=await guard();if(!finalGuard.ok)revoke(finalGuard.reason);if(!allowed)throw Error("isolated-lab-required");
-   status.dataset.stage="capture-finish";const result=await cap.finish();rt()?.setOpiLab?.(result,cap.assignRole);
+   status.dataset.stage="capture-finish";const result=await cap.finish();if(publishProjection)rt()?.setOpiLab?.(result,cap.assignRole);
    const expected=[ROLE.client,ROLE.lep,ROLE.interpreter],roles=new Set(result.rows.map(x=>x.role));
    const pass=expected.every(x=>roles.has(x))&&result.rows.length===3&&result.gaps.length===0;
    say(pass?"PASS · tres roles y ruta PCM de laboratorio. Whisper simulado; no certifica llamadas.":"FAIL · prueba de integración sintética incompleta.");

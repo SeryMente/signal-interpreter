@@ -29,9 +29,20 @@
   globalThis.__SIGNAL_CAPTION_OVERLAY_RUNTIME__ = runtimeApi;
   if(isLabPage) runtimeApi.setOpiLab=function(snapshot,assign){
     if(runtimeDisposed)return false;
-    opiLab=snapshot?{snapshot:snapshot,assign:assign}:null;
+    if(snapshot)opiLab={snapshot:snapshot,assign:assign};
+    else clearOpiLabProjection();
     render(true);return true;
   };
+  // Removing the projection must erase its DOM even if render() will hide the
+  // panel early because the laboratory is no longer active.
+  function clearOpiLabProjection(){
+    if(!isLabPage||!opiLab)return;
+    opiLab=null;
+    if(root){
+      var transcript=root.querySelector(".transcript");
+      if(transcript)transcript.replaceChildren();
+    }
+  }
   function listen(target, type, listener, options) {
     target.addEventListener(type, listener, options);
     runtimeEventBindings.push([target, type, listener, options]);
@@ -1268,7 +1279,7 @@
         : (message.active === true || (message.captionFresh == null && message.visible === true));
       if (host) render(true);
     } else if (message.type === "SIGNAL_CAPTION_SESSION_RESET") {
-      if(isLabPage)opiLab=null;
+      if(isLabPage)clearOpiLabProjection();
       rows = [];
       active = false;
       sessionEnded = false;
