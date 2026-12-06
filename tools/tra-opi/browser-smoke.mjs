@@ -17,6 +17,27 @@ try{
  await page.goto("chrome-extension://"+id+"/extension/ui/lab.html");
  await page.locator("#opiStart").waitFor();
  await page.waitForFunction(async()=>{try{const r=await chrome.runtime.sendMessage({type:"SIGNAL_LAB_CONTEXT"});return r?.ok===true&&r.active!==true;}catch{return false;}},{},{timeout:15000});
+ // This disposable profile starts MSI's normal login bootstrap on installation.
+ // Use the existing laboratory lock, never disable the product isolation guard.
+ await page.evaluate(()=>chrome.storage.local.set({signalLabLock:true}));
+ await page.waitForFunction(async()=>{
+   const s=await chrome.storage.local.get("signalCloudLoginBootstrap");
+   return s.signalCloudLoginBootstrap?.state!=="checking";
+ },{},{timeout:20000});
+ const isolation=await page.evaluate(async()=>{
+   const stored=await chrome.storage.local.get("effectifState");
+   if(stored.effectifState?.callId)return {ok:false,reason:"call-state-present"};
+   const tabs=await chrome.tabs.query({});
+   const platform=t=>[t.url,t.pendingUrl].some(u=>/^https:\/\/app\.cloudinterpreter\.com(?:\/|$)/i.test(u||""));
+   const signin=t=>[t.url,t.pendingUrl].filter(u=>/^https:\/\/app\.cloudinterpreter\.com(?:\/|$)/i.test(u||"")).every(u=>/^https:\/\/app\.cloudinterpreter\.com\/auth\/signin(?:[?#].*)?$/i.test(u));
+   const matches=tabs.filter(platform);
+   if(matches.some(t=>!signin(t)))return {ok:false,reason:"unexpected-platform-tab"};
+   // Only the bootstrap's login probe in this ephemeral CI profile.
+   if(matches.length)await chrome.tabs.remove(matches.map(t=>t.id));
+   const remaining=(await chrome.tabs.query({})).some(platform);
+   return {ok:!remaining,reason:remaining?"platform-probe-remains":"isolated"};
+ });
+ assert.equal(isolation.ok,true,isolation.reason);
  await page.locator("#opiStart").click();
  await page.waitForFunction(()=>["pass","fail"].includes(document.getElementById("opiStatus").dataset.result),{},{timeout:30000});
  const state=await page.locator("#opiStatus").evaluate(e=>({result:e.dataset.result,stage:e.dataset.stage}));
