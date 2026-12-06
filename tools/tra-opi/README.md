@@ -1,0 +1,7 @@
+# Isolated OPI candidate — TRN-WHISPER-01
+This code is intentionally outside the installable extension; no new product permissions, actual capture, secrets, deployment or package change. Independent MSI implementation, no Khora code or service dependency. Implements the ratified initial profile and public historical MSI component behavior, with mock-only tests and a read-only GitHub Actions workflow. 
+- engine.mjs: bounded lanes, session binding, cancellation, literal chronological dialogue and manual role confirmation; accepts verified remote track/speaker attribution from a trusted adapter.
+- pcm-worklet.js: silent derivative PCM16/16 kHz worklet, 6.5/0.5 s windows, tail flush; requires a distinct 16 kHz context and common frame clock.
+- groq-transport.mjs: server-side, injected authorization and credential supplier; cannot be used until privacy, permission and quota are established. No deployment or key included.
+- engine.test.mjs: deterministic synthetic structural/contract tests, not actual speech-recognition accuracy or browser/acoustic tests.
+Missing: verified browser track binding and production lifecycle/overlay integration, actual session diarization for mixed remote audio, secure provider deployment, authorization and real acoustic acceptance. Unverified speakers remain POR IDENTIFICAR. Do not use a language or fictional speaker classifier. Scope Lock remains unchanged; candidate cannot merge under current Observability scope. No new production feature surface or storage.

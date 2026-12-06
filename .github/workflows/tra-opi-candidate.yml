@@ -1,0 +1,19 @@
+name: TRA OPI isolated candidate
+on:
+  push:
+    branches: ['tra/whisper-opi-v1-candidate']
+    paths:
+      - 'tools/tra-opi/**'
+      - '.github/workflows/tra-opi-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tools/tra-opi/engine.test.mjs
