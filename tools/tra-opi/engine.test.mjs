@@ -137,3 +137,17 @@ test("private queued WAV copy is wiped on success without altering caller buffer
  assert.equal((await s.enqueue(w)).ok,true);
  assert.ok(new Uint8Array(copy).every(x=>x===0));assert.equal(new Uint8Array(w.wav)[100],42);
 });
+
+test("capture startup is bounded and fails closed on a suspended worklet or audio context",async()=>{
+ class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";this.stops=0;}stop(){this.stops++;}}
+ const mic=new Track("M"),remote=new Track("R");const p={...good(),trackIds:{mic:"M",remote:"R"}};
+ for(const stage of ["worklet-module","audio-resume"]){
+   let ctx,unsubscribed=false,sends=0;
+   const forever=()=>new Promise(()=>{});
+   class AC{constructor(opts){ctx=this;assert.deepEqual(opts.sinkId,{type:"none"});this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:stage==="worklet-module"?forever:async()=>{}};}resume(){return stage==="audio-resume"?forever():Promise.resolve();}createMediaStreamSource(){return {connect(){},disconnect(){}};}createGain(){return {gain:{value:1},connect(){},disconnect(){}};}async close(){this.closed=true;}}
+   class WN{constructor(){this.port={postMessage(){}};}connect(){}disconnect(){}}
+   await assert.rejects(()=>startOpiCapture({binding,sources:[{...sources[0],track:mic},{...sources[1],track:remote}],getPolicy:()=>p,subscribePolicy:()=>()=>{unsubscribed=true;},send:async()=>{sends++;},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{},startupTimeoutMs:10}),e=>e.message==="capture-permission"&&e.stage===stage);
+   assert.equal(ctx.closed,true);assert.equal(unsubscribed,true);assert.equal(sends,0);
+ }
+ assert.equal(mic.stops+remote.stops,0);
+});

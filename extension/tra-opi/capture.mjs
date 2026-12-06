@@ -3,7 +3,7 @@
 import {createOpiSession} from "./engine.mjs";
 
 export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy,send,onChange,workletUrl,
-  AudioContextImpl=globalThis.AudioContext,AudioWorkletNodeImpl=globalThis.AudioWorkletNode,MediaStreamImpl=globalThis.MediaStream}){
+  AudioContextImpl=globalThis.AudioContext,AudioWorkletNodeImpl=globalThis.AudioWorkletNode,MediaStreamImpl=globalThis.MediaStream,startupTimeoutMs=5000}){
   if(!Array.isArray(sources)||!binding?.explicitStart||typeof getPolicy!=="function"||typeof subscribePolicy!=="function"||!workletUrl)throw Error("capture-permission");
   const input=sources.map(s=>({...s})),nodes=new Map(),seq=new Map(input.map(s=>[s.id,0]));
   if(new Set(input.map(s=>s.track?.id)).size!==input.length)throw Error("capture-permission");
@@ -18,6 +18,12 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   const session=createOpiSession({binding,sources:input.map(({track,...s})=>s),getPolicy:read,send,onChange:s=>{if(s.state==="stopped")cleanup();onChange?.(s);}});
   let ctx=null,unsub=null,watch=null,closed=false,started=false,finishing=false,finishPromise=null,startStage="track-listeners",attachFailed=false;
   const trackEnded=()=>stop("identity-lost");
+  const startupDeadline=Math.max(1,Math.min(10000,Number(startupTimeoutMs)||5000));
+  async function boundedStart(promise){
+    let timer;
+    try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("startup-timeout")),startupDeadline);})]);}
+    finally{clearTimeout(timer);}
+  }
   const clock=()=>Math.max(0,Math.round((ctx?.currentTime||0)*1000));
   function detach(id,recordTail=true){
     const lane=nodes.get(id);if(!lane)return;
@@ -95,11 +101,13 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     for(const s of input)s.track.addEventListener("ended",trackEnded);
     startStage="policy-subscription";unsub=subscribePolicy(refresh);if(typeof unsub!=="function")throw Error("policy subscription required");
     if(closed){try{unsub();}catch{}throw Error("capture revoked");}
-    startStage="audio-context";ctx=new AudioContextImpl({sampleRate:16000,latencyHint:"interactive"});
+    // Chrome >=116: an independent silent sink has a render clock even without a physical output device.
+    // The zero-gain barrier remains in place and no call track or output is modified.
+    startStage="audio-context";ctx=new AudioContextImpl({sampleRate:16000,latencyHint:"interactive",sinkId:{type:"none"}});
     if(ctx.sampleRate!==16000)throw Error("16 kHz unavailable");
-    startStage="audio-resume";await ctx.resume();if(!refresh())throw Error("capture revoked");
-    startStage="worklet-module";await ctx.audioWorklet.addModule(workletUrl);if(!refresh())throw Error("capture revoked");
+    startStage="worklet-module";await boundedStart(ctx.audioWorklet.addModule(workletUrl));if(!refresh())throw Error("capture revoked");
     startStage="attach-tracks";started=true;if(!refresh())throw Error("capture revoked");
+    startStage="audio-resume";await boundedStart(ctx.resume());if(!refresh())throw Error("capture revoked");
     watch=setInterval(refresh,250);
     return Object.freeze({stop,finish,assignRole:session.assignRole,snapshot:session.snapshot,waitForIdle:session.waitForIdle,clear:()=>{stop();session.clear();}});
   }catch{stop("capture-permission");throw Object.assign(Error("capture-permission"),{stage:attachFailed?"attach-tracks":startStage});}

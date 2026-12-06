@@ -21,7 +21,7 @@ async function run(){
  chrome.tabs.onUpdated.addListener(tabsChanged);chrome.tabs.onCreated.addListener(tabsChanged);chrome.storage.onChanged.addListener(tabsChanged);
  try{
    if(!await guard())throw Error("isolated-lab-required");
-   status.dataset.stage="generator-context";ctx=new AudioContext({sampleRate:16000});await ctx.resume();
+   status.dataset.stage="generator-context";ctx=new AudioContext({sampleRate:16000,sinkId:{type:"none"}});let resumeDeadline;try{await Promise.race([ctx.resume(),new Promise((_,reject)=>{resumeDeadline=setTimeout(()=>reject(Error("generator-startup-timeout")),5000);})]);}finally{clearTimeout(resumeDeadline);}
    status.dataset.stage="tab-identity";const tab=await chrome.tabs.getCurrent();if(!Number.isInteger(tab?.id))throw Error("lab-tab-required");
    const binding={sessionId:crypto.randomUUID(),callId:"synthetic-opi",tabId:tab.id,explicitStart:true};
    const descriptions=[{id:"client",kind:"remote",role:ROLE.client,verified:true,hz:330},{id:"lep",kind:"remote",role:ROLE.lep,verified:true,hz:440},{id:"mic",kind:"microphone",role:ROLE.interpreter,hz:550}];
