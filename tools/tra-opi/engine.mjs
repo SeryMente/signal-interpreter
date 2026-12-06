@@ -146,6 +146,7 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
     assignments.set(row.speakerId?row.source+":"+row.speakerId:id,role);notify();return true;
   }
   function check(){if(state!=="active")return false;for(const l of lanes.values())if(l.source.kind==="remote")try{checkPolicy(l);}catch{return false;}return true;}
+  function reportTail(source,startMs,endMs){if(!lanes.has(source)||!integer(startMs)||!integer(endMs)||startMs<0||endMs<=startMs)return false;gap({source,sequence:null,startMs,endMs},"tail-not-transcribed");return true;}
   function clear(){stop("cancelled");rows.clear();assignments.clear();gaps.length=0;notify();}
-  return Object.freeze({enqueue,assignRole,check,stop,clear,snapshot,waitForIdle:()=>Promise.all([...lanes.values()].map(l=>l.queue))});
+  return Object.freeze({enqueue,assignRole,check,stop,clear,reportTail,snapshot,waitForIdle:()=>Promise.all([...lanes.values()].map(l=>l.queue))});
 }

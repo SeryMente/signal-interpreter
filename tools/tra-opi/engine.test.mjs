@@ -93,17 +93,28 @@ test("browser handoff checks track identities, does not capture muted mic, detac
  let p={...good(),microphoneAllowed:false,trackIds:{mic:"M",remote:"R"}},listener,context,created=[];
  class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";this.stops=0;}stop(){this.stops++;}}
  const mic=new Track("M"),remote=new Track("R");
- class AC{constructor(){context=this;this.sampleRate=16000;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(stream){return {stream,connect(){},disconnect(){this.disconnected=true;}};}async close(){this.closed=true;}}
+ class AC{constructor(){context=this;this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(stream){return {stream,connect(){},disconnect(){this.disconnected=true;}};}createGain(){return {gain:{value:1},connect(){},disconnect(){}};}async close(){this.closed=true;}}
  class WN{constructor(_,__,opts){this.id=opts.processorOptions.source;this.port={postMessage:m=>{this.last=m;}};created.push(this);}connect(){}disconnect(){this.disconnected=true;}}
  class MS{constructor(tracks){this.tracks=tracks;}}
  const options={binding,sources:[{...sources[0],track:mic},{...sources[1],track:remote}],getPolicy:()=>p,subscribePolicy:f=>{listener=f;return()=>{listener=null;}},send:async w=>response(w),workletUrl:"test-worklet.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:MS};
  const cap=await startOpiCapture(options);assert.deepEqual(created.map(x=>x.id),["remote"]);
  p={...p,microphoneAllowed:true};listener();assert.deepEqual(created.map(x=>x.id),["remote","mic"]);
  const micNode=created[1];p={...p,microphoneAllowed:false};listener();assert.equal(micNode.disconnected,true);assert.equal(micNode.last.type,"abort");
- p={...p,tabId:99};listener();assert.equal(context.closed,true);assert.equal(remote.stops+mic.stops,0);assert.equal(cap.snapshot().state,"stopped");
+ context.currentTime=2;p={...p,tabId:99};listener();assert.equal(context.closed,true);assert.equal(remote.stops+mic.stops,0);assert.equal(cap.snapshot().state,"stopped");assert.ok(cap.snapshot().gaps.some(g=>g.code==="tail-not-transcribed"));
  p={...good(),trackIds:{mic:"WRONG",remote:"R"}};await assert.rejects(()=>startOpiCapture(options),/capture-permission/);
+ p={...good(),trackIds:{mic:"M",remote:"R"}};await assert.rejects(()=>startOpiCapture({...options,sources:[options.sources[0],{...options.sources[1],role:ROLE.client,verified:true}]}),/capture-permission/);
 });
 test("provider cannot silently return incomplete text",async()=>{
  const tx=createGroqTransport({getCredential:async()=>"synthetic-secret",authorize:async()=>({captureAuthorized:true,providerAuthorized:true,zeroDataRetention:true,quotaConfirmed:true}),fetchImpl:async()=>new Response(JSON.stringify({text:"No, 5 mg.",segments:[{start:0,end:.4,text:"5 mg."}]}),{status:200})});
  await assert.rejects(()=>tx(window("remote")),e=>e.code==="provider-response");
+});
+
+test("operator finish flushes only while authorized and does not stop original tracks",async()=>{
+ let p={...good(),trackIds:{mic:"M",remote:"R"}},nodes=[],sourceNodes=[],gainNodes=[],sent=0,ended=0,ctx;
+ class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";}stop(){ended++;}}
+ class AC{constructor(){ctx=this;this.sampleRate=16000;this.currentTime=2;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(){const n={connect(){},disconnect(){this.disconnected=true;}};sourceNodes.push(n);return n;}createGain(){const n={gain:{value:1},connect(){},disconnect(){}};gainNodes.push(n);return n;}async close(){this.closed=true;}}
+ class WN{constructor(_,__,opts){this.id=opts.processorOptions.source;this.port={postMessage:m=>{if(m.type==="flush")queueMicrotask(()=>{this.port.onmessage?.({data:{type:"window",startMs:0,endMs:2000,wav:audio()}});this.port.onmessage?.({data:{type:"flushed"}});});}};nodes.push(this);}connect(){}disconnect(){}}
+ const cap=await startOpiCapture({binding,sources:[{...sources[0],track:new Track("M")},{...sources[1],track:new Track("R")}],getPolicy:()=>p,subscribePolicy:()=>()=>{},send:async w=>{sent++;return response(w);},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{}});
+ assert.ok(gainNodes.every(n=>n.gain.value===0));const final=await cap.finish();
+ assert.equal(sent,2);assert.equal(final.rows.length,2);assert.equal(final.stopReason,"operator-stop");assert.equal(final.gaps.length,0);assert.equal(ended,0);assert.equal(ctx.closed,true);assert.ok(sourceNodes.every(n=>n.disconnected));
 });

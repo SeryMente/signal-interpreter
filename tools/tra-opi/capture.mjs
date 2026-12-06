@@ -6,48 +6,55 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   AudioContextImpl=globalThis.AudioContext,AudioWorkletNodeImpl=globalThis.AudioWorkletNode,MediaStreamImpl=globalThis.MediaStream}){
   if(!Array.isArray(sources)||!binding?.explicitStart||typeof getPolicy!=="function"||typeof subscribePolicy!=="function"||!workletUrl)throw Error("capture-permission");
   const input=sources.map(s=>({...s})),nodes=new Map(),seq=new Map(input.map(s=>[s.id,0]));
+  if(new Set(input.map(s=>s.track?.id)).size!==input.length)throw Error("capture-permission");
   const read=()=>{
     const p=getPolicy();
     if(!p||p.callId!==binding.callId||p.tabId!==binding.tabId||p.sessionId!==binding.sessionId||p.callActive!==true||p.captureAuthorized!==true||p.providerAuthorized!==true)return null;
-    if(!input.every(s=>s.track?.kind==="audio"&&s.track.readyState==="live"&&typeof s.track.id==="string"&&p.trackIds?.[s.id]===s.track.id))return null;
+    if(!input.every(s=>s.track?.kind==="audio"&&s.track.readyState==="live"&&typeof s.track.id==="string"&&p.trackIds?.[s.id]===s.track.id&&(s.kind!=="remote"||s.role==null||p.participantRoles?.[s.id]===s.role)))return null;
     return p;
   };
   if(!read())throw Error("capture-permission");
   binding=Object.freeze({...binding});
   const session=createOpiSession({binding,sources:input.map(({track,...s})=>s),getPolicy:read,send,onChange:s=>{if(s.state==="stopped")cleanup();onChange?.(s);}});
-  let ctx=null,unsub=null,watch=null,closed=false,started=false;
+  let ctx=null,unsub=null,watch=null,closed=false,started=false,finishing=false,finishPromise=null;
   const trackEnded=()=>stop("identity-lost");
-  function detach(id){
+  const clock=()=>Math.max(0,Math.round((ctx?.currentTime||0)*1000));
+  function detach(id,recordTail=true){
     const lane=nodes.get(id);if(!lane)return;
     nodes.delete(id);lane.work.port.onmessage=null;
+    if(recordTail&&!lane.flushed)session.reportTail(id,lane.lastEnd,Math.max(lane.lastEnd,lane.cutoff??clock()));
+    lane.resolveFlush?.(false);
     try{lane.work.port.postMessage({type:"abort"});}catch{}
     try{lane.source.disconnect();}catch{}
     try{lane.work.disconnect();}catch{}
+    try{lane.silent.disconnect();}catch{}
   }
   function cleanup(){
     if(closed)return;closed=true;
     if(watch!==null)clearInterval(watch);
     try{unsub?.();}catch{}
     for(const s of input){s.track.removeEventListener("ended",trackEnded);detach(s.id);}
-    if(ctx)Promise.resolve(ctx.close()).catch(()=>{});
+    if(ctx)try{Promise.resolve(ctx.close()).catch(()=>{});}catch{}
   }
   function stop(reason="cancelled"){session.stop(reason);cleanup();}
   function attach(s){
     if(nodes.has(s.id))return;
     const work=new AudioWorkletNodeImpl(ctx,"msi-opi-pcm-window",{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],processorOptions:{source:s.id,originFrame:0}});
     const source=ctx.createMediaStreamSource(new MediaStreamImpl([s.track]));
-    const lane={source,work};
+    const silent=ctx.createGain();silent.gain.value=0;
+    const lane={source,work,silent,lastEnd:clock(),flushed:false,cutoff:null,resolveFlush:null};
     nodes.set(s.id,lane);
     work.port.onmessage=({data})=>{
       if(closed||nodes.get(s.id)!==lane)return;
       if(data?.type==="error"){stop("identity-lost");return;}
+      if(data?.type==="flushed"){lane.flushed=true;lane.resolveFlush?.(true);return;}
       if(data?.type!=="window")return;
       if(!refresh()||nodes.get(s.id)!==lane)return;
-      const sequence=seq.get(s.id)+1;seq.set(s.id,sequence);
+      const sequence=seq.get(s.id)+1;seq.set(s.id,sequence);lane.lastEnd=Math.max(lane.lastEnd,Number(data.endMs)||0);
       void session.enqueue({...binding,source:s.id,sequence,startMs:data.startMs,endMs:data.endMs,wav:data.wav});
     };
-    try{source.connect(work);work.connect(ctx.destination);}catch(e){detach(s.id);throw e;}
-    // The registered processor writes zeros to every output, and the original track is never changed.
+    try{source.connect(work);work.connect(silent);silent.connect(ctx.destination);}catch(e){detach(s.id);throw e;}
+    // Independent zero-gain safety barrier; no change to the original call output.
   }
   function refresh(){
     if(closed)return false;
@@ -55,20 +62,45 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     if(!p||!session.check()){stop("identity-lost");return false;}
     if(!started)return true;
     try{
-      for(const s of input){if(s.kind==="microphone"&&p.microphoneAllowed!==true)detach(s.id);else attach(s);}
+      for(const s of input){if(s.kind==="microphone"&&p.microphoneAllowed!==true)detach(s.id);else if(!finishing)attach(s);}
       return true;
     }catch{stop("capture-permission");return false;}
+  }
+  function finish(){
+    if(finishPromise)return finishPromise;
+    if(!refresh())return Promise.resolve(session.snapshot());
+    finishing=true;
+    finishPromise=(async()=>{
+      let timer;
+      const cutoff=clock();
+      const flushes=[...nodes.entries()].map(([id,lane])=>{
+        lane.cutoff=cutoff;
+        try{lane.source.disconnect();}catch{}
+        return new Promise(resolve=>{lane.resolveFlush=resolve;try{lane.work.port.postMessage({type:"flush"});}catch{resolve(false);}});
+      });
+      try{
+        await Promise.race([Promise.all(flushes),new Promise(resolve=>{timer=setTimeout(resolve,750);})]);
+        clearTimeout(timer);
+        for(const id of [...nodes.keys()])detach(id);
+        if(!closed&&refresh()){
+          await Promise.race([session.waitForIdle(),new Promise(resolve=>{timer=setTimeout(resolve,30000);})]);
+          clearTimeout(timer);
+        }
+      }finally{clearTimeout(timer);stop("operator-stop");}
+      await session.waitForIdle();return session.snapshot();
+    })();
+    return finishPromise;
   }
   try{
     for(const s of input)s.track.addEventListener("ended",trackEnded);
     unsub=subscribePolicy(refresh);if(typeof unsub!=="function")throw Error("policy subscription required");
-    if(closed)throw Error("capture revoked");
+    if(closed){try{unsub();}catch{}throw Error("capture revoked");}
     ctx=new AudioContextImpl({sampleRate:16000,latencyHint:"interactive"});
     if(ctx.sampleRate!==16000)throw Error("16 kHz unavailable");
     await ctx.resume();if(!refresh())throw Error("capture revoked");
     await ctx.audioWorklet.addModule(workletUrl);if(!refresh())throw Error("capture revoked");
     started=true;if(!refresh())throw Error("capture revoked");
     watch=setInterval(refresh,250);
-    return Object.freeze({stop,assignRole:session.assignRole,snapshot:session.snapshot,waitForIdle:session.waitForIdle,clear:()=>{session.clear();cleanup();}});
+    return Object.freeze({stop,finish,assignRole:session.assignRole,snapshot:session.snapshot,waitForIdle:session.waitForIdle,clear:()=>{stop();session.clear();}});
   }catch{stop("capture-permission");throw Error("capture-permission");}
 }
