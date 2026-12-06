@@ -8,7 +8,13 @@ assert.ok(!/\b(getUserMedia|tabCapture|fetch|XMLHttpRequest)\s*\(/.test(lab));
 assert.ok(lab.includes("effectifState?.callId")&&lab.includes("native.active!==true"));
 assert.ok(overlay.includes("if(isLabPage) runtimeApi.setOpiLab"));
 assert.ok(overlay.includes('caption.source !== "chrome-live-caption"'));
-assert.ok(!JSON.stringify(manifest.content_scripts).includes("tra-opi"));
+const opiScripts=manifest.content_scripts.flatMap(entry=>entry.js.filter(p=>p.includes("/tra-opi/")).map(p=>({p,entry})));
+assert.equal(opiScripts.length,1,"only the read-only identity module may be a content script");
+assert.equal(opiScripts[0].p,"extension/tra-opi/source-context.js");
+assert.deepEqual(opiScripts[0].entry.matches,["https://app.cloudinterpreter.com/*"]);
+assert.equal(opiScripts[0].entry.world,"ISOLATED");
+assert.ok(opiScripts[0].entry.all_frames!==true);
+assert.ok(!/\b(getUserMedia|captureStream|tabCapture|fetch|replaceTrack)\s*\(/.test(read(opiScripts[0].p)));
 assert.ok(!manifest.content_security_policy.extension_pages.includes("api.groq.com"));
 console.log("TRA_LAB_WIRING=PASS; mock-only, live capture gate unchanged");
 

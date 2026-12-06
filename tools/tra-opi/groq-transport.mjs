@@ -3,6 +3,15 @@
 import { PROFILE, validateWav } from "../../extension/tra-opi/engine.mjs";
 import { windowMetadata, readBounded } from "../../extension/tra-opi/relay-client.mjs";
 const error=(code,retryAfterMs)=>Object.assign(new Error(code),{code,retryAfterMs});
+// A trusted server authorization must attest the exact current binding, not
+// merely return a generic approval boolean. Expiry is checked on every use.
+export function permitAllows(permit,meta,now=Date.now()){
+  const b=permit?.binding;
+  return !!(permit&&b&&permit.captureAuthorized===true&&permit.providerAuthorized===true&&
+    permit.processingAuthorized===true&&permit.zeroDataRetention===true&&permit.quotaConfirmed===true&&
+    Number.isFinite(permit.expiresAt)&&permit.expiresAt>now&&
+    b.sessionId===meta.sessionId&&b.callId===meta.callId&&b.tabId===meta.tabId&&b.source===meta.source&&b.sequence===meta.sequence&&b.startMs===meta.startMs&&b.endMs===meta.endMs);
+}
 export function createGroqTransport({getCredential,authorize,fetchImpl=globalThis.fetch}){
   if(typeof getCredential!=="function"||typeof authorize!=="function"||typeof fetchImpl!=="function")throw new Error("secure transport prerequisites required");
   return async (w,{signal}={})=>{
@@ -12,7 +21,7 @@ export function createGroqTransport({getCredential,authorize,fetchImpl=globalThi
       if(signal?.aborted)throw error("cancelled");
       let permit;try{permit=await authorize(meta);}catch{throw error("capture-permission");}
       if(signal?.aborted)throw error("cancelled");
-      if(!permit||permit.captureAuthorized!==true||permit.providerAuthorized!==true||permit.zeroDataRetention!==true||permit.quotaConfirmed!==true)throw error("capture-permission");
+      if(!permitAllows(permit,meta))throw error("capture-permission");
     }
     await check();
     let key;try{key=await getCredential();}catch{throw error("provider-rejected");}
@@ -45,6 +54,7 @@ export function createGroqTransport({getCredential,authorize,fetchImpl=globalThi
     }
     const normalized=x=>x.trim().replace(/\s+/g," ");
     if(normalized(data.text)!==normalized(segments.map(s=>s.text).join(" ")))throw error("provider-response");
+    await check(); // Revocation after provider I/O must also suppress the response.
     return {sessionId:w.sessionId,source:w.source,sequence:w.sequence,model:PROFILE.model,segments};
   };
 }

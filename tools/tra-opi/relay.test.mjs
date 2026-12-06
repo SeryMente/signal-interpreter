@@ -6,7 +6,7 @@ import {startAuthorizedOpiCapture} from "../../extension/tra-opi/capture.mjs";
 import {createOpiRelayHandler} from "./relay-handler.mjs";
 const origin="chrome-extension://ldpbjhobnfgmhdoehehdmnbhhjckebmj", endpoint="https://relay.invalid/opi";
 const token="synthetic_session_token_only",binding={sessionId:"test-session",callId:"test-call",tabId:9,explicitStart:true};
-const permit={captureAuthorized:true,providerAuthorized:true,zeroDataRetention:true,quotaConfirmed:true};
+const permit={captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,zeroDataRetention:true,quotaConfirmed:true};
 function window(source="remote",extra={}){
  const wav=new ArrayBuffer(WAV_BYTES),v=new DataView(wav),tag=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
  tag(0,"RIFF");v.setUint32(4,WAV_BYTES-8,true);tag(8,"WAVE");tag(12,"fmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);tag(36,"data");v.setUint32(40,WAV_BYTES-44,true);
@@ -15,9 +15,9 @@ function window(source="remote",extra={}){
 function pair(options={}){
  let requests=0,secretReads=0,permitReads=0,valid=true;
  const handler=createOpiRelayHandler({allowedOrigin:origin,
-   authorizeSession:async({token:t,binding:b})=>{permitReads++;return valid&&t===token&&b.sessionId===binding.sessionId&&b.callId===binding.callId&&b.tabId===binding.tabId&&["mic","remote"].includes(b.source)?permit:null;},
+   authorizeSession:async({token:t,binding:b})=>{permitReads++;return valid&&t===token&&b.sessionId===binding.sessionId&&b.callId===binding.callId&&b.tabId===binding.tabId&&["mic","remote"].includes(b.source)?{...permit,binding:{...b,...options.bindingOverride},expiresAt:Date.now()+(options.expired?-1:60000),...options.permitOverride}:null;},
    getCredential:async()=>{secretReads++;if(options.revokeOnKey)valid=false;return "mock_provider_secret";},
-   fetchImpl:async(url,init)=>{requests++;assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");assert.equal(init.headers.Authorization,"Bearer mock_provider_secret");assert.equal(init.body.get("model"),PROFILE.model);assert.equal(init.body.get("file").size,WAV_BYTES);return new Response(JSON.stringify({text:"No, 5 mg.",language:"en",segments:[{start:0,end:.4,text:"No, 5 mg."}]}));}
+   fetchImpl:async(url,init)=>{requests++;if(options.revokeOnResponse)valid=false;assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");assert.equal(init.headers.Authorization,"Bearer mock_provider_secret");assert.equal(init.body.get("model"),PROFILE.model);assert.equal(init.body.get("file").size,WAV_BYTES);return new Response(JSON.stringify({text:"No, 5 mg.",language:"en",segments:[{start:0,end:.4,text:"No, 5 mg."}]}));}
  });
  const client=createRelayClient({endpoint,getSessionToken:async()=>options.token??token,fetchImpl:async(url,init)=>{
    assert.equal(url,endpoint);assert.notEqual(init.headers.Authorization,"Bearer mock_provider_secret");
@@ -84,4 +84,16 @@ test("revoked permit during token issuance prevents relay I/O",async()=>{
  await cap.waitForIdle();
  assert.equal(network,0);assert.equal(counts().requests,0);assert.equal(cap.snapshot().rows.length,0);
  cap.stop();assert.equal(ctx.closed,true);
+});
+
+test("server independently denies missing processing authority, expired and mismatched exact window permits before audio provider",async()=>{
+ for(const opts of [{permitOverride:{processingAuthorized:false}},{permitOverride:{processingAuthorized:undefined}},{expired:true},{bindingOverride:{callId:"other"}},{bindingOverride:{source:"other"}},{bindingOverride:{sequence:2}},{bindingOverride:{endMs:1}}]){
+   const {client,counts}=pair(opts);await assert.rejects(()=>client(window()),e=>e.code==="capture-permission");
+   assert.equal(counts().requests,0);assert.equal(counts().secretReads,0);
+ }
+});
+test("server suppresses transcription if permission is revoked during provider response",async()=>{
+ const {client,counts}=pair({revokeOnResponse:true});
+ await assert.rejects(()=>client(window()),e=>e.code==="capture-permission");
+ assert.equal(counts().requests,1);assert.equal(counts().secretReads,1);
 });

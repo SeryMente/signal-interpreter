@@ -1,5 +1,5 @@
 // Server-side HTTP boundary. No route registration, deployment, default allow or credential.
-import {createGroqTransport} from "./groq-transport.mjs";
+import {createGroqTransport,permitAllows} from "./groq-transport.mjs";
 import {windowMetadata,sessionTokenValid,WAV_BYTES,readBounded} from "../../extension/tra-opi/relay-client.mjs";
 import {validateWav} from "../../extension/tra-opi/engine.mjs";
 export function createOpiRelayHandler({allowedOrigin,authorizeSession,getCredential,fetchImpl=globalThis.fetch}){
@@ -25,7 +25,7 @@ export function createOpiRelayHandler({allowedOrigin,authorizeSession,getCredent
     const authorize=async m=>authorizeSession({token,binding:m,signal:request.signal});
     try{
       const permit=await authorize(meta);
-      if(request.signal.aborted||!permit||permit.captureAuthorized!==true||permit.providerAuthorized!==true||permit.zeroDataRetention!==true||permit.quotaConfirmed!==true)return reply(403,{code:"capture-permission"});
+      if(request.signal.aborted||!permitAllows(permit,meta))return reply(403,{code:"capture-permission"});
     }catch{return reply(403,{code:"capture-permission"});}
     let wav;
     try{
@@ -33,7 +33,7 @@ export function createOpiRelayHandler({allowedOrigin,authorizeSession,getCredent
       if(contentLength!==null&&Number(contentLength)!==WAV_BYTES)return reply(400,{code:"invalid-window"});
       const bytes=await readBounded(request.body,WAV_BYTES);wav=bytes.buffer;
       validateWav(wav);
-    }catch{return reply(400,{code:"invalid-window"});}
+    }catch{if(wav)new Uint8Array(wav).fill(0);return reply(400,{code:"invalid-window"});}
     try{
       const send=createGroqTransport({authorize,getCredential,fetchImpl});
       const result=await send({...meta,wav},{signal:request.signal});

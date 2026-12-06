@@ -43,6 +43,18 @@
   if(!isLabPage&&isCloudInterpreterPage()){
     runtimeApi.readOpiSourceContext=function(){return requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT");};
     runtimeApi.probeOpiSources=function(){return requestOpiSource("SIGNAL_OPI_SOURCE_PROBE");};
+    runtimeApi.resolveOpiSources=async function(){
+      var response=await requestOpiSource("SIGNAL_OPI_SOURCE_PROBE");
+      if(!response.ok)return response;
+      if(!globalThis.SignalOpiSource)return {ok:false,reasonCode:"source-adapter-unavailable"};
+      var resolved=globalThis.SignalOpiSource.resolveDocumentTracks(document,response.topology);
+      if(!resolved.ok)return resolved;
+      var fresh=await requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT");
+      if(!globalThis.SignalOpiSource.same(response.context,fresh))return {ok:false,reasonCode:"identity-lost"};
+      var check=globalThis.SignalOpiSource.resolveDocumentTracks(document,response.topology);
+      if(!check.ok||check.sources.some((s,i)=>s.track!==resolved.sources[i]?.track))return {ok:false,reasonCode:"source-track-changed"};
+      return {ok:true,context:fresh,sources:check.sources,captureAuthorized:false,rolesVerified:false};
+    };
   }
   if(isLabPage) runtimeApi.setOpiLab=function(snapshot,assign){
     if(runtimeDisposed)return false;

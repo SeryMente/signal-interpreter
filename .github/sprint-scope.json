@@ -14,6 +14,7 @@
     "extension/tra-opi/source-context.js",
     "extension/ui/lab.html",
     "extension/ui/opi-lab.mjs",
+    "manifest.json",
     "payload-sha256.json",
     "tools/tra-opi/README.md",
     "tools/tra-opi/browser-smoke.mjs",
@@ -30,11 +31,12 @@
     "paths": [
       ".github/sprint-scope.json",
       "extension/background.js",
-      "extension/live-caption-overlay.js"
+      "extension/live-caption-overlay.js",
+      "manifest.json"
     ],
     "approver": "1interprete1",
     "approvedAt": "2026-12-06T20:12:11Z",
     "approvalReference": "Interprete: «Considerate previamente autorizado para todo eso que necesitas», 2026-12-06; response to explicit request to modify critical Transcription paths preserving existing locks and requiring privacy evidence before real conversations.",
-    "reason": "Operator's express E2E authorization for exact listed TRA files, including read-only background source context and existing overlay. No authorization of third-party audio or weakening of trusted CI."
+    "reason": "Operator's express E2E authorization for exact TRA paths: document-bound read-only source adapter, manifest loading scoped to the platform isolated world, background, overlay and scope declaration. No provider grants, physical device access or control changes."
   }
 }

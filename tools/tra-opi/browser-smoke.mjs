@@ -65,4 +65,50 @@ try{
  const cleared=await cdp.send("DOM.getDocument",{depth:-1,pierce:true});
  assert.ok(!collect(cleared.root,"text").some(t=>["No, 5 mg.","Yes, 5 mg.","No, cinco miligramos."].includes(t)));
  console.log("TRA_CHROMIUM_LAB=PASS; actual worklet, three roles, overlay, clear; mock ASR only, no external network");
+ // Exercise the actual production content-script/service-worker boundary in
+ // an intercepted synthetic document. No network to the platform, no device.
+ const fixtureUrl="https://app.cloudinterpreter.com/call/tra-fixture";
+ await context.route(fixtureUrl,route=>route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html><head><title>TRA isolated fixture</title></head><body><main>Controlled synthetic document</main></body></html>"}));
+ const fixture=await context.newPage();
+ await fixture.goto(fixtureUrl);
+ const worker=context.serviceWorkers().find(w=>w.url().startsWith("chrome-extension://"+id+"/"))||await context.waitForEvent("serviceworker");
+ const tabId=await worker.evaluate(async u=>(await chrome.tabs.query({})).find(t=>t.url===u)?.id,fixtureUrl);
+ assert.ok(Number.isSafeInteger(tabId),"fixture tab missing");
+ await fixture.waitForFunction(()=>!!window.__SIGNAL_INTERPRETER_MAIN_MIC_GUARD_V1__?.active,{},{timeout:15000});
+ const trackIds=await fixture.evaluate(async()=>{
+   const ctx=new AudioContext({sampleRate:16000,sinkId:{type:"none"}});
+   const pc=new RTCPeerConnection({iceServers:[]});
+   const streams=Array.from({length:3},()=>ctx.createMediaStreamDestination().stream);
+   pc.addTrack(streams[0].getAudioTracks()[0],streams[0]);
+   for(const stream of streams){const el=document.createElement("audio");el.muted=true;el.autoplay=false;el.srcObject=stream;document.body.append(el);}
+   window.__TRA_FIXTURE_ONLY__={ctx,pc,streams};
+   return streams.map(s=>s.getAudioTracks()[0].id);
+ });
+ await worker.evaluate(async tabId=>{
+   const current=(await chrome.storage.local.get("effectifState")).effectifState||{};
+   await chrome.storage.local.set({signalLabLock:false,effectifState:{...current,callId:"tra-fixture",callStartedAt:new Date().toISOString(),callSourceTabId:tabId,pendingCallEnd:null}});
+ },tabId);
+ const inspect=async()=>worker.evaluate(async tabId=>{
+   const list=await chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:async()=>{
+     const runtime=globalThis.__SIGNAL_CAPTION_OVERLAY_RUNTIME__;
+     if(!runtime?.resolveOpiSources)return {ok:false,reasonCode:"overlay-unavailable"};
+     const r=await runtime.resolveOpiSources();
+     if(!r.ok)return {ok:false,reasonCode:r.reasonCode};
+     return {ok:true,captureAuthorized:r.captureAuthorized,rolesVerified:r.rolesVerified,callId:r.context.callId,tabId:r.context.tabId,documentId:r.context.documentId,ids:r.sources.map(s=>s.track.id)};
+   }});
+   return list[0]?.result;
+ },tabId);
+ let result;
+ for(let i=0;i<30;i++){result=await inspect();if(result?.ok)break;await new Promise(r=>setTimeout(r,150));}
+ assert.equal(result?.ok,true,"Production source resolution failed: "+(result?.reasonCode||"no-response"));
+ assert.equal(result.callId,"tra-fixture");assert.equal(result.tabId,tabId);assert.ok(result.documentId);
+ assert.equal(result.captureAuthorized,false);assert.equal(result.rolesVerified,false);
+ assert.equal(result.ids[0],trackIds[0]);assert.deepEqual(result.ids.slice(1).sort(),trackIds.slice(1).sort());
+ await fixture.evaluate(()=>document.querySelector("audio").remove());
+ const unavailable=await inspect();assert.equal(unavailable.ok,false);assert.equal(unavailable.reasonCode,"outgoing-track-reference-unavailable");
+ await worker.evaluate(()=>chrome.storage.local.set({signalLabLock:true}));
+ const denied=await inspect();assert.equal(denied.ok,false);assert.equal(denied.reasonCode,"lab-active");
+ await fixture.close();
+ console.log("TRA_PRODUCTION_DOCUMENT=PASS; actual extension document binding, same-world track references, loss and lab revocation; synthetic fixture only");
+
 }finally{await context?.close();fs.rmSync(profile,{recursive:true,force:true});}

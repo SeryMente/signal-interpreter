@@ -58,5 +58,32 @@
      // Neither a rendering element nor an existing sender establishes participant identity.
      rolesVerified:false,captureAuthorized:false};
  }
- root.SignalOpiSource=Object.freeze({bind,same,probe,topology});
+ // Resolve object references in the extension's isolated world. A visible
+ // media object alone is NOT evidence of a participant's identity or permission.
+ function resolveDocumentTracks(doc,observed){
+   if(!observed?.ok||observed.micGuardActive!==true||!Array.isArray(observed.outgoingTrackIds)||
+      !Array.isArray(observed.renderedTrackIds)||observed.outgoingTrackIds.length!==1||
+      observed.renderedTrackIds.length<1||observed.renderedTrackIds.length>2)return deny("source-topology-unresolved");
+   const mic=observed.outgoingTrackIds[0],remotes=[...observed.renderedTrackIds].sort(),ids=[mic,...remotes];
+   if(!ids.every(validId)||new Set(ids).size!==ids.length)return deny("source-topology-unresolved");
+   const objects=new Map();
+   try{
+     for(const element of doc.querySelectorAll("audio,video")){
+       const stream=element.srcObject;
+       if(!stream||typeof stream.getAudioTracks!=="function")continue;
+       for(const t of stream.getAudioTracks()){
+         if(!ids.includes(t?.id)||t.kind!=="audio"||t.readyState!=="live")continue;
+         if(objects.has(t.id)&&objects.get(t.id)!==t)return deny("source-track-collision");
+         objects.set(t.id,t);
+       }
+     }
+   }catch{return deny("source-unavailable");}
+   if(!objects.has(mic))return deny("outgoing-track-reference-unavailable");
+   if(remotes.some(id=>!objects.has(id)))return deny("remote-track-reference-unavailable");
+   return {ok:true,captureAuthorized:false,rolesVerified:false,sources:[
+     {id:"mic",kind:"microphone",track:objects.get(mic)},
+     ...remotes.map((id,i)=>({id:"remote-"+(i+1),kind:"remote",track:objects.get(id)}))
+   ]};
+ }
+ root.SignalOpiSource=Object.freeze({bind,same,probe,topology,resolveDocumentTracks});
 })(globalThis);

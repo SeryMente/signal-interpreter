@@ -68,3 +68,20 @@ test("production handler binds browser document before and after probe; no audio
  assert.ok(overlay.includes('requestOpiSource("SIGNAL_OPI_SOURCE_PROBE")'));
  assert.ok(!/\b(getUserMedia|captureStream|tabCapture|fetch|replaceTrack)\s*\(/.test(source));
 });
+
+test("resolve only the exact attested document track objects; never infer roles or grant capture",()=>{
+ const t=id=>Object.freeze({id,kind:"audio",readyState:"live"});
+ const mic=t("M"),a=t("A"),b=t("B"),other=t("X");
+ const observed=api.topology({ok:true,guardActive:true,outgoing:["M"],rendered:["B","A"]});
+ const doc=tracks=>({querySelectorAll:()=>tracks.map(track=>({srcObject:{getAudioTracks:()=>[track]}}))});
+ const good=api.resolveDocumentTracks(doc([b,mic,a,other,a]),observed);
+ assert.equal(good.ok,true);assert.equal(good.captureAuthorized,false);assert.equal(good.rolesVerified,false);
+ assert.deepEqual(good.sources.map(s=>s.id),["mic","remote-1","remote-2"]);
+ assert.equal(good.sources[0].track,mic);assert.equal(good.sources[1].track,a);assert.equal(good.sources[2].track,b);
+ assert.ok(good.sources.every(s=>!s.role));
+ assert.equal(api.resolveDocumentTracks(doc([a,b]),observed).reasonCode,"outgoing-track-reference-unavailable");
+ assert.equal(api.resolveDocumentTracks(doc([mic,a]),observed).reasonCode,"remote-track-reference-unavailable");
+ assert.equal(api.resolveDocumentTracks(doc([mic,a,b,t("B")]),observed).reasonCode,"source-track-collision");
+ assert.equal(api.resolveDocumentTracks(doc([mic,a,b]),{...observed,micGuardActive:false}).ok,false);
+ assert.equal(api.resolveDocumentTracks(doc([mic,a,b]),{...observed,renderedTrackIds:["A","A"]}).ok,false);
+});
