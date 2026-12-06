@@ -113,7 +113,14 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
   }
   async function run(w,lane,epoch){
     for(let attempt=0;attempt<=PROFILE.retries;attempt++){
-      try{const result=await oneAttempt(w,lane,epoch);for(const row of result)rows.set(row.id,row);notify();return {ok:true};}
+      try{
+        const result=await oneAttempt(w,lane,epoch);
+        // Revalidate at commit, not just after network: policy can change in the intervening microtask.
+        checkPolicy(lane);
+        if(erased||lane.epoch!==epoch||lane.paused)throw fail("capture-permission");
+        for(const row of result)rows.set(row.id,row);
+        notify();return {ok:true};
+      }
       catch(e){
         const code=codeOf(e);
         const retryable=["timeout","provider-rate-limit","provider-unavailable","transport-error"].includes(code);
@@ -135,7 +142,7 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
     // Copy audio to avoid a caller mutating a queued request.
     const packet=Object.freeze({...w,wav:w.wav.slice(0)});
     const epoch=lane.epoch;
-    const work=lane.queue.then(()=>run(packet,lane,epoch)).finally(()=>{lane.pending--;notify();});
+    const work=lane.queue.then(()=>run(packet,lane,epoch)).finally(()=>{new Uint8Array(packet.wav).fill(0);lane.pending--;notify();});
     lane.queue=work.catch(()=>{});notify();return work;
   }
   // Manual confirmation changes role only, not the audio or recognized words. A verified

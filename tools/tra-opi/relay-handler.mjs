@@ -1,0 +1,49 @@
+// Server-side HTTP boundary. No route registration, deployment, default allow or credential.
+import {createGroqTransport} from "./groq-transport.mjs";
+import {windowMetadata,sessionTokenValid,WAV_BYTES,readBounded} from "../../extension/tra-opi/relay-client.mjs";
+import {validateWav} from "../../extension/tra-opi/engine.mjs";
+export function createOpiRelayHandler({allowedOrigin,authorizeSession,getCredential,fetchImpl=globalThis.fetch}){
+  if(!/^chrome-extension:\/\/[a-p]{32}$/.test(allowedOrigin)||typeof authorizeSession!=="function"||typeof getCredential!=="function")throw Error("relay prerequisites required");
+  return async function handle(request){
+    const origin=request.headers.get("origin"), cors=origin===allowedOrigin;
+    const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Vary":"Origin"};
+    if(cors)Object.assign(headers,{"Access-Control-Allow-Origin":allowedOrigin,"Access-Control-Allow-Methods":"POST, OPTIONS","Access-Control-Allow-Headers":"authorization, content-type, x-msi-opi","Access-Control-Expose-Headers":"retry-after"});
+    const reply=(status,body,extra={})=>new Response(body===null?null:JSON.stringify(body),{status,headers:{...headers,...extra,...(body===null?{}:{"Content-Type":"application/json"})}});
+    if(!cors)return reply(403,{code:"capture-permission"});
+    if(request.method==="OPTIONS")return reply(204,null);
+    if(request.method!=="POST")return reply(405,{code:"provider-rejected"},{Allow:"POST, OPTIONS"});
+    const bearer=request.headers.get("authorization")||"",token=bearer.startsWith("Bearer ")?bearer.slice(7):"";
+    if(!sessionTokenValid(token))return reply(401,{code:"capture-permission"});
+    let meta;
+    try{
+      const h=request.headers.get("x-msi-opi")||"";
+      if(h.length>1400||request.headers.get("content-type")!=="application/octet-stream")throw Error("invalid");
+      meta=Object.freeze(windowMetadata(JSON.parse(h)));
+    }catch{return reply(400,{code:"invalid-window"});}
+    // Only a trusted server policy may authorize the exact session and source. A browser
+    // header, consent Boolean, or language is never proof of authorization.
+    const authorize=async m=>authorizeSession({token,binding:m,signal:request.signal});
+    try{
+      const permit=await authorize(meta);
+      if(request.signal.aborted||!permit||permit.captureAuthorized!==true||permit.providerAuthorized!==true||permit.zeroDataRetention!==true||permit.quotaConfirmed!==true)return reply(403,{code:"capture-permission"});
+    }catch{return reply(403,{code:"capture-permission"});}
+    let wav;
+    try{
+      const contentLength=request.headers.get("content-length");
+      if(contentLength!==null&&Number(contentLength)!==WAV_BYTES)return reply(400,{code:"invalid-window"});
+      const bytes=await readBounded(request.body,WAV_BYTES);wav=bytes.buffer;
+      validateWav(wav);
+    }catch{return reply(400,{code:"invalid-window"});}
+    try{
+      const send=createGroqTransport({authorize,getCredential,fetchImpl});
+      const result=await send({...meta,wav},{signal:request.signal});
+      return reply(200,{...result,callId:meta.callId,tabId:meta.tabId});
+    }catch(e){
+      if(e?.code==="provider-rate-limit")return reply(429,{code:e.code},{"Retry-After":String(Math.max(1,Math.min(5,Math.ceil((Number(e.retryAfterMs)||500)/1000))))});
+      if(e?.code==="capture-permission"||e?.code==="cancelled")return reply(403,{code:"capture-permission"});
+      if(e?.code==="invalid-window")return reply(400,{code:"invalid-window"});
+      if(e?.code==="provider-rejected"||e?.code==="provider-response")return reply(422,{code:"provider-rejected"});
+      return reply(503,{code:"provider-unavailable"});
+    }finally{new Uint8Array(wav).fill(0);}
+  };
+}

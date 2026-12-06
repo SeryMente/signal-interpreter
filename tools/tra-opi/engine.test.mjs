@@ -124,3 +124,16 @@ test("clear never recreates transcript or gaps from an aborted pending request",
  const pending=s.enqueue(window("remote"));await new Promise(r=>setImmediate(r));s.clear();await pending;
  assert.equal(s.snapshot().rows.length,0);assert.equal(s.snapshot().gaps.length,0);
 });
+
+test("policy revoked between provider validation and transcript commit cannot recreate cleared content",async()=>{
+ let s,responded=false,scheduled=false;
+ s=setup({send:async w=>{responded=true;return response(w);},getPolicy:()=>{if(responded&&!scheduled){scheduled=true;queueMicrotask(()=>s.clear());}return good();}});
+ const result=await s.enqueue(window("remote"));
+ assert.equal(result.ok,false);assert.equal(s.snapshot().rows.length,0);assert.equal(s.snapshot().gaps.length,0);
+});
+test("private queued WAV copy is wiped on success without altering caller buffer",async()=>{
+ let copy;const w=window("remote");new Uint8Array(w.wav)[100]=42;
+ const s=setup({send:async packet=>{copy=packet.wav;return response(packet);}});
+ assert.equal((await s.enqueue(w)).ok,true);
+ assert.ok(new Uint8Array(copy).every(x=>x===0));assert.equal(new Uint8Array(w.wav)[100],42);
+});

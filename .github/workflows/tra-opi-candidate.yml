@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test tools/tra-opi/engine.test.mjs
+      - run: node --test tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs
       - run: node tools/tra-opi/lab-static-test.mjs
       - run: node tools/verify-release-package.mjs
       - run: |
@@ -33,6 +33,13 @@ jobs:
           node tools/microphone-frame-routing-test.mjs
           node tools/microphone-legacy-hotload-test.mjs
           node tools/signal-interpreter-longitudinal-regression-test.mjs
+      - name: Install pinned isolated Chromium test harness
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tra-browser" --no-audit --no-fund --no-save playwright@1.55.1
+          "$RUNNER_TEMP/tra-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify actual Chromium lab (no live data or Groq)
+        run: |
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node tools/tra-opi/browser-smoke.mjs
       - name: Build isolated candidate package (not release)
         run: |
           node tools/tra-opi/package-candidate.mjs

@@ -1,17 +1,24 @@
 // Trusted server-side adapter only. No runtime activation, no default authorization.
 // A deploying owner must provide a verified, per-request authorization and secret supplier.
 import { PROFILE, validateWav } from "../../extension/tra-opi/engine.mjs";
+import { windowMetadata, readBounded } from "../../extension/tra-opi/relay-client.mjs";
 const error=(code,retryAfterMs)=>Object.assign(new Error(code),{code,retryAfterMs});
 export function createGroqTransport({getCredential,authorize,fetchImpl=globalThis.fetch}){
   if(typeof getCredential!=="function"||typeof authorize!=="function"||typeof fetchImpl!=="function")throw new Error("secure transport prerequisites required");
   return async (w,{signal}={})=>{
     if(signal?.aborted)throw error("cancelled");
-    const permit=await authorize({sessionId:w.sessionId,callId:w.callId,tabId:w.tabId,source:w.source,sequence:w.sequence});
-    if(!permit||permit.captureAuthorized!==true||permit.providerAuthorized!==true||permit.zeroDataRetention!==true||permit.quotaConfirmed!==true)throw error("capture-permission");
-    validateWav(w.wav);
-    const key=await getCredential();
+    const meta=Object.freeze(windowMetadata(w));validateWav(w.wav);
+    async function check(){
+      if(signal?.aborted)throw error("cancelled");
+      let permit;try{permit=await authorize(meta);}catch{throw error("capture-permission");}
+      if(signal?.aborted)throw error("cancelled");
+      if(!permit||permit.captureAuthorized!==true||permit.providerAuthorized!==true||permit.zeroDataRetention!==true||permit.quotaConfirmed!==true)throw error("capture-permission");
+    }
+    await check();
+    let key;try{key=await getCredential();}catch{throw error("provider-rejected");}
     if(typeof key!=="string"||!key.trim())throw error("provider-rejected");
-    if(signal?.aborted)throw error("cancelled");
+    // The policy may have changed while obtaining the secret.
+    await check();
     const form=new FormData();
     form.set("file",new Blob([w.wav],{type:"audio/wav"}),"window.wav");
     form.set("model",PROFILE.model);form.set("temperature","0");form.set("response_format","verbose_json");form.append("timestamp_granularities[]","segment");
@@ -23,7 +30,9 @@ export function createGroqTransport({getCredential,authorize,fetchImpl=globalThi
       if(response.status===429){let h=response.headers.get("retry-after");let n=Number(h);throw error("provider-rate-limit",h?(Number.isFinite(n)?n*1000:Math.max(0,Date.parse(h)-Date.now())):500);}
       throw error(response.status>=500||response.status===408?"provider-unavailable":"provider-rejected");
     }
-    let data;try{data=await response.json();}catch{throw error("provider-response");}
+    if(signal?.aborted)throw error("cancelled");
+    let data;try{data=JSON.parse(new TextDecoder().decode(await readBounded(response.body,256*1024)));}catch{throw error(signal?.aborted?"cancelled":"provider-response");}
+    if(signal?.aborted)throw error("cancelled");
     if(!data||!Array.isArray(data.segments)||typeof data.text!=="string"||data.model&&data.model!==PROFILE.model)throw error("provider-response");
     const segments=[];
     for(const s of data.segments){
