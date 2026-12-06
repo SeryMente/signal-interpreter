@@ -57,8 +57,8 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
      if(s.lease.expiresAt<=now()){invalidate("capture-permission");throw fail("capture-permission");}
      let c;
      if(topology){
-       const r=await inspectTopology(sender);
-       if(!P.sameStart(bindingFrom(r),s.lease.binding)){invalidate("identity-lost");throw fail("identity-lost");}
+       let r;try{r=await inspectTopology(sender);if(!P.sameStart(bindingFrom(r),s.lease.binding))throw fail("identity-lost");}
+       catch{invalidate("identity-lost");throw fail("identity-lost");}
        c=r.context;
      }else c=await readContext(sender);
      if(session!==s||!sameContext(s.lease.binding,c)){invalidate("identity-lost");throw fail("identity-lost");}
@@ -114,23 +114,28 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
      const size=4*Math.ceil(P.WAV_BYTES/3);
      if(typeof m.wav!=="string"||m.wav.length!==size||!/^[A-Za-z0-9+/]+$/.test(m.wav))throw fail("invalid-window");
      lane.pending=true;lane.attempts++;r.source=meta.source;
-     let wav;
+     let wav,phase="before";
      try{
        await current({topology:true,source:meta.source});
        if(r.controller.signal.aborted||session!==s)throw fail("cancelled");
        const decoded=atob(m.wav),bytes=new Uint8Array(decoded.length);
        for(let i=0;i<decoded.length;i++)bytes[i]=decoded.charCodeAt(i);
        wav=bytes.buffer;P.validateWav(wav);
-       const data=await s.relay({...meta,wav},{signal:r.controller.signal});
-       await current({topology:true,source:meta.source});
+       phase="relay";const data=await s.relay({...meta,wav},{signal:r.controller.signal});
+       phase="after";await current({topology:true,source:meta.source});
        if(r.controller.signal.aborted||session!==s)throw fail("cancelled");
        lane.success=true;return {data};
      }catch(e){
-       if(codeOf(e)==="capture-permission"&&meta.source!=="mic")invalidate("capture-permission");
+       if(codeOf(e)==="capture-permission"&&(meta.source!=="mic"||phase==="relay"))invalidate("capture-permission");
        throw e;
      }finally{if(wav)new Uint8Array(wav).fill(0);lane.pending=false;}
    }
    async function run(m,r){
+     if(m.op==="availability"){
+       if(!url)return {configured:false,grantAvailable:false,active:false};
+       const c=await readContext(sender);if(!c?.ok||c.tabId!==tabId)throw fail("identity-lost");
+       return status(tabId);
+     }
      if(m.op==="start")return start(m,r);
      if(m.op==="check"){
        const {context,session:s}=await current();

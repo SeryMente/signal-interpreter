@@ -22,3 +22,13 @@ console.log("TRA_LAB_WIRING=PASS; mock-only, live capture gate unchanged");
 assert.ok(overlay.includes("else clearOpiLabProjection()"));
 assert.ok(overlay.includes("if(transcript)transcript.replaceChildren()"));
 assert.ok(lab.includes("publishProjection=false")&&lab.includes("if(publishProjection)rt()?.setOpiLab"));
+
+const war=manifest.web_accessible_resources||[];
+assert.equal(war.length,1);
+assert.deepEqual(war[0].matches,["https://app.cloudinterpreter.com/*"]);
+assert.ok(war[0].resources.includes("extension/tra-opi/live-controller.mjs")&&war[0].resources.includes("extension/tra-opi/pcm-worklet.js"));
+assert.ok(war[0].resources.every(p=>/^extension\/tra-opi\/(live-controller\.mjs|capture\.mjs|engine\.mjs|relay-client\.mjs|protocol\.js|pcm-worklet\.js)$/.test(p)));
+const controller=read("extension/tra-opi/live-controller.mjs");
+assert.ok(controller.includes('client.request("availability"')&&controller.includes('client.request("start"'));
+assert.ok(!/\b(getUserMedia|captureStream|tabCapture|fetch|replaceTrack)\s*\(/.test(controller));
+assert.ok(overlay.includes("event?.isTrusted")&&overlay.includes("stopOpiLive")&&overlay.includes("if(opiLive)return"));

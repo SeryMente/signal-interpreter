@@ -80,3 +80,9 @@ test("wrong document binding, replaced track, disconnected worker, and missing e
  assert.equal((await q.request("window",win(start.lease.sessionId))).reasonCode,"identity-lost");
  assert.equal(f.counts().network,0);q.disconnect();assert.equal(f.broker.status(17).active,false);
 });
+
+test("availability is safe and does not reveal the capability",async()=>{
+ const f=await fixture(),p=mockPort();f.broker.installGrant(17,f.grant.token);f.broker.attach(p.port);
+ const r=await p.request("availability");assert.equal(r.configured,true);assert.equal(r.grantAvailable,true);
+ assert.ok(!JSON.stringify(r).includes(f.grant.token));assert.equal(f.counts().network,0);p.disconnect();
+});

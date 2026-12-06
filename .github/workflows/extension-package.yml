@@ -46,7 +46,7 @@ jobs:
       - name: Test observability data-branch fail-closed policy
         run: node tools/observability-branch-config-test.mjs
       - name: Verify exact OPI source identity and read-only topology
-        run: node --test tools/tra-opi/source-context.test.mjs
+        run: node --test tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/source-context.test.mjs tools/tra-opi/authority.test.mjs tools/tra-opi/live-broker.test.mjs tools/tra-opi/live-controller.test.mjs
       - name: Verify installer inventory and package identity
         run: node tools/verify-release-package.mjs
       - name: Test local microphone preflight lifecycle
@@ -78,7 +78,7 @@ jobs:
           if (manifest.version !== '0.10.53') throw new Error('Unexpected package version');
           const inventory = JSON.parse(fs.readFileSync('payload-sha256.json', 'utf8'));
           const entries = inventory.files || inventory;
-          if (!Array.isArray(entries) || entries.length !== 72) throw new Error('Expected 72 inventoried payload files');
+          if (!Array.isArray(entries) || entries.length !== 73) throw new Error('Expected 73 inventoried payload files');
           fs.cpSync('extension', path.join(dest, 'extension'), { recursive: true });
           for (const entry of entries) {
             if (!entry || typeof entry.path !== 'string' || !fs.existsSync(entry.path)) {

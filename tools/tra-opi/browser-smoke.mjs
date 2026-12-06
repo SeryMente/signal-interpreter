@@ -104,6 +104,21 @@ try{
  assert.equal(result.callId,"tra-fixture");assert.equal(result.tabId,tabId);assert.ok(result.documentId);
  assert.equal(result.captureAuthorized,false);assert.equal(result.rolesVerified,false);
  assert.equal(result.ids[0],trackIds[0]);assert.deepEqual(result.ids.slice(1).sort(),trackIds.slice(1).sort());
+ const liveGate=await worker.evaluate(async tabId=>{
+   const list=await chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:async()=>{
+     const module=await import(chrome.runtime.getURL("extension/tra-opi/live-controller.mjs"));
+     let resolved=false,created=false;
+     try{
+       await module.startDocumentOpiSession({explicitStart:true,openPort:()=>chrome.runtime.connect({name:module.PORT}),
+         resolveSources:async()=>{resolved=true;return {ok:false};},sourceStillCurrent:()=>false,subscribeState:()=>()=>{},
+         workletUrl:chrome.runtime.getURL("extension/tra-opi/pcm-worklet.js"),captureImpl:async()=>{created=true;throw Error("unexpected capture");}});
+       return {code:"unexpected-success",resolved,created};
+     }catch(e){return {code:e.code,resolved,created};}
+   }});
+   return list[0]?.result;
+ },tabId);
+ assert.deepEqual(liveGate,{code:"provider-unconfigured",resolved:false,created:false});
+ console.log("TRA_PRODUCTION_LIVE_GATE=PASS; actual extension module and worker port refuse unprovisioned provider before capture");
  await fixture.evaluate(()=>document.querySelector("audio").remove());
  const unavailable=await inspect();assert.equal(unavailable.ok,false);assert.equal(unavailable.reasonCode,"outgoing-track-reference-unavailable");
  await worker.evaluate(()=>chrome.storage.local.set({signalLabLock:true}));

@@ -72,12 +72,88 @@
       if(transcript)transcript.replaceChildren();
     }
   }
+  function opiReasonText(code){
+    var messages={
+      "provider-unconfigured":"Whisper no habilitado: falta el servicio autorizado de MSI.",
+      "grant-missing":"Falta el permiso temporal de esta llamada.",
+      "session-active":"Ya existe una sesión OPI para esta llamada.",
+      "outgoing-track-reference-unavailable":"No se ha acreditado la referencia de la pista saliente.",
+      "remote-track-reference-unavailable":"No se ha acreditado la referencia de audio remoto.",
+      "source-topology-unresolved":"No se han identificado las fuentes de audio de esta llamada.",
+      "identity-lost":"La identidad de llamada o sus fuentes cambió.",
+      "provider-unavailable":"Whisper no disponible; la llamada continúa.",
+      "timeout":"Whisper no respondió; la llamada continúa.",
+      "capture-permission":"Permiso de captura o tratamiento no acreditado."
+    };
+    return messages[code]||"Whisper detenido; la llamada continúa.";
+  }
+  function updateOpiControl(){
+    if(!root)return;
+    var button=root.querySelector(".opi");
+    if(!button)return;
+    var visible=!isLabPage&&isCloudCallRoute()&&overlayPreferenceEnabled();
+    button.style.display=visible?"":"none";
+    var running=!!(opiLivePending||opiLiveController||opiLive);
+    button.textContent=running?(opiLivePending?"Cancelar":"Detener OPI"):"Whisper";
+    button.setAttribute("aria-pressed",running?"true":"false");
+    button.title=running?"Detener únicamente la transcripción":"Iniciar transcripción OPI con permiso acreditado";
+  }
+  function stopOpiLive(reason,redraw){
+    var had=!!(opiLivePending||opiLiveController||opiLive||opiLiveAbort);
+    if(!had)return;
+    opiLiveEpoch++;
+    var abort=opiLiveAbort,controller=opiLiveController;
+    opiLive=null;opiLivePending=false;opiLiveController=null;opiLiveAbort=null;
+    try{abort?.abort();}catch{}try{controller?.stop(reason||"operator-stop");}catch{}
+    if(root){var transcript=root.querySelector(".transcript");if(transcript)transcript.replaceChildren();}
+    updateOpiControl();
+    if(redraw!==false&&!runtimeDisposed)render(true);
+  }
+  function opiSourceStillCurrent(meta,sources){
+    if(runtimeDisposed||isLabPage||!overlayPreferenceEnabled()||currentCloudCallId()!==meta.callId||!globalThis.SignalOpiSource)return false;
+    var topology={ok:true,micGuardActive:true,outgoingTrackIds:[sources[0].track.id],renderedTrackIds:sources.slice(1).map(s=>s.track.id)};
+    var check=globalThis.SignalOpiSource.resolveDocumentTracks(document,topology);
+    return check.ok&&check.sources.length===sources.length&&check.sources.every((s,i)=>s.id===sources[i].id&&s.track===sources[i].track);
+  }
+  async function toggleOpiLive(event){
+    if(!event?.isTrusted||isLabPage||runtimeDisposed||!isCloudCallRoute()||!overlayPreferenceEnabled())return;
+    if(opiLivePending||opiLiveController||opiLive){stopOpiLive("operator-stop");return;}
+    var epoch=++opiLiveEpoch,abort=new AbortController();
+    opiLiveAbort=abort;opiLivePending=true;updateOpiControl();
+    try{
+      var module=await import(chrome.runtime.getURL("extension/tra-opi/live-controller.mjs"));
+      var controller=await module.startDocumentOpiSession({explicitStart:true,
+        openPort:()=>chrome.runtime.connect({name:module.PORT}),
+        resolveSources:()=>runtimeApi.resolveOpiSources(),
+        sourceStillCurrent:opiSourceStillCurrent,
+        subscribeState:fn=>{chrome.storage.onChanged.addListener(fn);return()=>chrome.storage.onChanged.removeListener(fn);},
+        workletUrl:chrome.runtime.getURL("extension/tra-opi/pcm-worklet.js"),signal:abort.signal,
+        onSnapshot:(snapshot,assign)=>{
+          if(epoch!==opiLiveEpoch||abort.signal.aborted||runtimeDisposed)return;
+          if(snapshot)opiLive={snapshot,assign,callId:currentCloudCallId()};
+          else if(opiLive){opiLive=null;if(root){var transcript=root.querySelector(".transcript");if(transcript)transcript.replaceChildren();}}
+          render(true);
+        },
+        onStop:reason=>{
+          if(epoch!==opiLiveEpoch||runtimeDisposed)return;
+          stopOpiLive(reason);
+          if(reason!=="operator-stop"&&reason!=="cancelled")showActionToast(opiReasonText(reason),true);
+        }});
+      if(epoch!==opiLiveEpoch||abort.signal.aborted){controller.stop("identity-lost");return;}
+      opiLiveController=controller;opiLivePending=false;updateOpiControl();render(true);
+    }catch(error){
+      if(epoch!==opiLiveEpoch)return;
+      stopOpiLive("capture-permission");
+      showActionToast(opiReasonText(error?.code),true);
+    }
+  }
   function listen(target, type, listener, options) {
     target.addEventListener(type, listener, options);
     runtimeEventBindings.push([target, type, listener, options]);
   }
   function disposeOverlay(reason) {
     if (runtimeDisposed) return;
+    stopOpiLive("identity-lost",false);
     try { reportLifecycle("LIVE_CAPTION_OVERLAY_RUNTIME_DISPOSED", { reasonCode: String(reason || "runtime-replaced"), runtimeVersion: runtimeVersion }, "info"); } catch (_) {}
     runtimeDisposed = true;
     stopRecoveryWatchdogs();
@@ -96,6 +172,7 @@
   var MAX_HISTORY = 800;
   var rows = [];
   var opiLab = null;
+  var opiLive=null,opiLivePending=false,opiLiveController=null,opiLiveAbort=null,opiLiveEpoch=0;
   var host = null;
   var root = null;
   var config = { liveCaptionOverlayEnabled: true, overlaysGlobalEnabled: true, liveCaptionOverlayScope: "source-only" };
@@ -312,7 +389,7 @@
             '<span class="brand"><span class="title">Signal Interpreter</span><span class="subtitle" title="Clic: copiar teléfono/dirección · Ctrl+clic: verificar · Ctrl+Mayús+clic: Linguee">Copiar · Verificar · Linguee</span></span>' +
             '<span class="state"><i class="dot idle"></i><span class="stateLabel">EN ESPERA</span></span>' +
           '</button>' +
-          '<div class="toolbar"><button class="tool auto" type="button" title="Restablecer posición y tamaño automáticos">Auto</button><button class="tool collapse" type="button" aria-expanded="true" title="Contraer o expandir el historial">−</button></div>' +
+          '<div class="toolbar"><button class="tool opi" type="button" aria-pressed="false" style="display:none">Whisper</button><button class="tool auto" type="button" title="Restablecer posición y tamaño automáticos">Auto</button><button class="tool collapse" type="button" aria-expanded="true" title="Contraer o expandir el historial">−</button></div>' +
         '</header>' +
         '<div class="transcript" role="log" aria-label="Historial completo de subtítulos" aria-live="off" tabindex="0"><div class="empty">Esperando la primera intervención…</div></div>' +
         '<button class="unread" type="button" hidden>Nuevas intervenciones ↓</button>' +
@@ -498,6 +575,9 @@
     var collapseButton = root.querySelector(".collapse");
     var resize = root.querySelector(".resize");
     var unread = root.querySelector(".unread");
+    var opiButton=root.querySelector(".opi");
+    if(opiButton&&!isLabPage)listen(opiButton,"click",toggleOpiLive);
+    updateOpiControl();
     if (isLabPage) {if (move){move.disabled=true;move.style.cursor="default";move.setAttribute("aria-label","Panel de prueba anclado");}if(resize)resize.hidden=true;}
     if (move && !isLabPage) {
       listen(move, "pointerdown", startDrag);
@@ -731,6 +811,7 @@
     if (!transcript || transcript.dataset.lookupBound === "true") return;
     transcript.dataset.lookupBound = "true";
     listen(transcript, "click", function (event) {
+      if(opiLive)return; // OPI text is not sent to external lookup or clipboard actions.
       var textElement = event.target && event.target.closest ? event.target.closest(".text") : null;
       if (!textElement) return;
       if (event.ctrlKey && event.shiftKey) {
@@ -761,6 +842,7 @@
       }
     });
     listen(transcript, "keydown", function (event) {
+      if(opiLive)return;
       var token = event.target && event.target.closest ? event.target.closest(".smart-token") : null;
       if (!token || (event.key !== "Enter" && event.key !== " ")) return;
       event.preventDefault();
@@ -816,10 +898,10 @@
     return nativeStatus.connected ? "Chrome conectado · esperando texto" : "Conectando con Chrome";
   }
 
-  // Isolated test projection in the existing panel. Never send OPI text to the native bridge,
-  // background, telemetry or storage. Production pages cannot enter this path.
-  function renderOpiLab(container,dot,stateLabel){
-    var sample=opiLab.snapshot,near=nearBottom(container);
+  // One existing panel, with separate ephemeral OPI projections. Never send
+  // recognized OPI text to the native bridge, telemetry, lookup or storage.
+  function renderOpiLab(container,dot,stateLabel,projection=opiLab,live=false){
+    var sample=projection.snapshot,near=nearBottom(container);
     container.replaceChildren();
     var colors={"CLIENTE":"#79d5ff","LEP":"#84e8b0","INTÉRPRETE":"#e0b7ff","POR IDENTIFICAR":"#f7cc89"};
     (sample.rows||[]).forEach(function(item){
@@ -830,21 +912,23 @@
       if(lang)lang.textContent=core.languageLabel(item.language||"unknown");
       if(time){var sec=Math.floor(item.startMs/1000);time.textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0");}
       if(txt)txt.textContent=String(item.text||"");
-      if(label==="POR IDENTIFICAR"&&typeof opiLab.assign==="function"&&role){
-        ["CLIENTE","LEP"].forEach(function(value){var button=document.createElement("button");button.type="button";button.className="tool";button.textContent=value;button.setAttribute("aria-label","Confirmar "+value);button.addEventListener("click",function(){if(opiLab)opiLab.assign(item.id,value);});role.parentElement.appendChild(button);});
+      if(label==="POR IDENTIFICAR"&&typeof projection.assign==="function"&&role){
+        ["CLIENTE","LEP"].forEach(function(value){var button=document.createElement("button");button.type="button";button.className="tool";button.textContent=value;button.setAttribute("aria-label","Confirmar "+value);button.addEventListener("click",function(event){if(live?event.isTrusted&&opiLive===projection:opiLab===projection)projection.assign(item.id,value);});role.parentElement.appendChild(button);});
       }
       container.appendChild(node);
     });
-    if(!(sample.rows||[]).length){var empty=document.createElement("div");empty.className="empty";empty.textContent="Prueba OPI sintética · esperando ventanas PCM";container.appendChild(empty);}
+    if(!(sample.rows||[]).length){var empty=document.createElement("div");empty.className="empty";empty.textContent=live?"Whisper · esperando la primera intervención":"Prueba OPI sintética · esperando ventanas PCM";container.appendChild(empty);}
     if(dot)dot.className="dot"+(sample.state==="active"?"":" idle");
-    if(stateLabel)stateLabel.textContent="OPI · SIMULACIÓN"+((sample.gaps||[]).length?" · interrupción registrada":"");
+    if(stateLabel)stateLabel.textContent=(live?"OPI · WHISPER":"OPI · SIMULACIÓN")+(sample.microphonePaused?" · MIC pausado":"")+((sample.gaps||[]).length?" · interrupción registrada":"");
     host.style.display="block";updateAriaVisibility();if(near&&!collapsed)container.scrollTop=container.scrollHeight;
     if(!layout.manual&&!collapsed)schedulePosition();if(collapsed)applyCollapsedState();
   }
 
   function render(skipUnreadTracking) {
     if (runtimeDisposed) return;
+    if((opiLive||opiLivePending)&&(!isCloudCallRoute()||!overlayPreferenceEnabled()||opiLive&&opiLive.callId!==currentCloudCallId()))stopOpiLive("identity-lost",false);
     if (!canShowOnThisPage()) {
+      stopOpiLive("identity-lost",false);
       if (host) host.style.display = "none";
       updateAriaVisibility();
       var blockReason = currentBlockReason();
@@ -864,7 +948,9 @@
     var stateLabel = root.querySelector(".stateLabel");
     if (!container) return;
 
+    updateOpiControl();
     if(isLabPage && opiLab){renderOpiLab(container,dot,stateLabel);return;}
+    if(!isLabPage&&opiLive){renderOpiLab(container,dot,stateLabel,opiLive,true);return;}
     var wasNearBottom = nearBottom(container);
     var data = [];
     rows.slice(-MAX_HISTORY).forEach(function (item) {
@@ -1142,6 +1228,7 @@
     youtubeTarget = isYoutubeTargetPage();
     if (!overlayPreferenceEnabled()) {
       var disabledReason = config.overlaysGlobalEnabled === false ? "global-overlays-hidden" : "preference-disabled";
+      stopOpiLive("identity-lost",false);
       active = false;
       cancelContextRetry();
       if (host) host.style.display = "none";
@@ -1200,6 +1287,7 @@
         catch (_) { disposeOverlay("runtime-invalidated"); return; }
         var routeKey = location.pathname + location.search;
         if (routeKey !== lastRouteKey) {
+          stopOpiLive("identity-lost",false);
           var previousPath = safeRoutePath(lastRouteKey.split("?")[0]);
           lastRouteKey = routeKey;
           reportLifecycle("LIVE_CAPTION_OVERLAY_ROUTE_CHANGED", {
@@ -1295,7 +1383,7 @@
         if (host) render(true);
       }
     } else if (message.type === "SIGNAL_CAPTION_UPDATE") {
-      if(isLabPage&&opiLab)return false;
+      if(isLabPage&&opiLab||opiLive)return false;
       var caption = message.caption || {};
       if (!caption.text || caption.source !== "chrome-live-caption" || caption.native !== true || !canShowOnThisPage()) return;
       active = true;
@@ -1309,6 +1397,7 @@
       if (host) render(true);
     } else if (message.type === "SIGNAL_CAPTION_SESSION_RESET") {
       if(isLabPage)clearOpiLabProjection();
+      stopOpiLive("identity-lost",false);
       rows = [];
       active = false;
       sessionEnded = false;
@@ -1320,6 +1409,7 @@
       render(true);
       syncContext(false);
     } else if (message.type === "SIGNAL_CAPTION_SESSION_END") {
+      stopOpiLive("identity-lost",false);
       active = false;
       callActive = false;
       sessionEnded = rows.length > 0;
@@ -1355,6 +1445,7 @@
       listen(window.visualViewport, "scroll", schedulePosition);
     }
     listen(window, "pagehide", function () {
+      stopOpiLive("identity-lost",false);
       if (saveLayoutTimer) clearTimeout(saveLayoutTimer);
       stopRecoveryWatchdogs();
       if (host) host.remove();
