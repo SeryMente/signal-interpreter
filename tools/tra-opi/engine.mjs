@@ -52,18 +52,25 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
   if(!Array.isArray(sources)||sources.length<2||sources.length>3||sources.filter(x=>x?.kind==="microphone").length!==1)throw fail("capture-permission");
   sources.forEach(checkSource);
   if(new Set(sources.map(x=>x.id)).size!==sources.length)throw fail("capture-permission");
-  const lanes=new Map(sources.map(s=>[s.id,{source:Object.freeze({...s}),last:0,originMs:null,lastEnd:null,pending:0,queue:Promise.resolve()}]));
+  binding=Object.freeze({...binding});
+  const lanes=new Map(sources.map(s=>[s.id,{source:Object.freeze({...s}),last:0,originMs:null,lastEnd:null,pending:0,queue:Promise.resolve(),paused:false,epoch:0,abort:new AbortController()}]));
   const controller=new AbortController(), rows=new Map(), assignments=new Map(), gaps=[];
   let state="active",stopReason=null,dirty=false;
-  const snapshot=()=>({state,stopReason,rows:projectDialogue([...rows.values()].map(r=>({...r,role:assignments.get(r.id)||assignments.get(r.source+":"+r.speakerId)||r.role}))),gaps:gaps.map(g=>({...g})),pending:[...lanes.values()].reduce((n,l)=>n+l.pending,0)});
+  const snapshot=()=>({state,stopReason,rows:projectDialogue([...rows.values()].map(r=>({...r,role:assignments.get(r.id)||assignments.get(r.source+":"+r.speakerId)||r.role}))),gaps:gaps.map(g=>({...g})),pending:[...lanes.values()].reduce((n,l)=>n+l.pending,0),microphonePaused:[...lanes.values()].some(l=>l.source.kind==="microphone"&&l.paused)});
   function notify(){if(dirty)return;dirty=true;queueMicrotask(()=>{dirty=false;try{onChange(snapshot());}catch{/* UI observer cannot interrupt capture or cause retry. */}});}
   function gap(w,code){gaps.push({source:w.source,sequence:w.sequence,startMs:w.startMs,endMs:w.endMs,code});notify();}
-  function stop(reason="cancelled"){if(state==="stopped")return;state="stopped";stopReason=reason;controller.abort();notify();}
+  function stop(reason="cancelled"){if(state==="stopped")return;state="stopped";stopReason=reason;controller.abort();for(const l of lanes.values())l.abort.abort();notify();}
+  function syncMic(allowed){
+    for(const l of lanes.values())if(l.source.kind==="microphone"&&l.paused===allowed){
+      l.paused=!allowed;l.epoch++;l.abort.abort();l.abort=new AbortController();l.originMs=null;l.lastEnd=null;notify();
+    }
+  }
   function checkPolicy(lane){
     let p;try{p=getPolicy();}catch{stop("identity-lost");throw fail("identity-lost");}
     if(state!=="active"||controller.signal.aborted)throw fail("cancelled");
     if(!p||p.sessionId!==binding.sessionId||p.callId!==binding.callId||p.tabId!==binding.tabId||p.callActive!==true||p.captureAuthorized!==true||p.providerAuthorized!==true){stop("identity-lost");throw fail("identity-lost");}
-    if(lane.source.kind==="microphone"&&p.microphoneAllowed!==true)throw fail("capture-permission");
+    syncMic(p.microphoneAllowed===true);
+    if(lane.source.kind==="microphone"&&lane.paused)throw fail("capture-permission");
     return p;
   }
   for(const lane of lanes.values())if(lane.source.kind==="remote")checkPolicy(lane);
@@ -86,28 +93,32 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
     }
     return out;
   }
-  async function oneAttempt(w,lane){
+  async function oneAttempt(w,lane,epoch){
     checkPolicy(lane);
+    if(lane.epoch!==epoch||lane.paused)throw fail("capture-permission");
+    const laneSignal=lane.abort.signal;
     const child=new AbortController();
     const cancel=()=>child.abort();
     controller.signal.addEventListener("abort",cancel,{once:true});
+    laneSignal.addEventListener("abort",cancel,{once:true});
     let timer, rejectAbort;
-    const interrupted=new Promise((_,reject)=>{rejectAbort=()=>reject(fail(controller.signal.aborted?"cancelled":"timeout"));child.signal.addEventListener("abort",rejectAbort,{once:true});});
+    const interrupted=new Promise((_,reject)=>{rejectAbort=()=>reject(fail(controller.signal.aborted?"cancelled":laneSignal.aborted?"capture-permission":"timeout"));child.signal.addEventListener("abort",rejectAbort,{once:true});});
     try{
       timer=setTimeout(()=>child.abort(),timeoutMs);
-      const data=await Promise.race([Promise.resolve().then(()=>send(w,{signal:child.signal,profile:PROFILE})),interrupted]);
+      const data=await Promise.race([Promise.resolve().then(()=>{if(child.signal.aborted||lane.epoch!==epoch)throw fail("cancelled");return send(w,{signal:child.signal,profile:PROFILE});}),interrupted]);
       checkPolicy(lane);
+      if(lane.epoch!==epoch||child.signal.aborted)throw fail("capture-permission");
       return normalizeResult(data,w,lane);
-    }finally{clearTimeout(timer);controller.signal.removeEventListener("abort",cancel);child.signal.removeEventListener("abort",rejectAbort);}
+    }finally{clearTimeout(timer);controller.signal.removeEventListener("abort",cancel);laneSignal.removeEventListener("abort",cancel);child.signal.removeEventListener("abort",rejectAbort);}
   }
-  async function run(w,lane){
+  async function run(w,lane,epoch){
     for(let attempt=0;attempt<=PROFILE.retries;attempt++){
-      try{const result=await oneAttempt(w,lane);for(const row of result)rows.set(row.id,row);notify();return {ok:true};}
+      try{const result=await oneAttempt(w,lane,epoch);for(const row of result)rows.set(row.id,row);notify();return {ok:true};}
       catch(e){
         const code=codeOf(e);
         const retryable=["timeout","provider-rate-limit","provider-unavailable","transport-error"].includes(code);
-        if(!retryable||attempt===PROFILE.retries||controller.signal.aborted){gap(w,code);return {ok:false,code};}
-        try{const wait=code==="provider-rate-limit"?Math.max(100,Math.min(5000,Number(e.retryAfterMs)||500)):200*2**attempt;await delay(wait,controller.signal);}
+        if(!retryable||attempt===PROFILE.retries||controller.signal.aborted||lane.epoch!==epoch){gap(w,code);return {ok:false,code};}
+        try{const wait=code==="provider-rate-limit"?Math.max(100,Math.min(5000,Number(e.retryAfterMs)||500)):200*2**attempt;await delay(wait,lane.abort.signal);}
         catch{gap(w,"cancelled");return {ok:false,code:"cancelled"};}
       }
     }
@@ -115,15 +126,16 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
   function enqueue(w){
     const lane=lanes.get(w?.source);
     if(!lane||state!=="active")return Promise.resolve({ok:false,code:"capture-permission"});
-    try{validateWindow(w,lane);checkPolicy(lane);}catch(e){const code=codeOf(e);if(w&&w.source===lane.source.id&&integer(w.sequence))gap(w,code);return Promise.resolve({ok:false,code});}
+    try{checkPolicy(lane);validateWindow(w,lane);}catch(e){const code=codeOf(e);if(w&&w.source===lane.source.id&&integer(w.sequence))gap(w,code);return Promise.resolve({ok:false,code});}
     if(w.sequence<=lane.last)return Promise.resolve({ok:false,code:"invalid-window"});
     if(w.sequence!==lane.last+1){gap(w,"sequence-gap");stop("sequence-gap");return Promise.resolve({ok:false,code:"sequence-gap"});}
-    lane.last=w.sequence;if(lane.originMs===null)lane.originMs=w.startMs;lane.lastEnd=w.endMs;
+    lane.last=w.sequence;if(lane.originMs===null)lane.originMs=w.startMs-(w.sequence-1)*PROFILE.hopMs;lane.lastEnd=w.endMs;
     if(lane.pending>=PROFILE.maxPending){gap(w,"backlog");return Promise.resolve({ok:false,code:"backlog"});}
     lane.pending++;
     // Copy audio to avoid a caller mutating a queued request.
     const packet=Object.freeze({...w,wav:w.wav.slice(0)});
-    const work=lane.queue.then(()=>run(packet,lane)).finally(()=>{lane.pending--;notify();});
+    const epoch=lane.epoch;
+    const work=lane.queue.then(()=>run(packet,lane,epoch)).finally(()=>{lane.pending--;notify();});
     lane.queue=work.catch(()=>{});notify();return work;
   }
   // Manual confirmation changes role only, not the audio or recognized words. A verified

@@ -4,6 +4,7 @@ import vm from "node:vm";
 import fs from "node:fs";
 import {createOpiSession,PROFILE,ROLE,validateWav,projectDialogue} from "./engine.mjs";
 import {createGroqTransport} from "./groq-transport.mjs";
+import {startOpiCapture} from "./capture.mjs";
 const binding={sessionId:"s1",callId:"c1",tabId:12,explicitStart:true};
 const good=()=>({...binding,callActive:true,captureAuthorized:true,providerAuthorized:true,microphoneAllowed:true});
 function audio(){
@@ -75,4 +76,34 @@ test("worklet exact PCM window, anti-phase, zero output, short flush and discont
  context.currentFrame=104000;work.process([[new Float32Array(160)]],[[]]);work.port.onmessage({data:{type:"flush"}});assert.equal(emitted[1].startMs,6000);assert.equal(emitted[1].endMs,6510);validateWav(emitted[1].wav);assert.equal(emitted[2].type,"flushed");
  const short=new Klass({processorOptions:{source:"mic",originFrame:0}});context.currentFrame=0;short.process([[new Float32Array(160)]],[[]]);short.port.onmessage({data:{type:"flush"}});assert.equal(emitted.at(-2).endMs,10);
  const broken=new Klass({processorOptions:{source:"mic",originFrame:0}});context.currentFrame=0;broken.process([[new Float32Array(128)]],[[]]);context.currentFrame=256;assert.equal(broken.process([[new Float32Array(128)]],[[]]),false);assert.equal(emitted.at(-1).code,"audio-discontinuity");
+});
+
+test("mic permission revocation cancels only mic and allows resumed noncontiguous time",async()=>{
+ let p=good(),release;
+ const s=setup({getPolicy:()=>p,send:async w=>w.source==="mic"&&w.sequence===1?new Promise(r=>release=()=>r(response(w))):response(w)});
+ const old=s.enqueue(window("mic"));await new Promise(r=>setImmediate(r));
+ p={...p,microphoneAllowed:false};assert.equal(s.check(),true);assert.equal(s.snapshot().microphonePaused,true);
+ release();assert.equal((await old).ok,false);
+ assert.equal((await s.enqueue(window("remote"))).ok,true);
+ p={...p,microphoneAllowed:true};s.check();
+ assert.equal((await s.enqueue(window("mic",2,{startMs:30000,endMs:36500}))).ok,true);
+ assert.equal(s.snapshot().rows.length,2);
+});
+test("browser handoff checks track identities, does not capture muted mic, detaches on revocation",async()=>{
+ let p={...good(),microphoneAllowed:false,trackIds:{mic:"M",remote:"R"}},listener,context,created=[];
+ class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";this.stops=0;}stop(){this.stops++;}}
+ const mic=new Track("M"),remote=new Track("R");
+ class AC{constructor(){context=this;this.sampleRate=16000;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(stream){return {stream,connect(){},disconnect(){this.disconnected=true;}};}async close(){this.closed=true;}}
+ class WN{constructor(_,__,opts){this.id=opts.processorOptions.source;this.port={postMessage:m=>{this.last=m;}};created.push(this);}connect(){}disconnect(){this.disconnected=true;}}
+ class MS{constructor(tracks){this.tracks=tracks;}}
+ const options={binding,sources:[{...sources[0],track:mic},{...sources[1],track:remote}],getPolicy:()=>p,subscribePolicy:f=>{listener=f;return()=>{listener=null;}},send:async w=>response(w),workletUrl:"test-worklet.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:MS};
+ const cap=await startOpiCapture(options);assert.deepEqual(created.map(x=>x.id),["remote"]);
+ p={...p,microphoneAllowed:true};listener();assert.deepEqual(created.map(x=>x.id),["remote","mic"]);
+ const micNode=created[1];p={...p,microphoneAllowed:false};listener();assert.equal(micNode.disconnected,true);assert.equal(micNode.last.type,"abort");
+ p={...p,tabId:99};listener();assert.equal(context.closed,true);assert.equal(remote.stops+mic.stops,0);assert.equal(cap.snapshot().state,"stopped");
+ p={...good(),trackIds:{mic:"WRONG",remote:"R"}};await assert.rejects(()=>startOpiCapture(options),/capture-permission/);
+});
+test("provider cannot silently return incomplete text",async()=>{
+ const tx=createGroqTransport({getCredential:async()=>"synthetic-secret",authorize:async()=>({captureAuthorized:true,providerAuthorized:true,zeroDataRetention:true,quotaConfirmed:true}),fetchImpl:async()=>new Response(JSON.stringify({text:"No, 5 mg.",segments:[{start:0,end:.4,text:"5 mg."}]}),{status:200})});
+ await assert.rejects(()=>tx(window("remote")),e=>e.code==="provider-response");
 });

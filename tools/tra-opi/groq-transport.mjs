@@ -34,7 +34,8 @@ export function createGroqTransport({getCredential,authorize,fetchImpl=globalThi
       if(startMs>=w.endMs||endMs<=startMs)throw error("provider-response");
       segments.push({startMs,endMs,text,language:typeof data.language==="string"?data.language:"unknown"});
     }
-    if(data.text.trim()&&!segments.length)throw error("provider-response");
+    const normalized=x=>x.trim().replace(/\s+/g," ");
+    if(normalized(data.text)!==normalized(segments.map(s=>s.text).join(" ")))throw error("provider-response");
     return {sessionId:w.sessionId,source:w.source,sequence:w.sequence,model:PROFILE.model,segments};
   };
 }
