@@ -1,8 +1,8 @@
 // Server-side HTTP boundary. No route registration, deployment, default allow or credential.
 import {createGroqTransport,permitAllows} from "./groq-transport.mjs";
-import {windowMetadata,sessionTokenValid,WAV_BYTES,readBounded} from "../../extension/tra-opi/relay-client.mjs";
+import {windowMetadata,sessionTokenValid,WAV_BYTES,readBounded,startMetadata,normalizeLease,sameLeaseAuthority} from "../../extension/tra-opi/relay-client.mjs";
 import {validateWav} from "../../extension/tra-opi/engine.mjs";
-export function createOpiRelayHandler({allowedOrigin,authorizeSession,getCredential,fetchImpl=globalThis.fetch}){
+export function createOpiRelayHandler({allowedOrigin,authorizeSession,authorizeStart,getCredential,fetchImpl=globalThis.fetch}){
   if(!/^chrome-extension:\/\/[a-p]{32}$/.test(allowedOrigin)||typeof authorizeSession!=="function"||typeof getCredential!=="function")throw Error("relay prerequisites required");
   return async function handle(request){
     const origin=request.headers.get("origin"), cors=origin===allowedOrigin;
@@ -14,6 +14,28 @@ export function createOpiRelayHandler({allowedOrigin,authorizeSession,getCredent
     if(request.method!=="POST")return reply(405,{code:"provider-rejected"},{Allow:"POST, OPTIONS"});
     const bearer=request.headers.get("authorization")||"",token=bearer.startsWith("Bearer ")?bearer.slice(7):"";
     if(!sessionTokenValid(token))return reply(401,{code:"capture-permission"});
+    if(request.headers.get("content-type")==="application/json"){
+      // Metadata-only preflight. It must finish before a browser opens a capture graph.
+      if(typeof authorizeStart!=="function")return reply(403,{code:"capture-permission"});
+      let binding;
+      try{
+        const raw=await readBounded(request.body,4096);
+        const input=JSON.parse(new TextDecoder().decode(raw));
+        if(input?.schema!=="msi-opi-preflight/v1")throw Error("schema");
+        binding=startMetadata(input.binding);
+      }catch{return reply(400,{code:"invalid-window"});}
+      const check=async()=>normalizeLease(await authorizeStart({token,binding,signal:request.signal}),binding);
+      let first;
+      try{first=await check();if(request.signal.aborted)throw Error("cancelled");}
+      catch{return reply(403,{code:"capture-permission"});}
+      try{const key=await getCredential();if(typeof key!=="string"||!key.trim())throw Error("credential");}
+      catch{return reply(503,{code:"provider-unavailable"});}
+      try{
+        const fresh=await check();
+        if(request.signal.aborted||!sameLeaseAuthority(first,fresh))throw Error("revoked");
+        return reply(200,{...fresh,expiresAt:Math.min(first.expiresAt,fresh.expiresAt)});
+      }catch{return reply(403,{code:"capture-permission"});}
+    }
     let meta;
     try{
       const h=request.headers.get("x-msi-opi")||"";

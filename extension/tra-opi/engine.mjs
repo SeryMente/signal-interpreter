@@ -1,6 +1,6 @@
 // MSI isolated OPI candidate. No capture, storage, provider credential or network side effects.
-export const PROFILE = Object.freeze({model:"whisper-large-v3",sampleRate:16000,frames:104000,hop:96000,windowMs:6500,hopMs:6000,maxPending:3,retries:2});
-export const ROLE = Object.freeze({interpreter:"INTÉRPRETE",client:"CLIENTE",lep:"LEP",unknown:"POR IDENTIFICAR"});
+import "./protocol.js";
+export const {PROFILE,ROLE,validateWav}=globalThis.SignalOpiProtocol;
 const remoteRole = r => r===ROLE.client||r===ROLE.lep;
 const fail = code => Object.assign(new Error(code),{code});
 const codeOf = e => ["timeout","cancelled","provider-response","provider-rate-limit","provider-unavailable","provider-rejected","capture-permission","identity-lost","invalid-window","speaker-attribution","backlog","sequence-gap","transport-error"].includes(e?.code)?e.code:"transport-error";
@@ -13,11 +13,6 @@ function abortableDelay(ms,signal){
     const timer=setTimeout(()=>{signal.removeEventListener("abort",onAbort);resolve();},ms);
     signal.addEventListener("abort",onAbort,{once:true});
   });
-}
-export function validateWav(wav){
-  if(!(wav instanceof ArrayBuffer)||wav.byteLength!==44+PROFILE.frames*2)throw fail("invalid-window");
-  const v=new DataView(wav),str=(o,n)=>String.fromCharCode(...new Uint8Array(wav,o,n));
-  if(str(0,4)!=="RIFF"||v.getUint32(4,true)!==wav.byteLength-8||str(8,4)!=="WAVE"||str(12,4)!=="fmt "||v.getUint32(16,true)!==16||v.getUint16(20,true)!==1||v.getUint16(22,true)!==1||v.getUint32(24,true)!==16000||v.getUint32(28,true)!==32000||v.getUint16(32,true)!==2||v.getUint16(34,true)!==16||str(36,4)!=="data"||v.getUint32(40,true)!==PROFILE.frames*2)throw fail("invalid-window");
 }
 function checkSource(s){
   if(!s||!validId(s.id)||!["microphone","remote"].includes(s.kind))throw fail("capture-permission");
