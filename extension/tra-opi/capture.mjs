@@ -130,7 +130,7 @@ export async function startAuthorizedOpiCapture({binding,sources,getPolicy,subsc
     return p;
   };
   if(!read())throw Error("capture-permission");
-  const relay=createRelayClient({endpoint:url,fetchImpl,getSessionToken:async(meta)=>{
+  const relay=createRelayClient({endpoint:url,fetchImpl,checkUpload:()=>{if(!read())throw Error("capture-permission");},getSessionToken:async(meta)=>{
     const p=read();if(!p||meta.sessionId!==binding.sessionId||meta.callId!==binding.callId||meta.tabId!==binding.tabId)throw Error("capture-permission");
     const token=await getSessionToken(meta);
     if(!read()||!sessionTokenValid(token))throw Error("capture-permission");

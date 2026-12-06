@@ -23,15 +23,31 @@ async function readBounded(body,max){
     const out=new Uint8Array(size);let offset=0;for(const chunk of chunks){out.set(chunk,offset);offset+=chunk.byteLength;}return out;
   }finally{reader.releaseLock();}
 }
-function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch}){
+function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,checkUpload=()=>{}}){
   const url=new URL(endpoint);
-  if(url.protocol!=="https:"||url.username||url.password||url.hash||url.search||typeof getSessionToken!=="function"||typeof fetchImpl!=="function")throw fail("capture-permission");
+  if(url.protocol!=="https:"||url.username||url.password||url.hash||url.search||typeof getSessionToken!=="function"||typeof fetchImpl!=="function"||typeof checkUpload!=="function")throw fail("capture-permission");
   return async(w,{signal}={})=>{
     const meta=windowMetadata(w);validateWav(w.wav);
     if(signal?.aborted)throw fail("cancelled");
     let token;try{token=await getSessionToken(Object.freeze({...meta}));}catch{throw fail("capture-permission");}
     if(!sessionTokenValid(token))throw fail("capture-permission");
     if(signal?.aborted)throw fail("cancelled");
+    // Fresh server attestation for this exact window BEFORE audio leaves the
+    // browser. A session-start authorization is not sufficient.
+    let preflight;
+    try{preflight=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({schema:"msi-opi-window-preflight/v1",binding:meta}),signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
+    catch{throw fail(signal?.aborted?"cancelled":"provider-unavailable");}
+    if(signal?.aborted)throw fail("cancelled");
+    if(!preflight.ok)throw fail(preflight.status===401||preflight.status===403?"capture-permission":preflight.status>=500?"provider-unavailable":"provider-rejected");
+    let permit;try{
+      permit=JSON.parse(new TextDecoder().decode(await readBounded(preflight.body,4096)));
+      if(permit?.schema!=="msi-opi-window-permit/v1"||JSON.stringify(windowMetadata(permit.binding))!==JSON.stringify(meta)||!Number.isFinite(permit.expiresAt))throw Error("permit");
+    }catch{throw fail(signal?.aborted?"cancelled":"provider-response");}
+    if(signal?.aborted)throw fail("cancelled");
+    if(permit.expiresAt<=Date.now())throw fail("capture-permission");
+    try{await checkUpload(meta,{signal});}catch(e){throw fail(signal?.aborted?"cancelled":e?.code==="identity-lost"?"identity-lost":"capture-permission");}
+    if(signal?.aborted)throw fail("cancelled");
+    if(permit.expiresAt<=Date.now())throw fail("capture-permission");
     let response;
     try{response=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/octet-stream","X-MSI-OPI":JSON.stringify(meta)},body:w.wav,signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
     catch{throw fail(signal?.aborted?"cancelled":"provider-unavailable");}

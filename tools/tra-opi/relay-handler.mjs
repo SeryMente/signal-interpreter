@@ -15,12 +15,22 @@ export function createOpiRelayHandler({allowedOrigin,authorizeSession,authorizeS
     const bearer=request.headers.get("authorization")||"",token=bearer.startsWith("Bearer ")?bearer.slice(7):"";
     if(!sessionTokenValid(token))return reply(401,{code:"capture-permission"});
     if(request.headers.get("content-type")==="application/json"){
-      // Metadata-only preflight. It must finish before a browser opens a capture graph.
+      // Metadata-only session start or exact-window check. No audio read or provider I/O.
+      let input;
+      try{input=JSON.parse(new TextDecoder().decode(await readBounded(request.body,4096)));}
+      catch{return reply(400,{code:"invalid-window"});}
+      if(input?.schema==="msi-opi-window-preflight/v1"){
+        let binding;try{binding=Object.freeze(windowMetadata(input.binding));}
+        catch{return reply(400,{code:"invalid-window"});}
+        try{
+          const permit=await authorizeSession({token,binding,signal:request.signal});
+          if(request.signal.aborted||!permitAllows(permit,binding))return reply(403,{code:"capture-permission"});
+          return reply(200,{schema:"msi-opi-window-permit/v1",binding,expiresAt:permit.expiresAt});
+        }catch{return reply(403,{code:"capture-permission"});}
+      }
       if(typeof authorizeStart!=="function")return reply(403,{code:"capture-permission"});
       let binding;
       try{
-        const raw=await readBounded(request.body,4096);
-        const input=JSON.parse(new TextDecoder().decode(raw));
         if(input?.schema!=="msi-opi-preflight/v1")throw Error("schema");
         binding=startMetadata(input.binding);
       }catch{return reply(400,{code:"invalid-window"});}

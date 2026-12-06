@@ -93,7 +93,7 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
        const lease=await pre(meta,{signal:r.controller.signal});
        const after=await inspectTopology(sender);
        if(closed||generation!==epoch||r.controller.signal.aborted||!P.sameStart(bindingFrom(after),meta))throw fail("identity-lost");
-       session={lease,token:grant.token,relay:P.createRelayClient({endpoint:url,getSessionToken:()=>grant.token,fetchImpl})};
+       session={lease,token:grant.token,relay:P.createRelayClient({endpoint:url,getSessionToken:()=>grant.token,fetchImpl,checkUpload:async(meta)=>{await current({topology:true,source:meta.source});}})};
        lanes.clear();for(const s of lease.sources)lanes.set(s.id,{pending:false,last:null,attempts:0,success:false});
        return {lease,microphoneAllowed:after.context.microphoneAllowed===true};
      }finally{

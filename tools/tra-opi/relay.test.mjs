@@ -13,7 +13,7 @@ function window(source="remote",extra={}){
  return {...binding,source,sequence:1,startMs:0,endMs:6500,wav,...extra};
 }
 function pair(options={}){
- let requests=0,secretReads=0,permitReads=0,valid=true;
+ let requests=0,secretReads=0,permitReads=0,uploads=0,checks=0,valid=true;
  const handler=createOpiRelayHandler({allowedOrigin:origin,
    authorizeSession:async({token:t,binding:b})=>{permitReads++;return valid&&t===token&&b.sessionId===binding.sessionId&&b.callId===binding.callId&&b.tabId===binding.tabId&&["mic","remote"].includes(b.source)?{...permit,binding:{...b,...options.bindingOverride},expiresAt:Date.now()+(options.expired?-1:60000),...options.permitOverride}:null;},
    getCredential:async()=>{secretReads++;if(options.revokeOnKey)valid=false;return "mock_provider_secret";},
@@ -22,9 +22,11 @@ function pair(options={}){
  const client=createRelayClient({endpoint,getSessionToken:async()=>options.token??token,fetchImpl:async(url,init)=>{
    assert.equal(url,endpoint);assert.notEqual(init.headers.Authorization,"Bearer mock_provider_secret");
    const headers=new Headers(init.headers);headers.set("origin",options.origin??origin);
+   if(headers.get("content-type")==="application/octet-stream")uploads++;
+   else if(headers.get("content-type")==="application/json")checks++;
    return handler(new Request(url,{...init,headers}));
  }});
- return {client,handler,counts:()=>({requests,secretReads,permitReads})};
+ return {client,handler,counts:()=>({requests,secretReads,permitReads,uploads,checks})};
 }
 test("isolated browser contract -> authenticated server -> Groq adapter -> literal OPI engine",async()=>{
  const {client,counts}=pair();
@@ -96,4 +98,19 @@ test("server suppresses transcription if permission is revoked during provider r
  const {client,counts}=pair({revokeOnResponse:true});
  await assert.rejects(()=>client(window()),e=>e.code==="capture-permission");
  assert.equal(counts().requests,1);assert.equal(counts().secretReads,1);
+});
+
+test("fresh exact-window authority is checked without audio; denial sends zero audio bytes to relay",async()=>{
+ for(const opts of [{permitOverride:{processingAuthorized:false}},{expired:true},{bindingOverride:{sequence:2}},{token:"incorrect_session_token"}]){
+   const {client,counts}=pair(opts);await assert.rejects(()=>client(window()),e=>e.code==="capture-permission");
+   assert.equal(counts().checks,1);assert.equal(counts().uploads,0);assert.equal(counts().requests,0);
+ }
+});
+test("local revocation after fresh server metadata check prevents actual upload",async()=>{
+ const {handler,counts}=pair();let uploads=0;
+ const client=createRelayClient({endpoint,getSessionToken:()=>token,checkUpload:()=>{throw Object.assign(Error("lost"),{code:"identity-lost"});},fetchImpl:async(url,init)=>{
+   if(init.headers["Content-Type"]==="application/octet-stream")uploads++;
+   const headers=new Headers(init.headers);headers.set("origin",origin);return handler(new Request(url,{...init,headers}));
+ }});
+ await assert.rejects(()=>client(window()),e=>e.code==="identity-lost");assert.equal(uploads,0);assert.equal(counts().requests,0);assert.equal(counts().secretReads,0);
 });

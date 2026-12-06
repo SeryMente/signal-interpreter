@@ -20,7 +20,7 @@ function mockPort(){
  return {port,request,events,disconnect:port.disconnect,fire:onMessage.fire};
 }
 async function fixture(configured=true){
- let current={...context},liveTopology={...topology},allowed=true,network=0,preflights=0,sourceReads=0,secretReads=0;
+ let current={...context},liveTopology={...topology},allowed=true,network=0,preflights=0,uploads=0,sourceReads=0,secretReads=0;
  const authority=createOpiGrantAuthority({signingKey:randomBytes(32),readAuthority:async({binding:b})=>{
    if(!allowed||!P.sameStart(b,binding))return null;
    return {binding,expiresAt:Date.now()+120000,captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,zeroDataRetention:true,quotaConfirmed:true,
@@ -28,13 +28,13 @@ async function fixture(configured=true){
  }});
  const handler=createOpiRelayHandler({allowedOrigin:origin,...authority,getCredential:async()=>{secretReads++;return "fixture-secret";},
    fetchImpl:async()=>{network++;return new Response(JSON.stringify({text:"No.",language:"en",segments:[{start:0,end:.4,text:"No."}]}));}});
- const fetchImpl=async(url,init)=>{assert.equal(url,endpoint);if(init.headers["Content-Type"]==="application/json")preflights++;
+ const fetchImpl=async(url,init)=>{assert.equal(url,endpoint);if(init.headers["Content-Type"]==="application/json")preflights++;else if(init.headers["Content-Type"]==="application/octet-stream")uploads++;
    const headers=new Headers(init.headers);headers.set("origin",origin);return handler(new Request(url,{...init,headers}));};
  const broker=B.createOpiLiveBroker({endpoint:configured?endpoint:null,readContext:async()=>{sourceReads++;return {...current};},
   inspectTopology:async()=>{sourceReads++;return {ok:true,context:{...current},topology:liveTopology};},fetchImpl});
  const grant=await authority.issueGrant(binding,{ttlMs:60000});
  return {broker,grant,setContext:v=>{current={...current,...v};},setTopology:v=>{liveTopology={...liveTopology,...v};},revoke:()=>{allowed=false;},
-   counts:()=>({network,preflights,sourceReads,secretReads})};
+   counts:()=>({network,preflights,uploads,sourceReads,secretReads})};
 }
 function audio(){
  const b=new ArrayBuffer(P.WAV_BYTES),v=new DataView(b),tag=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
@@ -66,7 +66,7 @@ test("live broker exact document grant, preflight before capture, bounded window
  assert.equal((await p.request("window",win(start.lease.sessionId,"remote-2"))).ok,true);
  assert.equal(f.counts().network,2);
  f.revoke();assert.equal((await p.request("window",win(start.lease.sessionId,"remote-1",2))).reasonCode,"capture-permission");
- assert.equal(f.counts().network,2);assert.equal(p.events.at(-1).event,"revoked");
+ assert.equal(f.counts().network,2);assert.equal(f.counts().uploads,2);assert.equal(p.events.at(-1).event,"revoked");
  assert.equal(f.broker.status(17).active,false);p.disconnect();
 });
 test("wrong document binding, replaced track, disconnected worker, and missing explicit start fail closed",async()=>{
