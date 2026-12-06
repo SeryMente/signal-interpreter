@@ -2,9 +2,9 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import fs from "node:fs";
-import {createOpiSession,PROFILE,ROLE,validateWav,projectDialogue} from "./engine.mjs";
+import {createOpiSession,PROFILE,ROLE,validateWav,projectDialogue} from "../../extension/tra-opi/engine.mjs";
 import {createGroqTransport} from "./groq-transport.mjs";
-import {startOpiCapture} from "./capture.mjs";
+import {startOpiCapture} from "../../extension/tra-opi/capture.mjs";
 const binding={sessionId:"s1",callId:"c1",tabId:12,explicitStart:true};
 const good=()=>({...binding,callActive:true,captureAuthorized:true,providerAuthorized:true,microphoneAllowed:true});
 function audio(){
@@ -69,7 +69,7 @@ test("server adapter exact profile, no prompt or language, no raw error body, ga
 test("worklet exact PCM window, anti-phase, zero output, short flush and discontinuity",()=>{
  let Klass;const emitted=[];
  const context=vm.createContext({sampleRate:16000,currentFrame:0,AudioWorkletProcessor:class{constructor(){this.port={postMessage:(m)=>emitted.push(m)};}},registerProcessor:(_,k)=>Klass=k,ArrayBuffer,DataView,Int16Array,Math,Number,String});
- vm.runInContext(fs.readFileSync(new URL("./pcm-worklet.js",import.meta.url),"utf8"),context);
+ vm.runInContext(fs.readFileSync(new URL("../../extension/tra-opi/pcm-worklet.js",import.meta.url),"utf8"),context);
  const work=new Klass({processorOptions:{source:"mic",originFrame:0}});
  for(let f=0;f<104000;f+=128){const n=Math.min(128,104000-f),a=new Float32Array(n).fill(.25),b=new Float32Array(n).fill(-.25),out=new Float32Array(n).fill(1);context.currentFrame=f;work.process([[a,b]],[[out]]);assert.ok(out.every(x=>x===0));}
  assert.equal(emitted.length,1);validateWav(emitted[0].wav);assert.equal(new DataView(emitted[0].wav).getInt16(44,true),8192);assert.equal(emitted[0].endMs,6500);
@@ -117,4 +117,10 @@ test("operator finish flushes only while authorized and does not stop original t
  const cap=await startOpiCapture({binding,sources:[{...sources[0],track:new Track("M")},{...sources[1],track:new Track("R")}],getPolicy:()=>p,subscribePolicy:()=>()=>{},send:async w=>{sent++;return response(w);},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{}});
  assert.ok(gainNodes.every(n=>n.gain.value===0));const final=await cap.finish();
  assert.equal(sent,2);assert.equal(final.rows.length,2);assert.equal(final.stopReason,"operator-stop");assert.equal(final.gaps.length,0);assert.equal(ended,0);assert.equal(ctx.closed,true);assert.ok(sourceNodes.every(n=>n.disconnected));
+});
+
+test("clear never recreates transcript or gaps from an aborted pending request",async()=>{
+ const s=setup({send:()=>new Promise(()=>{})});
+ const pending=s.enqueue(window("remote"));await new Promise(r=>setImmediate(r));s.clear();await pending;
+ assert.equal(s.snapshot().rows.length,0);assert.equal(s.snapshot().gaps.length,0);
 });

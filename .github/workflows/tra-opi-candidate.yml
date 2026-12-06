@@ -4,16 +4,45 @@ on:
     branches: ['tra/whisper-opi-v1-candidate']
     paths:
       - 'tools/tra-opi/**'
+      - 'extension/tra-opi/**'
+      - 'extension/ui/opi-lab.mjs'
+      - 'extension/ui/lab.html'
+      - 'extension/live-caption-overlay.js'
+      - 'payload-sha256.json'
       - '.github/workflows/tra-opi-candidate.yml'
 permissions:
   contents: read
 jobs:
   synthetic:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: node --test tools/tra-opi/engine.test.mjs
+      - run: node tools/tra-opi/lab-static-test.mjs
+      - run: node tools/verify-release-package.mjs
+      - run: |
+          node tools/microphone-preflight-test.mjs
+          node tools/microphone-local-preflight-guard-test.mjs
+          node tools/tab-audio-preflight-test.mjs
+          node tools/microphone-global-toggle-test.mjs
+          node tools/microphone-guard-test.mjs
+          node tools/microphone-frame-routing-test.mjs
+          node tools/microphone-legacy-hotload-test.mjs
+          node tools/signal-interpreter-longitudinal-regression-test.mjs
+      - name: Build isolated candidate package (not release)
+        run: |
+          node tools/tra-opi/package-candidate.mjs
+          (cd dist && zip -qr SignalInterpreter-TRA-lab-candidate.zip SignalInterpreter-TRA-candidate)
+          sha256sum dist/SignalInterpreter-TRA-lab-candidate.zip | tee dist/SignalInterpreter-TRA-lab-candidate.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SignalInterpreter-TRA-lab-candidate
+          path: |
+            dist/SignalInterpreter-TRA-lab-candidate.zip
+            dist/SignalInterpreter-TRA-lab-candidate.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

@@ -27,6 +27,11 @@
   var runtimeVersion = String(chrome.runtime.getManifest().version || "unknown");
   var runtimeApi = { version: runtimeVersion, dispose: disposeOverlay, snapshot: function(){ return {ready:runtimeStorageReady,hostMounted:!!(host && host.isConnected && root),rowCount:rows.length,active:active,contextReady:contextReady}; } };
   globalThis.__SIGNAL_CAPTION_OVERLAY_RUNTIME__ = runtimeApi;
+  if(isLabPage) runtimeApi.setOpiLab=function(snapshot,assign){
+    if(runtimeDisposed)return false;
+    opiLab=snapshot?{snapshot:snapshot,assign:assign}:null;
+    render(true);return true;
+  };
   function listen(target, type, listener, options) {
     target.addEventListener(type, listener, options);
     runtimeEventBindings.push([target, type, listener, options]);
@@ -50,6 +55,7 @@
 
   var MAX_HISTORY = 800;
   var rows = [];
+  var opiLab = null;
   var host = null;
   var root = null;
   var config = { liveCaptionOverlayEnabled: true, overlaysGlobalEnabled: true, liveCaptionOverlayScope: "source-only" };
@@ -177,7 +183,9 @@
   }
 
   function canShowOnThisPage() {
-    if (!overlayPreferenceEnabled() || !contextReady || !pageAllowed) return false;
+    if (!overlayPreferenceEnabled()) return false;
+    if(isLabPage && opiLab) return true;
+    if (!contextReady || !pageAllowed) return false;
     if (youtubeTarget) return true;
     // La ruta activa es evidencia local suficiente para mostrar el panel mientras el
     // estado de llamada del service worker termina de reconciliarse.
@@ -768,6 +776,32 @@
     return nativeStatus.connected ? "Chrome conectado · esperando texto" : "Conectando con Chrome";
   }
 
+  // Isolated test projection in the existing panel. Never send OPI text to the native bridge,
+  // background, telemetry or storage. Production pages cannot enter this path.
+  function renderOpiLab(container,dot,stateLabel){
+    var sample=opiLab.snapshot,near=nearBottom(container);
+    container.replaceChildren();
+    var colors={"CLIENTE":"#79d5ff","LEP":"#84e8b0","INTÉRPRETE":"#e0b7ff","POR IDENTIFICAR":"#f7cc89"};
+    (sample.rows||[]).forEach(function(item){
+      var node=createRowNode(),role=node.querySelector(".role"),lang=node.querySelector(".lang"),time=node.querySelector(".time"),txt=node.querySelector(".text");
+      var accent=node.querySelector(".accent"),label=Object.prototype.hasOwnProperty.call(colors,item.role)?item.role:"POR IDENTIFICAR";
+      if(role){role.textContent=label;role.style.color=colors[label];}
+      if(accent)accent.style.background=colors[label];
+      if(lang)lang.textContent=core.languageLabel(item.language||"unknown");
+      if(time){var sec=Math.floor(item.startMs/1000);time.textContent=String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0");}
+      if(txt)txt.textContent=String(item.text||"");
+      if(label==="POR IDENTIFICAR"&&typeof opiLab.assign==="function"&&role){
+        ["CLIENTE","LEP"].forEach(function(value){var button=document.createElement("button");button.type="button";button.className="tool";button.textContent=value;button.setAttribute("aria-label","Confirmar "+value);button.addEventListener("click",function(){if(opiLab)opiLab.assign(item.id,value);});role.parentElement.appendChild(button);});
+      }
+      container.appendChild(node);
+    });
+    if(!(sample.rows||[]).length){var empty=document.createElement("div");empty.className="empty";empty.textContent="Prueba OPI sintética · esperando ventanas PCM";container.appendChild(empty);}
+    if(dot)dot.className="dot"+(sample.state==="active"?"":" idle");
+    if(stateLabel)stateLabel.textContent="OPI · SIMULACIÓN"+((sample.gaps||[]).length?" · interrupción registrada":"");
+    host.style.display="block";updateAriaVisibility();if(near&&!collapsed)container.scrollTop=container.scrollHeight;
+    if(!layout.manual&&!collapsed)schedulePosition();if(collapsed)applyCollapsedState();
+  }
+
   function render(skipUnreadTracking) {
     if (runtimeDisposed) return;
     if (!canShowOnThisPage()) {
@@ -790,6 +824,7 @@
     var stateLabel = root.querySelector(".stateLabel");
     if (!container) return;
 
+    if(isLabPage && opiLab){renderOpiLab(container,dot,stateLabel);return;}
     var wasNearBottom = nearBottom(container);
     var data = [];
     rows.slice(-MAX_HISTORY).forEach(function (item) {
@@ -1220,6 +1255,7 @@
         if (host) render(true);
       }
     } else if (message.type === "SIGNAL_CAPTION_UPDATE") {
+      if(isLabPage&&opiLab)return false;
       var caption = message.caption || {};
       if (!caption.text || caption.source !== "chrome-live-caption" || caption.native !== true || !canShowOnThisPage()) return;
       active = true;
@@ -1232,6 +1268,7 @@
         : (message.active === true || (message.captionFresh == null && message.visible === true));
       if (host) render(true);
     } else if (message.type === "SIGNAL_CAPTION_SESSION_RESET") {
+      if(isLabPage)opiLab=null;
       rows = [];
       active = false;
       sessionEnded = false;

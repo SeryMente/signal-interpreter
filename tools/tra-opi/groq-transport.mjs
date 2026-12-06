@@ -1,6 +1,6 @@
 // Trusted server-side adapter only. No runtime activation, no default authorization.
 // A deploying owner must provide a verified, per-request authorization and secret supplier.
-import { PROFILE, validateWav } from "./engine.mjs";
+import { PROFILE, validateWav } from "../../extension/tra-opi/engine.mjs";
 const error=(code,retryAfterMs)=>Object.assign(new Error(code),{code,retryAfterMs});
 export function createGroqTransport({getCredential,authorize,fetchImpl=globalThis.fetch}){
   if(typeof getCredential!=="function"||typeof authorize!=="function"||typeof fetchImpl!=="function")throw new Error("secure transport prerequisites required");

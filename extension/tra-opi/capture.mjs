@@ -1,4 +1,4 @@
-// Browser adapter, not wired to the product. Only consumes externally attested tracks.
+// Browser adapter. Wired only in the isolated synthetic lab until production attestation is available. Only consumes externally attested tracks.
 // No getUserMedia, tabCapture, track.stop(), replaceTrack or modification of call audio.
 import {createOpiSession} from "./engine.mjs";
 

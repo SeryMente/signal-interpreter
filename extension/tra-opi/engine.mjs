@@ -55,10 +55,10 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
   binding=Object.freeze({...binding});
   const lanes=new Map(sources.map(s=>[s.id,{source:Object.freeze({...s}),last:0,originMs:null,lastEnd:null,pending:0,queue:Promise.resolve(),paused:false,epoch:0,abort:new AbortController()}]));
   const controller=new AbortController(), rows=new Map(), assignments=new Map(), gaps=[];
-  let state="active",stopReason=null,dirty=false;
+  let state="active",stopReason=null,dirty=false,erased=false;
   const snapshot=()=>({state,stopReason,rows:projectDialogue([...rows.values()].map(r=>({...r,role:assignments.get(r.id)||assignments.get(r.source+":"+r.speakerId)||r.role}))),gaps:gaps.map(g=>({...g})),pending:[...lanes.values()].reduce((n,l)=>n+l.pending,0),microphonePaused:[...lanes.values()].some(l=>l.source.kind==="microphone"&&l.paused)});
   function notify(){if(dirty)return;dirty=true;queueMicrotask(()=>{dirty=false;try{onChange(snapshot());}catch{/* UI observer cannot interrupt capture or cause retry. */}});}
-  function gap(w,code){gaps.push({source:w.source,sequence:w.sequence,startMs:w.startMs,endMs:w.endMs,code});notify();}
+  function gap(w,code){if(erased)return;gaps.push({source:w.source,sequence:w.sequence,startMs:w.startMs,endMs:w.endMs,code});notify();}
   function stop(reason="cancelled"){if(state==="stopped")return;state="stopped";stopReason=reason;controller.abort();for(const l of lanes.values())l.abort.abort();notify();}
   function syncMic(allowed){
     for(const l of lanes.values())if(l.source.kind==="microphone"&&l.paused===allowed){
@@ -147,6 +147,6 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
   }
   function check(){if(state!=="active")return false;for(const l of lanes.values())if(l.source.kind==="remote")try{checkPolicy(l);}catch{return false;}return true;}
   function reportTail(source,startMs,endMs){if(!lanes.has(source)||!integer(startMs)||!integer(endMs)||startMs<0||endMs<=startMs)return false;gap({source,sequence:null,startMs,endMs},"tail-not-transcribed");return true;}
-  function clear(){stop("cancelled");rows.clear();assignments.clear();gaps.length=0;notify();}
+  function clear(){erased=true;stop("cancelled");rows.clear();assignments.clear();gaps.length=0;notify();}
   return Object.freeze({enqueue,assignRole,check,stop,clear,reportTail,snapshot,waitForIdle:()=>Promise.all([...lanes.values()].map(l=>l.queue))});
 }
