@@ -41,8 +41,8 @@ try{
  await page.bringToFront();
  await page.locator("#opiStart").click();
  try{await page.waitForFunction(()=>["pass","fail"].includes(document.getElementById("opiStatus").dataset.result),{},{timeout:45000});}catch(e){const stage=await page.locator("#opiStatus").getAttribute("data-stage").catch(()=>null);throw Error("Chromium laboratory timed out at "+(stage||"before-start"));}
- const state=await page.locator("#opiStatus").evaluate(e=>({result:e.dataset.result,stage:e.dataset.stage}));
- assert.equal(state.result,"pass","Actual Chromium lab failed at "+state.stage);
+ const state=await page.locator("#opiStatus").evaluate(e=>({result:e.dataset.result,stage:e.dataset.stage,reason:e.dataset.reason}));
+ assert.equal(state.result,"pass","Actual Chromium lab failed at "+state.stage+"; reason="+(state.reason||"unreported"));
  const cdp=await context.newCDPSession(page);
  const children=n=>[...(n.children||[]),...(n.shadowRoots||[]),...(n.contentDocument?[n.contentDocument]:[])];
  const collect=(n,cls,out=[])=>{const a=n.attributes||[];if(a.some((v,i)=>i%2===0&&v==="class"&&a[i+1].split(/\s+/).includes(cls))){const content=x=>x.nodeValue||children(x).map(content).join("");out.push(content(n));}for(const c of children(n))collect(c,cls,out);return out;};
