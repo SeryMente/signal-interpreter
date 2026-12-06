@@ -16,7 +16,7 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   if(!read())throw Error("capture-permission");
   binding=Object.freeze({...binding});
   const session=createOpiSession({binding,sources:input.map(({track,...s})=>s),getPolicy:read,send,onChange:s=>{if(s.state==="stopped")cleanup();onChange?.(s);}});
-  let ctx=null,unsub=null,watch=null,closed=false,started=false,finishing=false,finishPromise=null;
+  let ctx=null,unsub=null,watch=null,closed=false,started=false,finishing=false,finishPromise=null,startStage="track-listeners",attachFailed=false;
   const trackEnded=()=>stop("identity-lost");
   const clock=()=>Math.max(0,Math.round((ctx?.currentTime||0)*1000));
   function detach(id,recordTail=true){
@@ -64,7 +64,7 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     try{
       for(const s of input){if(s.kind==="microphone"&&p.microphoneAllowed!==true)detach(s.id);else if(!finishing)attach(s);}
       return true;
-    }catch{stop("capture-permission");return false;}
+    }catch{attachFailed=true;stop("capture-permission");return false;}
   }
   function finish(){
     if(finishPromise)return finishPromise;
@@ -93,14 +93,14 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   }
   try{
     for(const s of input)s.track.addEventListener("ended",trackEnded);
-    unsub=subscribePolicy(refresh);if(typeof unsub!=="function")throw Error("policy subscription required");
+    startStage="policy-subscription";unsub=subscribePolicy(refresh);if(typeof unsub!=="function")throw Error("policy subscription required");
     if(closed){try{unsub();}catch{}throw Error("capture revoked");}
-    ctx=new AudioContextImpl({sampleRate:16000,latencyHint:"interactive"});
+    startStage="audio-context";ctx=new AudioContextImpl({sampleRate:16000,latencyHint:"interactive"});
     if(ctx.sampleRate!==16000)throw Error("16 kHz unavailable");
-    await ctx.resume();if(!refresh())throw Error("capture revoked");
-    await ctx.audioWorklet.addModule(workletUrl);if(!refresh())throw Error("capture revoked");
-    started=true;if(!refresh())throw Error("capture revoked");
+    startStage="audio-resume";await ctx.resume();if(!refresh())throw Error("capture revoked");
+    startStage="worklet-module";await ctx.audioWorklet.addModule(workletUrl);if(!refresh())throw Error("capture revoked");
+    startStage="attach-tracks";started=true;if(!refresh())throw Error("capture revoked");
     watch=setInterval(refresh,250);
     return Object.freeze({stop,finish,assignRole:session.assignRole,snapshot:session.snapshot,waitForIdle:session.waitForIdle,clear:()=>{stop();session.clear();}});
-  }catch{stop("capture-permission");throw Error("capture-permission");}
+  }catch{stop("capture-permission");throw Object.assign(Error("capture-permission"),{stage:attachFailed?"attach-tracks":startStage});}
 }

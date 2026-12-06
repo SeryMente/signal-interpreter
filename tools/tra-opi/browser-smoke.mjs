@@ -19,7 +19,8 @@ try{
  await page.waitForFunction(async()=>{try{const r=await chrome.runtime.sendMessage({type:"SIGNAL_LAB_CONTEXT"});return r?.ok===true&&r.active!==true;}catch{return false;}},{},{timeout:15000});
  await page.locator("#opiStart").click();
  await page.waitForFunction(()=>["pass","fail"].includes(document.getElementById("opiStatus").dataset.result),{},{timeout:30000});
- assert.equal(await page.locator("#opiStatus").getAttribute("data-result"),"pass","Actual Chromium lab did not complete");
+ const state=await page.locator("#opiStatus").evaluate(e=>({result:e.dataset.result,stage:e.dataset.stage}));
+ assert.equal(state.result,"pass","Actual Chromium lab failed at "+state.stage);
  const cdp=await context.newCDPSession(page);
  const children=n=>[...(n.children||[]),...(n.shadowRoots||[]),...(n.contentDocument?[n.contentDocument]:[])];
  const collect=(n,cls,out=[])=>{const a=n.attributes||[];if(a.some((v,i)=>i%2===0&&v==="class"&&a[i+1].split(/\s+/).includes(cls))){const content=x=>x.nodeValue||children(x).map(content).join("");out.push(content(n));}for(const c of children(n))collect(c,cls,out);return out;};
