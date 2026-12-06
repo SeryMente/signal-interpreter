@@ -48,7 +48,7 @@ jobs:
   provider-preflight:
     name: Verify MSI credential provisioning (no call audio)
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
       - uses: actions/setup-node@v4
         with:
@@ -80,3 +80,27 @@ jobs:
           console.log("GROQ_ZDR_QUOTA_AND_PROCESSING_PERMISSION=NOT_ATTESTED_BY_MODEL_ACCESS");
           console.log("CALL_AUDIO_SENT=0");
           NODE
+
+      # Exact-SHA approval is deliberate: no paid audio requests on ordinary pushes.
+      # Set the approval variable only after dedicated MSI key provenance and
+      # authorized quota/cost for these two synthetic windows are established.
+      - name: Checkout exact candidate for approved synthetic provider test
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.sha }}
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install synthetic speech generator
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.sha }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+      - name: Real Groq functional acceptance (two synthetic windows only)
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.sha }}
+        env:
+          MSI_GROQ_API_KEY: ${{ secrets.MSI_GROQ_API_KEY }}
+          TRA_GROQ_APPROVED_SHA: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA }}
+          TRA_GROQ_HEAD_SHA: ${{ github.sha }}
+        run: node --test --test-name-pattern='^real Groq synthetic functional' tools/tra-opi/relay.test.mjs
+      - name: Declare blocked or unapproved real provider acceptance
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA != github.sha }}
+        run: echo 'TRA_GROQ_SYNTHETIC_ACCEPTANCE=NOT_RUN_EXACT_SHA_APPROVAL_REQUIRED'

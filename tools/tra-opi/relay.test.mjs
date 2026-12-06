@@ -155,3 +155,57 @@ test("cancelled unresponsive authority cannot hold the relay open or read audio"
  const pending=handler(new Request(endpoint,{method:"POST",headers:{origin,authorization:"Bearer "+token,"content-type":"application/json"},body,signal:controller.signal}));
  await started;controller.abort();assert.equal((await pending).status,403);release(null);
 });
+
+ // This branch is never registered by the ordinary synthetic suite. It is
+ // activated only in the existing provider job after exact-SHA approval.
+ // No call recording, microphone, user speech, persistent file, or extra service.
+ if(process.env.TRA_GROQ_APPROVED_SHA!==undefined||process.env.TRA_GROQ_HEAD_SHA!==undefined){
+   test("real Groq synthetic functional EN/ES through the existing HTTP boundary",{timeout:85000},async()=>{
+     const head=process.env.TRA_GROQ_HEAD_SHA,approval=process.env.TRA_GROQ_APPROVED_SHA;
+     assert.ok(/^[a-f0-9]{40}$/.test(head||"")&&approval===head,"exact SHA approval required");
+     const key=process.env.MSI_GROQ_API_KEY;
+     assert.ok(typeof key==="string"&&key.trim().length>0,"dedicated MSI key required");
+     const {execFileSync}=await import("node:child_process");
+     let providerCalls=0;
+     const handler=createOpiRelayHandler({allowedOrigin:origin,
+       authorizeSession:async({token:t,binding:b})=>t===token&&b.sessionId===binding.sessionId&&
+         b.callId===binding.callId&&b.tabId===binding.tabId&&b.source==="remote"&&[1,2].includes(b.sequence)?
+         {...permit,binding:b,expiresAt:Date.now()+60000}:null,
+       getCredential:async()=>key,
+       fetchImpl:async(url,init)=>{
+         assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");
+         assert.ok(++providerCalls<=2,"two-window synthetic allowance exhausted");
+         return globalThis.fetch(url,init);
+       }});
+     const client=createRelayClient({endpoint,getSessionToken:()=>token,fetchImpl:async(url,init)=>{
+       assert.equal(url,endpoint);
+       const headers=new Headers(init.headers);headers.set("origin",origin);
+       return handler(new Request(url,{...init,headers}));
+     }});
+     const fixtures=[
+       {voice:"en-us",phrase:"No. Five milligrams.",language:/^(en|eng|english)$/i,meaning:/\bno\b.*\b(?:5|five)\s*(?:mg|milligrams?)\b/i},
+       {voice:"es",phrase:"No. Cinco miligramos.",language:/^(es|spa|spanish)$/i,meaning:/\bno\b.*\b(?:5|cinco)\s*(?:mg|miligramos?)\b/i}
+     ];
+     for(let i=0;i<fixtures.length;i++){
+       const f=fixtures[i],w=window("remote",{sequence:i+1,startMs:i*6000,endMs:i*6000+6500});
+       let speech,pcm;
+       try{
+         speech=execFileSync("espeak-ng",["-v",f.voice,"-s","140","--stdout",f.phrase],{maxBuffer:1024*1024,timeout:10000,stdio:["ignore","pipe","ignore"]});
+         pcm=execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i","pipe:0","-ac","1","-ar","16000","-f","s16le","-t","6.5","-af","apad","pipe:1"],{input:speech,maxBuffer:512*1024,timeout:10000,stdio:["pipe","pipe","ignore"]});
+         assert.equal(pcm.byteLength,WAV_BYTES-44,"fixed PCM length");
+         assert.ok(pcm.some(b=>b!==0),"synthetic speech required");
+         new Uint8Array(w.wav,44).set(pcm);
+         const start=performance.now(),result=await client(w,{signal:AbortSignal.timeout(25000)});
+         const elapsed=Math.round(performance.now()-start);
+         const text=result.segments.map(s=>s.text).join(" ");
+         assert.ok(result.segments.length>0&&f.meaning.test(text),"critical negation, number or unit not recognized");
+         assert.ok(result.segments.every(s=>f.language.test(s.language)),"language detection mismatch");
+         console.log("TRA_GROQ_SYNTHETIC_"+(i===0?"EN":"ES")+"=PASS; relay_ms="+elapsed);
+       }finally{
+         speech?.fill(0);pcm?.fill(0);new Uint8Array(w.wav).fill(0);
+       }
+     }
+     assert.equal(providerCalls,2);
+     console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=PASS; CALL_AUDIO_SENT=0");
+   });
+ }
