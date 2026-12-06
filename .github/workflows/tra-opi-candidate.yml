@@ -53,3 +53,39 @@ jobs:
             dist/SignalInterpreter-TRA-lab-candidate.zip.sha256
           if-no-files-found: error
           retention-days: 14
+
+  provider-preflight:
+    name: Verify MSI credential provisioning (no call audio)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Inspect dedicated MSI key availability and model access without revealing it
+        env:
+          MSI_GROQ_API_KEY: ${{ secrets.MSI_GROQ_API_KEY }}
+          LEGACY_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          const key = process.env.MSI_GROQ_API_KEY || "";
+          const legacy = process.env.LEGACY_GROQ_API_KEY || "";
+          console.log("MSI_DEDICATED_CREDENTIAL=" + (key ? "PRESENT" : "ABSENT"));
+          console.log("GENERIC_CREDENTIAL=" + (legacy ? "PRESENT_NOT_USED_PROVENANCE_UNVERIFIED" : "ABSENT"));
+          if (!key) {
+            console.log("GROQ_MODEL_ACCESS=NOT_VERIFIED_NO_DEDICATED_CREDENTIAL");
+          } else {
+            try {
+              const r = await fetch("https://api.groq.com/openai/v1/models/whisper-large-v3", {
+                headers: { Authorization: "Bearer " + key },
+                signal: AbortSignal.timeout(8000), redirect: "error", cache: "no-store"
+              });
+              const model = r.ok ? await r.json() : null;
+              console.log("GROQ_MODEL_ACCESS=" + (model?.id === "whisper-large-v3" ? "PASS" : "NOT_VERIFIED_HTTP_" + r.status));
+            } catch {
+              console.log("GROQ_MODEL_ACCESS=NOT_VERIFIED_TRANSPORT");
+            }
+          }
+          console.log("GROQ_ZDR_QUOTA_AND_PROCESSING_PERMISSION=NOT_ATTESTED_BY_MODEL_ACCESS");
+          console.log("CALL_AUDIO_SENT=0");
+          NODE
