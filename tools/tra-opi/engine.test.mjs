@@ -59,7 +59,7 @@ test("explicit start, wrong tab, mute, revocation, malformed WAV and sequence ga
  const q=setup();assert.equal((await q.enqueue(window("remote",2))).code,"sequence-gap");assert.equal(q.snapshot().state,"stopped");
 });
 test("server adapter exact profile, no prompt or language, no raw error body, gate before network",async()=>{
- let sends=0;const authorize=async()=>({captureAuthorized:true,providerAuthorized:true,zeroDataRetention:true,quotaConfirmed:true});
+ let sends=0;const authorize=async meta=>({captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,zeroDataRetention:true,quotaConfirmed:true,binding:{...meta},expiresAt:Date.now()+60000});
  const tx=createGroqTransport({getCredential:async()=>"synthetic-secret",authorize,fetchImpl:async (url,init)=>{sends++;assert.match(url,/api\.groq\.com/);assert.equal(init.body.get("model"),PROFILE.model);assert.equal(init.body.get("temperature"),"0");assert.equal(init.body.get("response_format"),"verbose_json");assert.equal(init.body.has("prompt"),false);assert.equal(init.body.has("language"),false);return new Response(JSON.stringify({text:"No 5 mg.",language:"en",segments:[{start:0,end:.4,text:"No 5 mg."}]}),{status:200});}});
  assert.equal((await tx(window("remote"))).segments[0].text,"No 5 mg.");
  const denied=createGroqTransport({getCredential:async()=>{throw Error("must not read");},authorize:async()=>({}),fetchImpl:async()=>{sends++;}});
@@ -105,7 +105,7 @@ test("browser handoff checks track identities, does not capture muted mic, detac
  p={...good(),trackIds:{mic:"M",remote:"R"}};await assert.rejects(()=>startOpiCapture({...options,sources:[options.sources[0],{...options.sources[1],role:ROLE.client,verified:true}]}),/capture-permission/);
 });
 test("provider cannot silently return incomplete text",async()=>{
- const tx=createGroqTransport({getCredential:async()=>"synthetic-secret",authorize:async()=>({captureAuthorized:true,providerAuthorized:true,zeroDataRetention:true,quotaConfirmed:true}),fetchImpl:async()=>new Response(JSON.stringify({text:"No, 5 mg.",segments:[{start:0,end:.4,text:"5 mg."}]}),{status:200})});
+ const tx=createGroqTransport({getCredential:async()=>"synthetic-secret",authorize:async meta=>({captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,zeroDataRetention:true,quotaConfirmed:true,binding:{...meta},expiresAt:Date.now()+60000}),fetchImpl:async()=>new Response(JSON.stringify({text:"No, 5 mg.",segments:[{start:0,end:.4,text:"5 mg."}]}),{status:200})});
  await assert.rejects(()=>tx(window("remote")),e=>e.code==="provider-response");
 });
 
