@@ -27,6 +27,23 @@
   var runtimeVersion = String(chrome.runtime.getManifest().version || "unknown");
   var runtimeApi = { version: runtimeVersion, dispose: disposeOverlay, snapshot: function(){ return {ready:runtimeStorageReady,hostMounted:!!(host && host.isConnected && root),rowCount:rows.length,active:active,contextReady:contextReady}; } };
   globalThis.__SIGNAL_CAPTION_OVERLAY_RUNTIME__ = runtimeApi;
+  // Extension isolated-world entry points, not a page-world API or a capture grant.
+  async function requestOpiSource(type){
+    var callId=currentCloudCallId();
+    if(runtimeDisposed||isLabPage||!callId)return {ok:false,reasonCode:"source-route"};
+    try{
+      var response=await chrome.runtime.sendMessage({type:type});
+      if(runtimeDisposed||currentCloudCallId()!==callId)return {ok:false,reasonCode:"identity-lost"};
+      if(!response||response.ok!==true)return {ok:false,reasonCode:response&&response.reasonCode||"source-unavailable"};
+      var context=type==="SIGNAL_OPI_SOURCE_PROBE"?response.context:response;
+      if(!context||context.callId!==callId||!context.documentId||!Number.isSafeInteger(context.tabId))return {ok:false,reasonCode:"identity-lost"};
+      return response;
+    }catch(_){return {ok:false,reasonCode:"source-unavailable"};}
+  }
+  if(!isLabPage&&isCloudInterpreterPage()){
+    runtimeApi.readOpiSourceContext=function(){return requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT");};
+    runtimeApi.probeOpiSources=function(){return requestOpiSource("SIGNAL_OPI_SOURCE_PROBE");};
+  }
   if(isLabPage) runtimeApi.setOpiLab=function(snapshot,assign){
     if(runtimeDisposed)return false;
     if(snapshot)opiLab={snapshot:snapshot,assign:assign};

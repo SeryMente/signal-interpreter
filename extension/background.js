@@ -1,4 +1,4 @@
-importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js","caption-lab.js");
+importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js","caption-lab.js","tra-opi/source-context.js");
 (function () {
   "use strict";
 
@@ -375,6 +375,24 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       nativeStatus: SignalCaptionBridge.getStatus ? SignalCaptionBridge.getStatus() : null,
       captionMode: "native-text-only"
     };
+  }
+  // OPI requires positive source document identity, unlike native-text URL fallback.
+  // No mutation, telemetry, permission prompt, capture or provider grant in these handlers.
+  async function readOpiSourceContext(sender){
+    if(!sender||sender.id!==chrome.runtime.id||sender.frameId!==0||!Number.isSafeInteger(sender.tab?.id))return {ok:false,reasonCode:"source-sender"};
+    const tab=await chrome.tabs.get(sender.tab.id);
+    const stored=await chrome.storage.local.get(["effectifState","signalLabLock"]);
+    return SignalOpiSource.bind({sender,tab,state:stored.effectifState,extensionId:chrome.runtime.id,labLocked:stored.signalLabLock===true||SignalCaptionLab.active()});
+  }
+  async function inspectOpiSourceTopology(sender){
+    const before=await readOpiSourceContext(sender);
+    if(!before.ok)return before;
+    const result=await chrome.scripting.executeScript({target:{tabId:before.tabId,documentIds:[before.documentId]},world:"MAIN",func:SignalOpiSource.probe,args:[before.callId]});
+    const after=await readOpiSourceContext(sender);
+    if(!SignalOpiSource.same(before,after)||result.length!==1||result[0].frameId!==0||result[0].documentId!==before.documentId)
+      return {ok:false,reasonCode:"identity-lost"};
+    const topology=SignalOpiSource.topology(result[0].result);
+    return topology.ok?{ok:true,context:after,topology,captureAuthorized:false,rolesVerified:false}:topology;
   }
   var captionControlQueue = Promise.resolve();
   var captionDurableReservationUntil = 0;
@@ -3127,6 +3145,11 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     }
     if (message && message.type === "EFFECTIF_EVENT" && SignalCaptionLab.isSender(sender)) { sendResponse({ok:true,environment:"lab",published:false}); return false; }
     if (!message) return false;
+    if (message.type === "SIGNAL_OPI_SOURCE_CONTEXT" || message.type === "SIGNAL_OPI_SOURCE_PROBE") {
+      const work=message.type==="SIGNAL_OPI_SOURCE_CONTEXT"?readOpiSourceContext(sender):inspectOpiSourceTopology(sender);
+      work.then(sendResponse).catch(function(){sendResponse({ok:false,reasonCode:"source-unavailable"});});
+      return true;
+    }
     if (message.type === "SIGNAL_CAPTION_OPEN_LOOKUP") {
       openCaptionLookup(message.kind, message.query).then(sendResponse).catch(function (error) {
         sendResponse({ ok: false, error: String(error && error.message || error).slice(0, 160) });

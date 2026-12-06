@@ -1,15 +1,17 @@
 {
   "schemaVersion": 1,
-  "purpose": "TRN-WHISPER-01: independent OPI Whisper candidate, three roles, isolated laboratory and verified package; preserve call, microphone and privacy controls.",
+  "purpose": "TRN-WHISPER-01: integrate independent OPI Whisper in the existing product with exact source-document identity and read-only topology, preserving call, microphone and privacy controls.",
   "allowedPaths": [
     ".github/sprint-scope.json",
     ".github/workflows/extension-package.yml",
     ".github/workflows/tra-opi-candidate.yml",
+    "extension/background.js",
     "extension/live-caption-overlay.js",
     "extension/tra-opi/capture.mjs",
     "extension/tra-opi/engine.mjs",
     "extension/tra-opi/pcm-worklet.js",
     "extension/tra-opi/relay-client.mjs",
+    "extension/tra-opi/source-context.js",
     "extension/ui/lab.html",
     "extension/ui/opi-lab.mjs",
     "payload-sha256.json",
@@ -20,17 +22,19 @@
     "tools/tra-opi/lab-static-test.mjs",
     "tools/tra-opi/package-candidate.mjs",
     "tools/tra-opi/relay-handler.mjs",
-    "tools/tra-opi/relay.test.mjs"
+    "tools/tra-opi/relay.test.mjs",
+    "tools/tra-opi/source-context.test.mjs"
   ],
   "criticalPathAuthorization": {
     "approved": true,
     "paths": [
       ".github/sprint-scope.json",
+      "extension/background.js",
       "extension/live-caption-overlay.js"
     ],
     "approver": "1interprete1",
     "approvedAt": "2026-12-06T20:12:11Z",
     "approvalReference": "Interprete: «Considerate previamente autorizado para todo eso que necesitas», 2026-12-06; response to explicit request to modify critical Transcription paths preserving existing locks and requiring privacy evidence before real conversations.",
-    "reason": "Explicit operator authorization for the TRA scope declaration and existing lab-only overlay projection. This declaration covers only the exact changed critical files; does not authorize unverified processing of third-party data or weaken trusted CI."
+    "reason": "Operator's express E2E authorization for exact listed TRA files, including read-only background source context and existing overlay. No authorization of third-party audio or weakening of trusted CI."
   }
 }

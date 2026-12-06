@@ -8,6 +8,7 @@ on:
       - 'extension/ui/opi-lab.mjs'
       - 'extension/ui/lab.html'
       - 'extension/live-caption-overlay.js'
+      - 'extension/background.js'
       - 'payload-sha256.json'
       - '.github/workflows/tra-opi-candidate.yml'
 permissions:
@@ -21,7 +22,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs
+      - run: node --test tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/source-context.test.mjs
       - run: node tools/tra-opi/lab-static-test.mjs
       - run: node tools/verify-release-package.mjs
       - run: |
@@ -41,19 +42,7 @@ jobs:
       - name: Verify actual Chromium lab (no live data or Groq)
         run: |
           TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node tools/tra-opi/browser-smoke.mjs
-      - name: Build isolated candidate package (not release)
-        run: |
-          node tools/tra-opi/package-candidate.mjs
-          (cd dist && zip -qr SignalInterpreter-TRA-lab-candidate.zip SignalInterpreter-TRA-candidate)
-          sha256sum dist/SignalInterpreter-TRA-lab-candidate.zip | tee dist/SignalInterpreter-TRA-lab-candidate.zip.sha256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SignalInterpreter-TRA-lab-candidate
-          path: |
-            dist/SignalInterpreter-TRA-lab-candidate.zip
-            dist/SignalInterpreter-TRA-lab-candidate.zip.sha256
-          if-no-files-found: error
-          retention-days: 14
+      # Operator no longer requests a separate downloadable laboratory candidate.
 
   provider-preflight:
     name: Verify MSI credential provisioning (no call audio)
