@@ -78,7 +78,7 @@ jobs:
           if (manifest.version !== '0.10.53') throw new Error('Unexpected package version');
           const inventory = JSON.parse(fs.readFileSync('payload-sha256.json', 'utf8'));
           const entries = inventory.files || inventory;
-          if (!Array.isArray(entries) || entries.length !== 71) throw new Error('Expected 71 inventoried payload files');
+          if (!Array.isArray(entries) || entries.length !== 72) throw new Error('Expected 72 inventoried payload files');
           fs.cpSync('extension', path.join(dest, 'extension'), { recursive: true });
           for (const entry of entries) {
             if (!entry || typeof entry.path !== 'string' || !fs.existsSync(entry.path)) {
