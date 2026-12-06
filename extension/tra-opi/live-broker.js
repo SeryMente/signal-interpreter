@@ -62,7 +62,7 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
        c=r.context;
      }else c=await readContext(sender);
      if(session!==s||!sameContext(s.lease.binding,c)){invalidate("identity-lost");throw fail("identity-lost");}
-     if(source==="mic"&&c.microphoneAllowed!==true)throw fail("capture-permission");
+     if(source==="mic"&&c.microphoneAllowed!==true)throw Object.assign(fail("capture-permission"),{localMicrophonePaused:true});
      return {session:s,context:c};
    }
    async function refresh(){
@@ -126,7 +126,7 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
        if(r.controller.signal.aborted||session!==s)throw fail("cancelled");
        lane.success=true;return {data};
      }catch(e){
-       if(codeOf(e)==="capture-permission"&&(meta.source!=="mic"||phase==="relay"))invalidate("capture-permission");
+       if(codeOf(e)==="capture-permission"&&(meta.source!=="mic"||phase==="relay"&&e?.localMicrophonePaused!==true))invalidate("capture-permission");
        throw e;
      }finally{if(wav)new Uint8Array(wav).fill(0);lane.pending=false;}
    }

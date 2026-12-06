@@ -19,7 +19,7 @@ function mockPort(){
  const request=(op,args={})=>new Promise(resolve=>{const id="r"+(++serial);waiting.set(id,resolve);onMessage.fire({id,op,...args});});
  return {port,request,events,disconnect:port.disconnect,fire:onMessage.fire};
 }
-async function fixture(configured=true){
+async function fixture(configured=true,options={}){
  let current={...context},liveTopology={...topology},allowed=true,network=0,preflights=0,uploads=0,sourceReads=0,secretReads=0;
  const authority=createOpiGrantAuthority({signingKey:randomBytes(32),readAuthority:async({binding:b})=>{
    if(!allowed||!P.sameStart(b,binding))return null;
@@ -29,7 +29,12 @@ async function fixture(configured=true){
  const handler=createOpiRelayHandler({allowedOrigin:origin,...authority,getCredential:async()=>{secretReads++;return "fixture-secret";},
    fetchImpl:async()=>{network++;return new Response(JSON.stringify({text:"No.",language:"en",segments:[{start:0,end:.4,text:"No."}]}));}});
  const fetchImpl=async(url,init)=>{assert.equal(url,endpoint);if(init.headers["Content-Type"]==="application/json")preflights++;else if(init.headers["Content-Type"]==="application/octet-stream")uploads++;
-   const headers=new Headers(init.headers);headers.set("origin",origin);return handler(new Request(url,{...init,headers}));};
+   const headers=new Headers(init.headers);headers.set("origin",origin);const response=await handler(new Request(url,{...init,headers}));
+   if(options.muteOnMicPreflight&&headers.get("content-type")==="application/json"){
+     const input=JSON.parse(init.body);
+     if(input.schema==="msi-opi-window-preflight/v1"&&input.binding.source==="mic")current={...current,microphoneAllowed:false};
+   }
+   return response;};
  const broker=B.createOpiLiveBroker({endpoint:configured?endpoint:null,readContext:async()=>{sourceReads++;return {...current};},
   inspectTopology:async()=>{sourceReads++;return {ok:true,context:{...current},topology:liveTopology};},fetchImpl});
  const grant=await authority.issueGrant(binding,{ttlMs:60000});
@@ -85,4 +90,12 @@ test("availability is safe and does not reveal the capability",async()=>{
  const f=await fixture(),p=mockPort();f.broker.installGrant(17,f.grant.token);f.broker.attach(p.port);
  const r=await p.request("availability");assert.equal(r.configured,true);assert.equal(r.grantAvailable,true);
  assert.ok(!JSON.stringify(r).includes(f.grant.token));assert.equal(f.counts().network,0);p.disconnect();
+});
+
+test("MIC mute between metadata approval and audio upload pauses only MIC; remote stays active",async()=>{
+ const f=await fixture(true,{muteOnMicPreflight:true}),p=mockPort();f.broker.installGrant(17,f.grant.token);f.broker.attach(p.port);
+ const start=await p.request("start",{explicitStart:true,binding});assert.equal(start.ok,true);
+ const denied=await p.request("window",win(start.lease.sessionId,"mic"));assert.equal(denied.reasonCode,"capture-permission");
+ assert.equal(f.counts().uploads,0);assert.equal(f.counts().network,0);assert.equal(f.broker.status(17).active,true);assert.equal(p.events.length,0);
+ assert.equal((await p.request("window",win(start.lease.sessionId,"remote-1"))).ok,true);assert.equal(f.counts().uploads,1);assert.equal(f.counts().network,1);p.disconnect();
 });

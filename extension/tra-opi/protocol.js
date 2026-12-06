@@ -45,7 +45,13 @@ function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,
     }catch{throw fail(signal?.aborted?"cancelled":"provider-response");}
     if(signal?.aborted)throw fail("cancelled");
     if(permit.expiresAt<=Date.now())throw fail("capture-permission");
-    try{await checkUpload(meta,{signal});}catch(e){throw fail(signal?.aborted?"cancelled":e?.code==="identity-lost"?"identity-lost":"capture-permission");}
+    try{await checkUpload(meta,{signal});}catch(e){
+      const error=fail(signal?.aborted?"cancelled":e?.code==="identity-lost"?"identity-lost":"capture-permission");
+      // Only the local check may report a MIC pause. A denial from the relay
+      // remains a session-wide authority failure.
+      if(error.code==="capture-permission"&&e?.localMicrophonePaused===true)error.localMicrophonePaused=true;
+      throw error;
+    }
     if(signal?.aborted)throw fail("cancelled");
     if(permit.expiresAt<=Date.now())throw fail("capture-permission");
     let response;
