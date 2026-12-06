@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createOpiSession,PROFILE,ROLE} from "../../extension/tra-opi/engine.mjs";
 import {createRelayClient,WAV_BYTES} from "../../extension/tra-opi/relay-client.mjs";
+import {startAuthorizedOpiCapture} from "../../extension/tra-opi/capture.mjs";
 import {createOpiRelayHandler} from "./relay-handler.mjs";
 const origin="chrome-extension://ldpbjhobnfgmhdoehehdmnbhhjckebmj", endpoint="https://relay.invalid/opi";
 const token="synthetic_session_token_only",binding={sessionId:"test-session",callId:"test-call",tabId:9,explicitStart:true};
@@ -47,4 +48,40 @@ test("relay client refuses mismatched response binding and insecure endpoint",as
  assert.throws(()=>createRelayClient({endpoint:"http://relay.invalid",getSessionToken:()=>token}));
  const client=createRelayClient({endpoint,getSessionToken:()=>token,fetchImpl:async()=>new Response(JSON.stringify({...binding,callId:"wrong",source:"remote",sequence:1,model:PROFILE.model,segments:[]}))});
  await assert.rejects(()=>client(window()),e=>e.code==="provider-response");
+});
+
+test("authorized capture -> PCM worklet handoff -> relay -> Groq adapter -> dialogue, with revocation",async()=>{
+ const {handler,counts}=pair();
+ let p={...binding,...permit,callActive:true,microphoneAllowed:true,processingAuthorized:true,relayEndpoint:endpoint,permitExpiresAt:Date.now()+60000,trackIds:{mic:"M",remote:"R"}};
+ let listener,created=0,ctx,network=0;const worklets=new Map();
+ class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";this.stops=0;}stop(){this.stops++;}}
+ const mic=new Track("M"),remote=new Track("R");
+ class AC{constructor(){created++;ctx=this;this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(){return{connect(){},disconnect(){}};}createGain(){return{gain:{value:1},connect(){},disconnect(){}};}async close(){this.closed=true;}}
+ class WN{constructor(_,__,opts){this.port={postMessage(){}};worklets.set(opts.processorOptions.source,this);}connect(){}disconnect(){}}
+ const options={binding,sources:[{id:"mic",kind:"microphone",role:ROLE.interpreter,track:mic},{id:"remote",kind:"remote",track:remote}],getPolicy:()=>p,subscribePolicy:f=>{listener=f;return()=>{listener=null;}},endpoint,getSessionToken:async()=>token,fetchImpl:async(url,init)=>{network++;const headers=new Headers(init.headers);headers.set("origin",origin);return handler(new Request(url,{...init,headers}));},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{}};
+ for(const field of ["processingAuthorized","zeroDataRetention","quotaConfirmed"]){
+   const before=p;p={...p,[field]:false};await assert.rejects(()=>startAuthorizedOpiCapture(options),/capture-permission/);p=before;
+ }
+ const before=p;p={...p,permitExpiresAt:Date.now()-1};await assert.rejects(()=>startAuthorizedOpiCapture(options),/capture-permission/);p=before;
+ p={...p,relayEndpoint:"https://wrong.invalid/opi"};await assert.rejects(()=>startAuthorizedOpiCapture(options),/capture-permission/);p=before;
+ assert.equal(created,0);assert.equal(network,0);
+ const cap=await startAuthorizedOpiCapture(options);
+ worklets.get("remote").port.onmessage({data:{type:"window",startMs:0,endMs:6500,wav:window().wav}});
+ await cap.waitForIdle();
+ assert.equal(counts().requests,1);assert.equal(cap.snapshot().rows[0].text,"No, 5 mg.");assert.equal(cap.snapshot().rows[0].role,ROLE.unknown);
+ p={...p,processingAuthorized:false};listener();
+ assert.equal(ctx.closed,true);assert.equal(cap.snapshot().state,"stopped");assert.equal(mic.stops+remote.stops,0);
+});
+test("revoked permit during token issuance prevents relay I/O",async()=>{
+ const {handler,counts}=pair();
+ let p={...binding,...permit,callActive:true,microphoneAllowed:true,processingAuthorized:true,relayEndpoint:endpoint,permitExpiresAt:Date.now()+60000,trackIds:{mic:"M",remote:"R"}};
+ const nodes=new Map();let network=0,ctx;
+ class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";}}
+ class AC{constructor(){ctx=this;this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(){return{connect(){},disconnect(){}};}createGain(){return{gain:{value:0},connect(){},disconnect(){}};}async close(){this.closed=true;}}
+ class WN{constructor(_,__,opts){this.port={postMessage(){}};nodes.set(opts.processorOptions.source,this);}connect(){}disconnect(){}}
+ const cap=await startAuthorizedOpiCapture({binding,sources:[{id:"mic",kind:"microphone",role:ROLE.interpreter,track:new Track("M")},{id:"remote",kind:"remote",track:new Track("R")}],getPolicy:()=>p,subscribePolicy:()=>()=>{},endpoint,getSessionToken:async()=>{p={...p,quotaConfirmed:false};return token;},fetchImpl:async()=>{network++;throw Error("unexpected network");},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{}});
+ nodes.get("remote").port.onmessage({data:{type:"window",startMs:0,endMs:6500,wav:window().wav}});
+ await cap.waitForIdle();
+ assert.equal(network,0);assert.equal(counts().requests,0);assert.equal(cap.snapshot().rows.length,0);
+ cap.stop();assert.equal(ctx.closed,true);
 });

@@ -1,6 +1,7 @@
 // Browser adapter. Wired only in the isolated synthetic lab until production attestation is available. Only consumes externally attested tracks.
 // No getUserMedia, tabCapture, track.stop(), replaceTrack or modification of call audio.
 import {createOpiSession} from "./engine.mjs";
+import {createRelayClient,sessionTokenValid} from "./relay-client.mjs";
 
 export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy,send,onChange,workletUrl,
   AudioContextImpl=globalThis.AudioContext,AudioWorkletNodeImpl=globalThis.AudioWorkletNode,MediaStreamImpl=globalThis.MediaStream,startupTimeoutMs=5000}){
@@ -111,4 +112,34 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     watch=setInterval(refresh,250);
     return Object.freeze({stop,finish,assignRole:session.assignRole,snapshot:session.snapshot,waitForIdle:session.waitForIdle,clear:()=>{stop();session.clear();}});
   }catch{stop("capture-permission");throw Object.assign(Error("capture-permission"),{stage:attachFailed?"attach-tracks":startStage});}
+}
+
+// Integration boundary for an extension-controlled source and trusted server permit.
+// No permission prompt, default endpoint, credential storage, platform hook or implied live activation.
+// The caller must obtain actual track identities and an independently authenticated, revocable permit.
+export async function startAuthorizedOpiCapture({binding,sources,getPolicy,subscribePolicy,endpoint,getSessionToken,fetchImpl,onChange,workletUrl,AudioContextImpl,AudioWorkletNodeImpl,MediaStreamImpl,startupTimeoutMs}){
+  if(typeof getPolicy!=="function"||typeof subscribePolicy!=="function"||typeof getSessionToken!=="function")throw Error("capture-permission");
+  let providerDenied=false;
+  let url;try{url=new URL(endpoint).href;}catch{throw Error("capture-permission");}
+  const read=()=>{
+    let p;try{p=getPolicy();}catch{return null;}
+    if(providerDenied||!p||p.sessionId!==binding?.sessionId||p.callId!==binding?.callId||p.tabId!==binding?.tabId||
+      p.callActive!==true||p.captureAuthorized!==true||p.providerAuthorized!==true||
+      p.processingAuthorized!==true||p.zeroDataRetention!==true||p.quotaConfirmed!==true||
+      p.relayEndpoint!==url||!Number.isFinite(p.permitExpiresAt)||p.permitExpiresAt<=Date.now())return null;
+    return p;
+  };
+  if(!read())throw Error("capture-permission");
+  const relay=createRelayClient({endpoint:url,fetchImpl,getSessionToken:async(meta)=>{
+    const p=read();if(!p||meta.sessionId!==binding.sessionId||meta.callId!==binding.callId||meta.tabId!==binding.tabId)throw Error("capture-permission");
+    const token=await getSessionToken(meta);
+    if(!read()||!sessionTokenValid(token))throw Error("capture-permission");
+    return token;
+  }});
+  const send=async(w,options)=>{
+    if(!read())throw Object.assign(Error("capture-permission"),{code:"capture-permission"});
+    try{return await relay(w,options);}
+    catch(e){if(e?.code==="capture-permission")providerDenied=true;throw e;}
+  };
+  return startOpiCapture({binding,sources,getPolicy:read,subscribePolicy,send,onChange,workletUrl,AudioContextImpl,AudioWorkletNodeImpl,MediaStreamImpl,startupTimeoutMs});
 }
