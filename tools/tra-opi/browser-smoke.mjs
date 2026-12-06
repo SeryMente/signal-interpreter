@@ -11,19 +11,29 @@ const id=[...createHash("sha256").update(Buffer.from(manifest.key,"base64")).dig
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),"tra-chromium-"));
 let context;
 try{
- context=await chromium.launchPersistentContext(profile,{channel:"chromium",headless:true,args:["--disable-extensions-except="+root,"--load-extension="+root,"--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"]});
- await context.route(/^https?:\/\//,route=>route.abort("blockedbyclient"));
- const page=await context.newPage();
- await page.goto("chrome-extension://"+id+"/extension/ui/lab.html");
- await page.locator("#opiStart").waitFor();
+ const launch=()=>chromium.launchPersistentContext(profile,{channel:"chromium",headless:true,args:["--disable-extensions-except="+root,"--load-extension="+root,"--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"]});
+ async function isolatedPage(){
+   await context.route(/^https?:\/\//,route=>route.abort("blockedbyclient"));
+   const p=await context.newPage();
+   await p.goto("chrome-extension://"+id+"/extension/ui/lab.html");
+   await p.locator("#opiStart").waitFor();
+   return p;
+ }
+ // Provision only the disposable profile's existing lab lock, then terminate
+ // the entire first browser. Any in-flight install/login bootstrap dies with it.
+ context=await launch();
+ const setup=await isolatedPage();
+ await setup.evaluate(async()=>{
+   await chrome.storage.local.set({signalLabLock:true});
+   const s=await chrome.storage.local.get("signalLabLock");
+   if(s.signalLabLock!==true)throw Error("lab-lock-not-persisted");
+ });
+ await context.close();context=null;
+ // Restart with the persisted lock already active before onStartup runs.
+ context=await launch();
+ const page=await isolatedPage();
+ assert.equal(await page.evaluate(async()=>(await chrome.storage.local.get("signalLabLock")).signalLabLock),true,"Lab lock not persisted across restart");
  await page.waitForFunction(async()=>{try{const r=await chrome.runtime.sendMessage({type:"SIGNAL_LAB_CONTEXT"});return r?.ok===true&&r.active!==true;}catch{return false;}},{},{timeout:15000});
- // This disposable profile starts MSI's normal login bootstrap on installation.
- // Use the existing laboratory lock, never disable the product isolation guard.
- await page.evaluate(()=>chrome.storage.local.set({signalLabLock:true}));
- await page.waitForFunction(async()=>{
-   const s=await chrome.storage.local.get("signalCloudLoginBootstrap");
-   return s.signalCloudLoginBootstrap?.state!=="checking";
- },{},{timeout:20000});
  const isolation=await page.evaluate(async()=>{
    const stored=await chrome.storage.local.get("effectifState");
    if(stored.effectifState?.callId)return {ok:false,reason:"call-state-present"};
