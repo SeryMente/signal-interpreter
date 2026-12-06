@@ -16,7 +16,7 @@ function pair(options={}){
  let requests=0,secretReads=0,permitReads=0,uploads=0,checks=0,valid=true;
  const handler=createOpiRelayHandler({allowedOrigin:origin,
    authorizeSession:async({token:t,binding:b})=>{permitReads++;return valid&&t===token&&b.sessionId===binding.sessionId&&b.callId===binding.callId&&b.tabId===binding.tabId&&["mic","remote"].includes(b.source)?{...permit,binding:{...b,...options.bindingOverride},expiresAt:Date.now()+(options.expired?-1:60000),...options.permitOverride}:null;},
-   getCredential:async()=>{secretReads++;if(options.revokeOnKey)valid=false;return "mock_provider_secret";},
+   getCredential:async()=>{secretReads++;if(options.revokeOnKey)valid=false;return options.missingKey?null:"mock_provider_secret";},
    fetchImpl:async(url,init)=>{requests++;if(options.revokeOnResponse)valid=false;assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");assert.equal(init.headers.Authorization,"Bearer mock_provider_secret");assert.equal(init.body.get("model"),PROFILE.model);assert.equal(init.body.get("file").size,WAV_BYTES);return new Response(JSON.stringify({text:"No, 5 mg.",language:"en",segments:[{start:0,end:.4,text:"No, 5 mg."}]}));}
  });
  const client=createRelayClient({endpoint,getSessionToken:async()=>options.token??token,fetchImpl:async(url,init)=>{
@@ -31,7 +31,7 @@ function pair(options={}){
 test("isolated browser contract -> authenticated server -> Groq adapter -> literal OPI engine",async()=>{
  const {client,counts}=pair();
  const s=createOpiSession({binding,sources:[{id:"mic",kind:"microphone",role:ROLE.interpreter},{id:"remote",kind:"remote"}],getPolicy:()=>({...binding,callActive:true,captureAuthorized:true,providerAuthorized:true,microphoneAllowed:true}),send:client});
- assert.equal((await s.enqueue(window())).ok,true);const row=s.snapshot().rows[0];assert.equal(row.text,"No, 5 mg.");assert.equal(row.role,ROLE.unknown);assert.equal(counts().requests,1);assert.equal(counts().secretReads,1);
+ assert.equal((await s.enqueue(window())).ok,true);const row=s.snapshot().rows[0];assert.equal(row.text,"No, 5 mg.");assert.equal(row.role,ROLE.unknown);assert.equal(counts().requests,1);assert.equal(counts().secretReads,2);
  assert.equal(s.assignRole(row.id,ROLE.lep),true);assert.equal(s.snapshot().rows[0].role,ROLE.lep);
 });
 test("wrong origin, token, binding and revocation all fail before provider network",async()=>{
@@ -97,7 +97,7 @@ test("server independently denies missing processing authority, expired and mism
 test("server suppresses transcription if permission is revoked during provider response",async()=>{
  const {client,counts}=pair({revokeOnResponse:true});
  await assert.rejects(()=>client(window()),e=>e.code==="capture-permission");
- assert.equal(counts().requests,1);assert.equal(counts().secretReads,1);
+ assert.equal(counts().requests,1);assert.equal(counts().secretReads,2);
 });
 
 test("fresh exact-window authority is checked without audio; denial sends zero audio bytes to relay",async()=>{
@@ -112,5 +112,46 @@ test("local revocation after fresh server metadata check prevents actual upload"
    if(init.headers["Content-Type"]==="application/octet-stream")uploads++;
    const headers=new Headers(init.headers);headers.set("origin",origin);return handler(new Request(url,{...init,headers}));
  }});
- await assert.rejects(()=>client(window()),e=>e.code==="identity-lost");assert.equal(uploads,0);assert.equal(counts().requests,0);assert.equal(counts().secretReads,0);
+ await assert.rejects(()=>client(window()),e=>e.code==="identity-lost");assert.equal(uploads,0);assert.equal(counts().requests,0);assert.equal(counts().secretReads,1);
+});
+
+test("withdrawn dedicated key and revocation during preflight prevent every audio upload",async()=>{
+ for(const options of [{missingKey:true},{revokeOnKey:true}]){
+  const {client,counts}=pair(options);
+  await assert.rejects(()=>client(window()),e=>e.code===(options.missingKey?"provider-unavailable":"capture-permission"));
+  assert.equal(counts().checks,1);assert.equal(counts().uploads,0);assert.equal(counts().requests,0);assert.equal(counts().secretReads,1);
+ }
+});
+function audioHeaders(w){
+ const {sessionId,callId,tabId,source,sequence,startMs,endMs}=w;
+ return {origin,authorization:"Bearer "+token,"content-type":"application/octet-stream","x-msi-opi":JSON.stringify({sessionId,callId,tabId,source,sequence,startMs,endMs})};
+}
+test("oversized streamed audio wipes received chunks without credential or provider access",async()=>{
+ const {handler,counts}=pair();
+ const prefix=new Uint8Array(64).fill(71),excess=new Uint8Array(WAV_BYTES).fill(29);
+ const body=new ReadableStream({start(c){c.enqueue(prefix);c.enqueue(excess);c.close();}});
+ const r=await handler(new Request(endpoint,{method:"POST",headers:audioHeaders(window()),body,duplex:"half"}));
+ assert.equal(r.status,400);assert.ok(prefix.every(x=>x===0));assert.ok(excess.every(x=>x===0));
+ assert.equal(counts().requests,0);assert.equal(counts().secretReads,0);
+});
+test("aborted upload cancels stalled stream, wipes received audio, and never contacts provider",async()=>{
+ const {handler,counts}=pair();
+ const prefix=new Uint8Array(64).fill(97),controller=new AbortController();
+ let cancelled=false,release;const next=new Promise(r=>{release=r;});
+ const body=new ReadableStream({start(c){c.enqueue(prefix);},pull(){release();return new Promise(()=>{});},cancel(){cancelled=true;}});
+ const request=new Request(endpoint,{method:"POST",headers:audioHeaders(window()),body,duplex:"half",signal:controller.signal});
+ const pending=handler(request);
+ await next;await new Promise(r=>setImmediate(r));controller.abort();
+ const result=await pending;
+ assert.equal(result.status,403);assert.equal(cancelled,true);assert.ok(prefix.every(x=>x===0));
+ assert.equal(counts().requests,0);assert.equal(counts().secretReads,0);
+});
+test("cancelled unresponsive authority cannot hold the relay open or read audio",async()=>{
+ let entered,release;const started=new Promise(r=>{entered=r;});
+ const handler=createOpiRelayHandler({allowedOrigin:origin,authorizeSession:()=>{entered();return new Promise(r=>{release=r;});},
+   getCredential:async()=>{assert.fail("credential read");},fetchImpl:async()=>{assert.fail("provider I/O");}});
+ const controller=new AbortController();
+ const body=JSON.stringify({schema:"msi-opi-window-preflight/v1",binding:window()});
+ const pending=handler(new Request(endpoint,{method:"POST",headers:{origin,authorization:"Bearer "+token,"content-type":"application/json"},body,signal:controller.signal}));
+ await started;controller.abort();assert.equal((await pending).status,403);release(null);
 });
