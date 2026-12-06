@@ -78,10 +78,18 @@ try{
  const trackIds=await fixture.evaluate(async()=>{
    const ctx=new AudioContext({sampleRate:16000,sinkId:{type:"none"}});
    const pc=new RTCPeerConnection({iceServers:[]});
-   const streams=Array.from({length:3},()=>ctx.createMediaStreamDestination().stream);
+   const destinations=Array.from({length:3},()=>ctx.createMediaStreamDestination());
+   const streams=destinations.map(d=>d.stream);
    pc.addTrack(streams[0].getAudioTracks()[0],streams[0]);
    for(const stream of streams){const el=document.createElement("audio");el.muted=true;el.autoplay=false;el.srcObject=stream;document.body.append(el);}
-   window.__TRA_FIXTURE_ONLY__={ctx,pc,streams};
+   // Tones stay entirely inside the disposable fixture's MediaStream destinations.
+   const tones=streams.map((stream,i)=>{
+     const osc=ctx.createOscillator(),gain=ctx.createGain();
+     osc.frequency.value=300+100*i;gain.gain.value=0.12;
+     // Obtain the corresponding destination through the graph created above.
+     osc.connect(gain);gain.connect(destinations[i]);osc.start();return {osc,gain};
+   });
+   window.__TRA_FIXTURE_ONLY__={ctx,pc,streams,tones};
    return streams.map(s=>s.getAudioTracks()[0].id);
  });
  await worker.evaluate(async tabId=>{
@@ -119,6 +127,75 @@ try{
  },tabId);
  assert.deepEqual(liveGate,{code:"provider-unconfigured",resolved:false,created:false});
  console.log("TRA_PRODUCTION_LIVE_GATE=PASS; actual extension module and worker port refuse unprovisioned provider before capture");
+ // The production controller now runs its actual AudioWorklet against the exact
+ // document-bound fixture tracks. Only its injected port is simulated, in CI.
+ // Never configure the actual background provider or change its permission gate.
+ await fixture.evaluate(()=>{
+   const button=document.createElement("button");button.id="tra-fixture-clock";button.textContent="Start fixture clock";
+   button.addEventListener("click",()=>void window.__TRA_FIXTURE_ONLY__.ctx.resume());document.body.append(button);
+ });
+ await fixture.bringToFront();
+ await fixture.locator("#tra-fixture-clock").click();
+ await fixture.waitForFunction(()=>window.__TRA_FIXTURE_ONLY__.ctx.state==="running");
+ const controllerGraph=await worker.evaluate(async tabId=>{
+   const list=await chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:async()=>{
+     const module=await import(chrome.runtime.getURL("extension/tra-opi/live-controller.mjs"));
+     const runtime=globalThis.__SIGNAL_CAPTION_OVERLAY_RUNTIME__;
+     const probe=await runtime.resolveOpiSources();
+     if(!probe.ok)return {ok:false,stage:"source"};
+     const sourceTracks=probe.sources.map(s=>s.track),initial=sourceTracks.map(t=>({id:t.id,enabled:t.enabled,readyState:t.readyState}));
+     const evt=()=>{const set=new Set();return {addListener:f=>set.add(f),fire:x=>{for(const f of [...set])f(x);}};};
+     const onMessage=evt(),onDisconnect=evt(),windows=[],errors=[];
+     let closed=false,lease=null,latest=null,stopReason=null,session=null;
+     const roles=["INTÉRPRETE","CLIENTE","LEP"],texts={"remote-1":"No, 5 mg.","remote-2":"No, cinco miligramos."};
+     const port={name:module.PORT,onMessage,onDisconnect,disconnect(){if(!closed){closed=true;onDisconnect.fire();}},postMessage(m){
+       if(m.op==="cancel")return;
+       queueMicrotask(()=>{
+         if(closed)return;
+         const reply=value=>onMessage.fire({id:m.id,ok:true,...value});
+         if(m.op==="availability")reply({configured:true,grantAvailable:true,active:false});
+         else if(m.op==="start"){
+           lease={binding:m.binding,sessionId:"ci-fixture-only",expiresAt:Date.now()+60000,captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,zeroDataRetention:true,quotaConfirmed:true,
+             sources:m.binding.sources.map((s,i)=>({...s,sourceVerified:true,roleVerified:true,role:roles[i]}))};
+           reply({lease,microphoneAllowed:false});
+         }else if(m.op==="check")reply({microphoneAllowed:false,expiresAt:lease.expiresAt});
+         else if(m.op==="window"){
+           try{
+             const w=m.window,raw=Uint8Array.from(atob(m.wav),x=>x.charCodeAt(0)),v=new DataView(raw.buffer);
+             globalThis.SignalOpiProtocol.validateWav(raw.buffer);
+             if(w.source==="mic"||w.sessionId!==lease.sessionId||w.callId!==probe.context.callId||w.tabId!==probe.context.tabId||w.endMs-w.startMs!==6500)throw Error("window-contract");
+             let peak=0;for(let i=44;i<raw.length;i+=2)peak=Math.max(peak,Math.abs(v.getInt16(i,true)));
+             if(peak<100)throw Error("silent-fixture-window");
+             raw.fill(0);windows.push({source:w.source,sequence:w.sequence});
+             reply({data:{sessionId:w.sessionId,source:w.source,sequence:w.sequence,model:"whisper-large-v3",
+               segments:[{startMs:w.startMs,endMs:w.startMs+500,text:texts[w.source],language:w.source==="remote-1"?"en":"es"}]}});
+           }catch(e){errors.push(e.message);onMessage.fire({id:m.id,ok:false,reasonCode:"provider-response"});}
+         }
+       });
+     }};
+     try{
+       session=await module.startDocumentOpiSession({explicitStart:true,openPort:()=>port,resolveSources:()=>runtime.resolveOpiSources(),
+         sourceStillCurrent:(meta,sources)=>location.pathname==="/call/tra-fixture"&&sources.every((s,i)=>s.track===sourceTracks[i]&&s.track.readyState==="live"),
+         subscribeState:fn=>{chrome.storage.onChanged.addListener(fn);return()=>chrome.storage.onChanged.removeListener(fn);},
+         workletUrl:chrome.runtime.getURL("extension/tra-opi/pcm-worklet.js"),
+         onSnapshot:s=>{latest=s;},onStop:r=>{stopReason=r;}});
+       const end=Date.now()+17000;
+       while(Date.now()<end&&!(latest?.rows?.some(r=>r.role==="CLIENTE")&&latest?.rows?.some(r=>r.role==="LEP"))&&!stopReason&&!errors.length)await new Promise(r=>setTimeout(r,100));
+       const before=latest;
+       if(!before||errors.length||stopReason||!before.microphonePaused||!before.rows.some(r=>r.role==="CLIENTE"&&r.text===texts["remote-1"])||!before.rows.some(r=>r.role==="LEP"&&r.text===texts["remote-2"])||windows.some(w=>w.source==="mic"))
+         return {ok:false,stage:"pcm",errors,stopReason,rows:before?.rows?.length??0,windows};
+       const count=windows.length;
+       onMessage.fire({event:"revoked",reasonCode:"capture-permission"});
+       await new Promise(r=>setTimeout(r,400));
+       const unchanged=sourceTracks.every((t,i)=>t.id===initial[i].id&&t.enabled===initial[i].enabled&&t.readyState===initial[i].readyState);
+       return {ok:closed&&latest===null&&session.snapshot()===null&&windows.length===count&&unchanged&&stopReason==="capture-permission",stage:"revocation",count,unchanged,stopReason};
+     }catch(e){return {ok:false,stage:"startup",code:e.code||"error",stopReason,errors};}
+     finally{session?.stop();}
+   },args:[]});
+   return list[0]?.result;
+ },tabId);
+ assert.equal(controllerGraph?.ok,true,"Production controller PCM/revocation fixture failed: "+JSON.stringify(controllerGraph));
+ console.log("TRA_PRODUCTION_CAPTURE_GRAPH=PASS; actual document-bound PCM and two remote roles, MIC paused, revocation/purge, call tracks unchanged; injected CI-only port");
  await fixture.evaluate(()=>document.querySelector("audio").remove());
  const unavailable=await inspect();assert.equal(unavailable.ok,false);assert.equal(unavailable.reasonCode,"outgoing-track-reference-unavailable");
  await worker.evaluate(()=>chrome.storage.local.set({signalLabLock:true}));
