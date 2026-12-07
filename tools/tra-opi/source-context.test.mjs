@@ -121,9 +121,15 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
    ctx=await chromium.launchPersistentContext(profile,{channel:"chromium",headless:true,args:["--disable-extensions-except="+root,"--load-extension="+root,"--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost","--autoplay-policy=no-user-gesture-required"]});
    await ctx.route(/^https?:\/\//,r=>r.request().url()===fixtureUrl?
      r.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>TRA synthetic isolated fixture</title><main>Controlled fixture</main>"}):r.abort("blockedbyclient"));
-   const worker=ctx.serviceWorkers().find(w=>w.url().startsWith("chrome-extension://"+id+"/"))||await ctx.waitForEvent("serviceworker",{timeout:15000});
+   // Use a positively identified packaged extension document for privileged
+   // fixture administration. An arbitrary serviceworker event can refer to a
+   // Chromium component rather than this extension.
+   const control=await ctx.newPage();
+   await control.goto("chrome-extension://"+id+"/extension/ui/popup.html");
+   await control.waitForFunction(expected=>globalThis.chrome?.runtime?.id===expected&&
+     !!chrome.storage?.local&&!!chrome.scripting?.executeScript,id,{timeout:15000});
    // Synthetic state only, with microphone fail-closed and auto-answer off.
-   await worker.evaluate(async()=>{
+   await control.evaluate(async()=>{
      const current=(await chrome.storage.local.get("effectifConfig")).effectifConfig||{};
      await chrome.storage.local.set({signalLabLock:true,effectifConfig:{...current,autoAnswerEnabled:false,transcriptionEnabled:false}});
    });
@@ -139,14 +145,14 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
      window.__TRA_R37_FIXTURE__={audioContext,pc,tracks,elements};
      return tracks.map(t=>t.id);
    });
-   const tabId=await worker.evaluate(async u=>(await chrome.tabs.query({})).find(t=>t.url===u)?.id,fixtureUrl);
+   const tabId=await control.evaluate(async u=>(await chrome.tabs.query({})).find(t=>t.url===u)?.id,fixtureUrl);
    assert.ok(Number.isSafeInteger(tabId));
-   await worker.evaluate(async tabId=>{
+   await control.evaluate(async tabId=>{
      const state=(await chrome.storage.local.get("effectifState")).effectifState||{};
      await chrome.storage.local.set({signalLabLock:false,effectifState:{...state,callId:"tra-r37-fixture",callStartedAt:new Date().toISOString(),callSourceTabId:tabId,
        pendingCallEnd:null,microphoneMuted:true,microphoneOutputMuted:true}});
    },tabId);
-   const inspect=()=>worker.evaluate(async tabId=>{
+   const inspect=()=>control.evaluate(async tabId=>{
      const [{result}]=await chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:async()=>{
        if(!globalThis.SignalOpiCallDocument)return {ok:false,reasonCode:"adapter-missing"};
        const r=await globalThis.SignalOpiCallDocument.resolveSources();
@@ -163,7 +169,7 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
    assert.equal(result.captureAuthorized,false);assert.equal(result.rolesVerified,false);assert.equal(result.micAllowed,false);
    assert.deepEqual(result.kinds,["microphone","remote","remote"]);
    assert.equal(result.ids[0],ids[0]);assert.deepEqual(result.ids.slice(1).sort(),ids.slice(1).sort());
-   const availability=await worker.evaluate(async tabId=>{
+   const availability=await control.evaluate(async tabId=>{
      const [{result}]=await chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:()=>new Promise((resolve,reject)=>{
        const port=chrome.runtime.connect({name:"signal-opi-live/v1"});
        const timer=setTimeout(()=>{port.disconnect();reject(Error("availability timeout"));},3000);
@@ -176,7 +182,7 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
    // capture path. The read-only resolver must fail closed.
    await page.evaluate(()=>window.__TRA_R37_FIXTURE__.elements[0].remove());
    const unavailable=await inspect();assert.equal(unavailable.ok,false);assert.equal(unavailable.reasonCode,"outgoing-track-reference-unavailable");
-   await worker.evaluate(()=>chrome.storage.local.set({signalLabLock:true}));
+   await control.evaluate(()=>chrome.storage.local.set({signalLabLock:true}));
    const locked=await inspect();assert.equal(locked.ok,false);assert.equal(locked.reasonCode,"lab-active");
    const preserved=await page.evaluate(()=>window.__TRA_R37_FIXTURE__.tracks.every(t=>t.readyState==="live"));
    assert.equal(preserved,true);
