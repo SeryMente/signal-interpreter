@@ -298,6 +298,34 @@
   }
 
   refreshYoutubeCaptionCaptureButton();
+  // Only an independently issued session capability, not a Groq API key.
+  // Keep it out of local/session storage, telemetry and the content page.
+  var opiGrantTab=null;
+  async function refreshOpiGrantPanel(){
+    var panel=$("opiGrantPanel");if(!panel)return;
+    panel.style.display="none";opiGrantTab=null;
+    try{
+      var tabs=await chrome.tabs.query({active:true,currentWindow:true}),tab=tabs[0];
+      if(!Number.isSafeInteger(tab?.id)||!/^https:\/\/app\.cloudinterpreter\.com\/call\/[^/?#]+\/?(?:[?#].*)?$/.test(tab.url||""))return;
+      var r=await chrome.runtime.sendMessage({type:"SIGNAL_OPI_PROVIDER_STATUS",tabId:tab.id});
+      if(r?.configured!==true)return;
+      opiGrantTab=tab.id;panel.style.display="";
+      $("opiGrantStatus").textContent=r.active?"Transcripción OPI activa":r.grantAvailable?"Permiso temporal recibido":"Introduce un permiso emitido por la autoridad MSI.";
+      $("opiGrantApply").disabled=r.active===true;
+    }catch{}
+  }
+  if($("opiGrantApply"))$("opiGrantApply").addEventListener("click",async function(event){
+    if(!event.isTrusted||opiGrantTab===null)return;
+    var input=$("opiGrantToken"),token=input.value.trim(),tabId=opiGrantTab;input.value="";
+    if(!token)return;
+    this.disabled=true;
+    try{
+      var r=await chrome.runtime.sendMessage({type:"SIGNAL_OPI_INSTALL_GRANT",tabId,token});
+      status(r?.ok?"Permiso temporal recibido. Inicia Whisper desde el panel.":"Permiso no aceptado.",!r?.ok);
+    }catch{status("No se pudo instalar el permiso temporal.",true);}
+    finally{token="";await refreshOpiGrantPanel();}
+  });
+  void refreshOpiGrantPanel();
   if($("openLab"))$("openLab").onclick=function(){chrome.tabs.create({url:chrome.runtime.getURL("extension/ui/lab.html")});};
 
   var openTranscript=$("openTranscript");

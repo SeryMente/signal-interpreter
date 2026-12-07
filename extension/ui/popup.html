@@ -153,6 +153,11 @@
 
           <section class="sub-card">
             <div class="sub-head"><div><strong>Transcripción</strong><small id="groqStatus">Live Caption nativo · sin clave</small></div></div>
+            <div id="opiGrantPanel" style="display:none">
+              <small id="opiGrantStatus">Permiso temporal de Whisper</small>
+              <label class="select-row"><span>Permiso de esta llamada</span><input id="opiGrantToken" type="password" autocomplete="off" spellcheck="false" maxlength="2048"></label>
+              <button id="opiGrantApply" class="button secondary" type="button">Aplicar permiso</button>
+            </div>
             <label class="select-row" hidden><span>Modelo histórico</span><select id="groqModel"><option value="whisper-large-v3-turbo">whisper-large-v3-turbo</option><option value="whisper-large-v3">whisper-large-v3</option></select></label>
             <div class="sound-row">
               <button id="sound" class="button secondary">Probar sonido</button>

@@ -1,0 +1,106 @@
+name: TRA OPI isolated candidate
+on:
+  push:
+    branches: ['tra/whisper-opi-v1-candidate']
+    paths:
+      - 'tools/tra-opi/**'
+      - 'extension/tra-opi/**'
+      - 'extension/ui/opi-lab.mjs'
+      - 'extension/ui/lab.html'
+      - 'extension/live-caption-overlay.js'
+      - 'extension/background.js'
+      - 'manifest.json'
+      - 'payload-sha256.json'
+      - '.github/workflows/tra-opi-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/source-context.test.mjs tools/tra-opi/authority.test.mjs tools/tra-opi/live-broker.test.mjs tools/tra-opi/live-controller.test.mjs
+      - run: node tools/tra-opi/lab-static-test.mjs
+      - run: node tools/verify-release-package.mjs
+      - run: |
+          node tools/microphone-preflight-test.mjs
+          node tools/microphone-local-preflight-guard-test.mjs
+          node tools/tab-audio-preflight-test.mjs
+          node tools/microphone-global-toggle-test.mjs
+          node tools/microphone-guard-test.mjs
+          node tools/microphone-frame-routing-test.mjs
+          node tools/microphone-legacy-hotload-test.mjs
+          node tools/signal-interpreter-longitudinal-regression-test.mjs
+      - name: Install pinned isolated Chromium test harness
+        run: |
+          # Playwright 1.55.1 hangs in AudioWorklet.addModule (microsoft/playwright#37592).
+          npm install --prefix "$RUNNER_TEMP/tra-browser" --no-audit --no-fund --no-save playwright@1.56.1
+          "$RUNNER_TEMP/tra-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify actual Chromium lab (no live data or Groq)
+        run: |
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node tools/tra-opi/browser-smoke.mjs
+      # Operator no longer requests a separate downloadable laboratory candidate.
+
+  provider-preflight:
+    name: Verify MSI credential provisioning (no call audio)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Inspect dedicated MSI key availability and model access without revealing it
+        env:
+          MSI_GROQ_API_KEY: ${{ secrets.MSI_GROQ_API_KEY }}
+          LEGACY_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          const key = process.env.MSI_GROQ_API_KEY || "";
+          const legacy = process.env.LEGACY_GROQ_API_KEY || "";
+          console.log("MSI_DEDICATED_CREDENTIAL=" + (key ? "PRESENT" : "ABSENT"));
+          console.log("GENERIC_CREDENTIAL=" + (legacy ? "PRESENT_NOT_USED_PROVENANCE_UNVERIFIED" : "ABSENT"));
+          if (!key) {
+            console.log("GROQ_MODEL_ACCESS=NOT_VERIFIED_NO_DEDICATED_CREDENTIAL");
+          } else {
+            try {
+              const r = await fetch("https://api.groq.com/openai/v1/models/whisper-large-v3", {
+                headers: { Authorization: "Bearer " + key },
+                signal: AbortSignal.timeout(8000), redirect: "error", cache: "no-store"
+              });
+              const model = r.ok ? await r.json() : null;
+              console.log("GROQ_MODEL_ACCESS=" + (model?.id === "whisper-large-v3" ? "PASS" : "NOT_VERIFIED_HTTP_" + r.status));
+            } catch {
+              console.log("GROQ_MODEL_ACCESS=NOT_VERIFIED_TRANSPORT");
+            }
+          }
+          console.log("GROQ_ZDR_QUOTA_AND_PROCESSING_PERMISSION=NOT_ATTESTED_BY_MODEL_ACCESS");
+          console.log("CALL_AUDIO_SENT=0");
+          NODE
+
+      # Exact-SHA approval is deliberate: no paid audio requests on ordinary pushes.
+      # Set the approval variable only after dedicated MSI key provenance and
+      # authorized quota/cost for these two synthetic windows are established.
+      - name: Checkout exact candidate for approved synthetic provider test
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.sha }}
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install synthetic speech generator
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.sha }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+      - name: Real Groq bilingual acceptance (two synthetic windows only)
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.sha }}
+        env:
+          MSI_GROQ_API_KEY: ${{ secrets.MSI_GROQ_API_KEY }}
+          TRA_GROQ_APPROVED_SHA: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA }}
+          TRA_GROQ_HEAD_SHA: ${{ github.sha }}
+        run: node --test --test-name-pattern='^real Groq synthetic functional' tools/tra-opi/relay.test.mjs
+      - name: Declare blocked or unapproved real provider acceptance
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA != github.sha }}
+        run: echo 'TRA_GROQ_SYNTHETIC_ACCEPTANCE=NOT_RUN_EXACT_SHA_APPROVAL_REQUIRED'
