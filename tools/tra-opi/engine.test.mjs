@@ -206,7 +206,7 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
      const until=async(fn,ms,code)=>{const end=performance.now()+ms;do{if(await fn())return;await sleep(50);}while(performance.now()<end);throw Error(code);};
      const context=new AudioContext({sampleRate:48000,sinkId:{type:"none"}});
      const a=new RTCPeerConnection({iceServers:[]}),b=new RTCPeerConnection({iceServers:[]});
-     const tones=[],monitors=[];let cap=null,listener=null;
+     const tones=[],monitors=[],playouts=[],senderMonitors=[];let cap=null,listener=null,receiverContext=null;
      const binding={callId:"synthetic-call",sessionId:"synthetic-session",tabId:0,explicitStart:true};
      try{
        must(context.sinkId?.type==="none","fixture-silent-sink");
@@ -238,19 +238,30 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
          }));
          throw Error("peer-connect:"+JSON.stringify(diagnostics));
        }
-       for(const track of remote){
-         const source=context.createMediaStreamSource(new MediaStream([track])),analyser=context.createAnalyser(),silent=context.createGain();
+       // Independent receive-side render clock and muted media playout; no physical output.
+       receiverContext=new AudioContext({sampleRate:48000,sinkId:{type:"none"}});
+       must(receiverContext.sinkId?.type==="none","fixture-receiver-sink");
+       await receiverContext.resume();
+       const monitor=(ctx,track)=>{
+         const source=ctx.createMediaStreamSource(new MediaStream([track])),analyser=ctx.createAnalyser(),silent=ctx.createGain();
          analyser.fftSize=4096;analyser.smoothingTimeConstant=0;silent.gain.value=0;
-         source.connect(analyser);analyser.connect(silent);silent.connect(context.destination);
-         monitors.push({analyser,source,silent});
+         source.connect(analyser);analyser.connect(silent);silent.connect(ctx.destination);
+         return {analyser,source,silent};
+       };
+       for(const {track} of tones)senderMonitors.push(monitor(context,track));
+       for(const track of remote){
+         const audio=document.createElement("audio");audio.muted=true;audio.autoplay=true;
+         audio.srcObject=new MediaStream([track]);document.body.append(audio);playouts.push(audio);
+         await audio.play();
+         monitors.push(monitor(receiverContext,track));
        }
        const original=[...tones.map(t=>t.track),...remote];
        const initial=original.map(t=>({id:t.id,enabled:t.enabled,readyState:t.readyState}));
        const intact=()=>original.every((t,i)=>t.id===initial[i].id&&t.enabled===initial[i].enabled&&t.readyState===initial[i].readyState)&&
          a.getSenders().includes(senders[0])&&b.getSenders().includes(senders[1])&&senders[0].track===tones[0].track&&senders[1].track===tones[1].track&&
          a.getReceivers().some(r=>r.track===remote[0])&&b.getReceivers().some(r=>r.track===remote[1])&&a.connectionState==="connected"&&b.connectionState==="connected";
-       function sample(){
-         return monitors.map(({analyser})=>{
+       function sample(list=monitors){
+         return list.map(({analyser})=>{
            const pcm=new Float32Array(analyser.fftSize),freq=new Float32Array(analyser.frequencyBinCount);
            analyser.getFloatTimeDomainData(pcm);analyser.getFloatFrequencyData(freq);
            let sum=0,peak=0;for(const v of pcm)sum+=v*v;
@@ -259,8 +270,17 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
          });
        }
        const expected=[64,32]; // 750/375 Hz at 48 kHz / 4096, one FFT bin = 11.71875 Hz.
-       must(context.sampleRate===48000,"fixture-clock");
-       await until(()=>sample().every((v,i)=>v.rms>0&&Math.abs(v.peak-expected[i])<=1),10000,"baseline-signal");
+       must(context.sampleRate===48000&&receiverContext.sampleRate===48000,"fixture-clock");
+       try{await until(()=>sample().every((v,i)=>v.rms>0&&Math.abs(v.peak-expected[i])<=1),10000,"baseline-signal");}
+       catch{
+         const network=await Promise.all([a,b].map(async pc=>[...(await pc.getStats()).values()]
+           .filter(x=>["inbound-rtp","outbound-rtp","media-source"].includes(x.type)&&(x.kind==="audio"||x.mediaType==="audio"))
+           .map(x=>({type:x.type,packetsReceived:x.packetsReceived,packetsSent:x.packetsSent,totalSamplesReceived:x.totalSamplesReceived,
+             audioLevel:x.audioLevel,totalAudioEnergy:x.totalAudioEnergy,totalSamplesDuration:x.totalSamplesDuration}))));
+         throw Error("baseline-signal:"+JSON.stringify({sender:sample(senderMonitors),receiver:sample(),
+           clocks:[context.currentTime,receiverContext.currentTime],states:[context.state,receiverContext.state],
+           muted:remote.map(t=>t.muted),playing:playouts.map(e=>!e.paused),network}));
+       }
        const stats=async()=>Promise.all([a,b].map(async pc=>{
          const report=await pc.getStats(),s=[...report.values()].find(x=>x.type==="inbound-rtp"&&(x.kind==="audio"||x.mediaType==="audio"));
          must(s&&Number.isFinite(s.packetsReceived),"inbound-stats");
@@ -306,9 +326,10 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
        return {continuity:true,originalTracksPreserved:true,asrOnlyRevoked:true,frequencyBinHz:context.sampleRate/4096,providerRequests:0,phases};
      }finally{
        try{cap?.clear();}catch{}
-       for(const m of monitors){m.source.disconnect();m.analyser.disconnect();m.silent.disconnect();}
+       for(const m of [...monitors,...senderMonitors]){m.source.disconnect();m.analyser.disconnect();m.silent.disconnect();}
+       for(const audio of playouts){audio.pause();audio.srcObject=null;audio.remove();}
        for(const t of tones){t.oscillator.stop();t.track.stop();}
-       a.close();b.close();await context.close();
+       a.close();b.close();if(receiverContext)await receiverContext.close();await context.close();
      }
    });
    assert.equal(evidence.continuity,true);assert.equal(evidence.originalTracksPreserved,true);assert.equal(evidence.asrOnlyRevoked,true);assert.equal(evidence.providerRequests,0);
