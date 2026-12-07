@@ -9,3 +9,6 @@
 
 ## Cumulative candidate 0.10.63
 The document-bound read-only adapter and broker are now wired on the OBS base. All eight carried runtime modules plus the new adapter enter the verified payload. No provider endpoint, activation, UI capture, or data transfer. The replaced production source-context test asserts the new call-document adapter and preserves its before/after checks; it adds a route-change/no-autonomous-probe test. Live projection, TAB, privacy/cost acceptance and independent gates still pending.
+
+## R37 — Browser-level bilateral continuity evidence
+The existing package CI now runs a pinned Chromium loopback with two independent synthetic tones and two local WebRTC peers. It records aggregate OFF-A/OFF-B, ASR ON with stalled mock transport, and OFF after revocation metrics at both receiving ends. It checks original sender/receiver/track identities, nonzero tone and advancing packets/samples, cancellation of both derivative lanes, and continuity after ASR-only shutdown. No physical device, platform, live call, external relay or Groq is used. This is controlled continuity evidence, not NI-08 complete: clinical quality equivalence, calibrated A/B noninferiority, authorized actual topology and remaining preconditions are not certified. The mandatory existing workflows and payload remain unchanged in scope.

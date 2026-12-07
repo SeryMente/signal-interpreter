@@ -65,6 +65,13 @@ jobs:
         run: node tools/microphone-legacy-hotload-test.mjs
       - name: Test longitudinal call and microphone safety contract
         run: node tools/signal-interpreter-longitudinal-regression-test.mjs
+      - name: Install previously certified isolated Chromium harness
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tra-browser" --no-audit --no-fund --no-save playwright@1.56.1
+          "$RUNNER_TEMP/tra-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify bilateral browser loopback with stalled synthetic ASR and revocation
+        run: |
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-name-pattern='^TRN-11 Chromium bilateral' tools/tra-opi/engine.test.mjs
       - name: Build complete operator-root ZIP
         shell: bash
         run: |

@@ -172,3 +172,134 @@ test("TRN-11: reject unverified silent sink before connecting tracks, and revoke
    for(const track of [mic,remote]){assert.equal(track.stops,0);assert.equal(track.enabled,true);assert.equal(track.muted,false);assert.equal(track.readyState,"live");}
  }
 });
+
+
+// Required browser-level NI evidence in the consolidated package CI. No extension,
+// device, platform, live speech, provider, credentials, or non-loopback traffic.
+if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic loopback continuity and ASR revocation",{timeout:90000},async()=>{
+ const {createServer}=await import("node:http");
+ const {pathToFileURL}=await import("node:url");
+ const {chromium}=await import(pathToFileURL(process.env.TRA_PLAYWRIGHT_MODULE).href);
+ const allowed=new Set(["capture.mjs","engine.mjs","protocol.js","relay-client.mjs","pcm-worklet.js"]);
+ const root=new URL("../../extension/tra-opi/",import.meta.url);
+ const server=createServer((req,res)=>{
+   const pathname=new URL(req.url,"http://127.0.0.1").pathname;
+   res.setHeader("Cache-Control","no-store");
+   if(pathname==="/"){res.setHeader("Content-Type","text/html");res.end("<!doctype html><title>Isolated synthetic bilateral audio</title>");return;}
+   const name=pathname.slice(1);
+   if(!allowed.has(name)){res.writeHead(404).end();return;}
+   res.setHeader("Content-Type","text/javascript");res.end(fs.readFileSync(new URL(name,root)));
+ });
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+ let browser;
+ try{
+   const origin="http://127.0.0.1:"+server.address().port;
+   browser=await chromium.launch({headless:true,args:["--autoplay-policy=no-user-gesture-required","--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]});
+   const page=await browser.newPage();
+   await page.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort("blockedbyclient"));
+   await page.goto(origin);
+   const evidence=await page.evaluate(async()=>{
+     const {startOpiCapture}=await import("/capture.mjs");
+     const {ROLE}=await import("/engine.mjs");
+     const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+     const must=(condition,code)=>{if(!condition)throw Error(code);};
+     const until=async(fn,ms,code)=>{const end=performance.now()+ms;do{if(await fn())return;await sleep(50);}while(performance.now()<end);throw Error(code);};
+     const context=new AudioContext({sampleRate:48000,sinkId:{type:"none"}});
+     const a=new RTCPeerConnection({iceServers:[]}),b=new RTCPeerConnection({iceServers:[]});
+     const tones=[],monitors=[];let cap=null,listener=null;
+     const binding={callId:"synthetic-call",sessionId:"synthetic-session",tabId:0,explicitStart:true};
+     try{
+       must(context.sinkId?.type==="none","fixture-silent-sink");
+       await context.resume();
+       for(const hz of [375,750]){
+         const oscillator=context.createOscillator(),gain=context.createGain(),dest=context.createMediaStreamDestination();
+         oscillator.frequency.value=hz;gain.gain.value=.2;oscillator.connect(gain);gain.connect(dest);oscillator.start();
+         tones.push({oscillator,gain,dest,track:dest.stream.getAudioTracks()[0]});
+       }
+       const senders=[a.addTrack(tones[0].track,tones[0].dest.stream),b.addTrack(tones[1].track,tones[1].dest.stream)];
+       const incoming=[new Promise(resolve=>a.addEventListener("track",e=>resolve(e.track),{once:true})),new Promise(resolve=>b.addEventListener("track",e=>resolve(e.track),{once:true}))];
+       await a.setLocalDescription(await a.createOffer());
+       await until(()=>a.iceGatheringState==="complete",10000,"ice-a");
+       await b.setRemoteDescription(a.localDescription);
+       await b.setLocalDescription(await b.createAnswer());
+       await until(()=>b.iceGatheringState==="complete",10000,"ice-b");
+       await a.setRemoteDescription(b.localDescription);
+       const remote=await Promise.race([Promise.all(incoming),sleep(10000).then(()=>{throw Error("incoming-tracks");})]);
+       await until(()=>a.connectionState==="connected"&&b.connectionState==="connected",12000,"peer-connect");
+       for(const track of remote){
+         const source=context.createMediaStreamSource(new MediaStream([track])),analyser=context.createAnalyser(),silent=context.createGain();
+         analyser.fftSize=4096;analyser.smoothingTimeConstant=0;silent.gain.value=0;
+         source.connect(analyser);analyser.connect(silent);silent.connect(context.destination);
+         monitors.push({analyser,source,silent});
+       }
+       const original=[...tones.map(t=>t.track),...remote];
+       const initial=original.map(t=>({id:t.id,enabled:t.enabled,readyState:t.readyState}));
+       const intact=()=>original.every((t,i)=>t.id===initial[i].id&&t.enabled===initial[i].enabled&&t.readyState===initial[i].readyState)&&
+         a.getSenders().includes(senders[0])&&b.getSenders().includes(senders[1])&&senders[0].track===tones[0].track&&senders[1].track===tones[1].track&&
+         a.getReceivers().some(r=>r.track===remote[0])&&b.getReceivers().some(r=>r.track===remote[1])&&a.connectionState==="connected"&&b.connectionState==="connected";
+       function sample(){
+         return monitors.map(({analyser})=>{
+           const pcm=new Float32Array(analyser.fftSize),freq=new Float32Array(analyser.frequencyBinCount);
+           analyser.getFloatTimeDomainData(pcm);analyser.getFloatFrequencyData(freq);
+           let sum=0,peak=0;for(const v of pcm)sum+=v*v;
+           for(let i=1;i<freq.length;i++)if(freq[i]>freq[peak])peak=i;
+           return {rms:Math.sqrt(sum/pcm.length),peak};
+         });
+       }
+       const expected=[64,32]; // 750/375 Hz at 48 kHz / 4096, one FFT bin = 11.71875 Hz.
+       must(context.sampleRate===48000,"fixture-clock");
+       await until(()=>sample().every((v,i)=>v.rms>0&&Math.abs(v.peak-expected[i])<=1),10000,"baseline-signal");
+       const stats=async()=>Promise.all([a,b].map(async pc=>{
+         const report=await pc.getStats(),s=[...report.values()].find(x=>x.type==="inbound-rtp"&&(x.kind==="audio"||x.mediaType==="audio"));
+         must(s&&Number.isFinite(s.packetsReceived),"inbound-stats");
+         const fields=["packetsReceived","packetsLost","totalSamplesReceived","concealedSamples","totalAudioEnergy","totalSamplesDuration","jitterBufferDelay","jitterBufferEmittedCount"];
+         return Object.fromEntries(fields.map(k=>[k,Number.isFinite(s[k])?s[k]:null]));
+       }));
+       async function phase(label,ms){
+         const before=await stats(),measurements=[[],[]],end=performance.now()+ms;
+         do{
+           must(intact(),label+"-original-track-or-peer-changed");
+           for(const [i,v] of sample().entries())measurements[i].push(v);
+           await sleep(200);
+         }while(performance.now()<end);
+         const after=await stats();
+         return {label,lanes:measurements.map((values,i)=>{
+           const delta=Object.fromEntries(Object.keys(before[i]).map(k=>[k,before[i][k]===null||after[i][k]===null?null:after[i][k]-before[i][k]]));
+           // Each phase must carry the original tone in both directions.
+           // This establishes continuity, NOT equivalence of clinical audio quality.
+           must(delta.packetsReceived>0,label+"-no-received-packets-"+i);
+           must(delta.totalSamplesReceived===null||delta.totalSamplesReceived>0,label+"-no-received-samples-"+i);
+           must(values.every(v=>v.rms>0&&Math.abs(v.peak-expected[i])<=1),label+"-silence-or-tone-loss-"+i);
+           return {samples:values.length,minRms:Math.min(...values.map(v=>v.rms)),maxRms:Math.max(...values.map(v=>v.rms)),peakBins:[...new Set(values.map(v=>v.peak))],delta};
+         })};
+       }
+       const phases=[await phase("OFF-A",2000),await phase("OFF-B",2000)];
+       let policy={...binding,callActive:true,captureAuthorized:true,providerAuthorized:true,microphoneAllowed:true,trackIds:{mic:tones[0].track.id,remote:remote[0].id}};
+       const sends=new Set(),aborts=new Set();
+       cap=await startOpiCapture({binding,sources:[{id:"mic",kind:"microphone",role:ROLE.interpreter,track:tones[0].track},{id:"remote",kind:"remote",track:remote[0]}],
+         getPolicy:()=>policy,subscribePolicy:f=>{listener=f;return()=>{listener=null;};},workletUrl:location.origin+"/pcm-worklet.js",
+         send:(w,{signal})=>new Promise((resolve,reject)=>{
+           sends.add(w.source);
+           const cancel=()=>{aborts.add(w.source);reject(Object.assign(Error("cancelled"),{code:"cancelled"}));};
+           if(signal.aborted)cancel();else signal.addEventListener("abort",cancel,{once:true});
+         })});
+       phases.push(await phase("ON-provider-stalled",8000));
+       must(sends.has("mic")&&sends.has("remote"),"both-derivative-lanes-not-exercised");
+       policy={...policy,captureAuthorized:false};listener();
+       await cap.waitForIdle();
+       must(cap.snapshot().state==="stopped"&&listener===null&&aborts.has("mic")&&aborts.has("remote"),"asr-revocation");
+       phases.push(await phase("OFF-after-revocation",2000));
+       must(intact(),"post-revocation-original-path");
+       // Store aggregate phase metrics only. No audio, transcripts, identifiers, or credentials.
+       return {continuity:true,originalTracksPreserved:true,asrOnlyRevoked:true,frequencyBinHz:context.sampleRate/4096,providerRequests:0,phases};
+     }finally{
+       try{cap?.clear();}catch{}
+       for(const m of monitors){m.source.disconnect();m.analyser.disconnect();m.silent.disconnect();}
+       for(const t of tones){t.oscillator.stop();t.track.stop();}
+       a.close();b.close();await context.close();
+     }
+   });
+   assert.equal(evidence.continuity,true);assert.equal(evidence.originalTracksPreserved,true);assert.equal(evidence.asrOnlyRevoked,true);assert.equal(evidence.providerRequests,0);
+   console.log("TRA_NI_BROWSER_LOOPBACK="+JSON.stringify(evidence));
+ }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
+});
