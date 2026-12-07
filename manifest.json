@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "minimum_chrome_version": "116",
   "name": "Signal Interpreter",
-  "version": "0.10.53",
-  "description": "Asistente independiente para interpretación médica en tiempo real; subtítulos bilingües de baja latencia, verificación de teléfonos y direcciones, y acceso rápido a Linguee.",
+  "version": "0.10.55",
+  "description": "Asistente de interpretación médica con protección de micrófono, control de disponibilidad y overlays operativos.",
   "permissions": [
     "storage",
     "tabs",
@@ -14,7 +14,6 @@
     "unlimitedStorage",
     "webRequest",
     "scripting",
-    "nativeMessaging",
     "idle",
     "tabCapture"
   ],
@@ -29,7 +28,7 @@
     "https://signal-interpreter-observability-re.vercel.app/*"
   ],
   "background": {
-    "service_worker": "extension/background.js"
+    "service_worker": "extension/action-router.js"
   },
   "content_scripts": [
     {
@@ -48,12 +47,21 @@
         "https://app.cloudinterpreter.com/*"
       ],
       "js": [
-        "extension/live-caption-core.js",
-        "extension/live-caption-overlay.js",
         "extension/content.js"
       ],
       "run_at": "document_start",
       "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://app.cloudinterpreter.com/profile/*"
+      ],
+      "js": [
+        "extension/quick-autoanswer-widget.js"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED",
+      "all_frames": false
     },
     {
       "matches": [
@@ -81,22 +89,6 @@
     },
     {
       "matches": [
-        "http://*/*",
-        "https://*/*"
-      ],
-      "exclude_matches": [
-        "https://app.cloudinterpreter.com/*"
-      ],
-      "js": [
-        "extension/live-caption-core.js",
-        "extension/live-caption-overlay.js"
-      ],
-      "run_at": "document_idle",
-      "world": "ISOLATED",
-      "all_frames": false
-    },
-    {
-      "matches": [
         "https://app.cloudinterpreter.com/auth/signin*"
       ],
       "js": [
@@ -108,7 +100,6 @@
   ],
   "action": {
     "default_title": "Signal Interpreter",
-    "default_popup": "extension/ui/popup.html",
     "default_icon": {
       "16": "extension/icons/icon16.png",
       "32": "extension/icons/icon32.png",

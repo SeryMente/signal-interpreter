@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { validateVersionConsistency, VERSIONED_FILES } from "../version-consistency.mjs";
 
-const version = "0.10.53";
+const version = "0.10.55";
 const fileTexts = Object.freeze({
-  "INSTALAR.ps1": "if ($manifest.version -ne '0.10.53') { throw 'version' }",
-  "PROBAR.ps1": "if ($manifest.version -ne '0.10.53') { throw 'version' }",
-  "INSTRUCCIONES-ENTREGA.txt": "Release estable Signal Interpreter 0.10.53",
-  "tools/verify-release-package.mjs": 'const expectedVersion = "0.10.53";',
+  "INSTALAR.ps1": "if ($manifest.version -ne '0.10.55') { throw 'version' }",
+  "PROBAR.ps1": "if ($manifest.version -ne '0.10.55') { throw 'version' }",
+  "INSTRUCCIONES-ENTREGA.txt": "Release estable Signal Interpreter 0.10.55",
+  "tools/verify-release-package.mjs": 'const expectedVersion = "0.10.55";',
 });
 const digest = bytes => createHash("sha256").update(bytes).digest("hex").toUpperCase();
 

@@ -13,9 +13,11 @@
     }
     try { if (typeof existingRuntimeMarker.dispose === "function") existingRuntimeMarker.dispose("runtime-upgrade-replaced"); } catch (_) {}
   }
-  try { Array.from(document.querySelectorAll("#signal-interpreter-earnings-overlay,#signal-interpreter-call-mic-reminder")).forEach(function (node) { node.remove(); }); }
+  try { Array.from(document.querySelectorAll("#signal-interpreter-earnings-overlay,#signal-interpreter-overlay-controls,#signal-interpreter-transcription-overlay,#signal-interpreter-call-mic-reminder")).forEach(function (node) { node.remove(); }); }
   catch (_) {
     var staleEarningsOverlay = document.getElementById("signal-interpreter-earnings-overlay"); if (staleEarningsOverlay) staleEarningsOverlay.remove();
+    var staleOverlayControls = document.getElementById("signal-interpreter-overlay-controls"); if (staleOverlayControls) staleOverlayControls.remove();
+    var staleTranscriptOverlay = document.getElementById("signal-interpreter-transcription-overlay"); if (staleTranscriptOverlay) staleTranscriptOverlay.remove();
     var staleMicReminder = document.getElementById("signal-interpreter-call-mic-reminder"); if (staleMicReminder) staleMicReminder.remove();
   }
   var runtimeMarker = { extensionId: chrome.runtime.id, version: RUNTIME_VERSION, active: true, startedAt: new Date().toISOString(), dispose: deactivateForHotload };
@@ -56,6 +58,13 @@
   var activeCallEarnings = {};
   var overlayHost = null;
   var overlayRoot = null;
+  var overlayControlsHost = null;
+  var overlayControlsRoot = null;
+  var transcriptOverlayHost = null;
+  var transcriptOverlayRoot = null;
+  var earningsPanelVisible = true;
+  var transcriptPanelVisible = true;
+  var transcriptPresentation = { mode: "in-call-overlay", callId: null, tabId: null, sourceTabId: null };
   var microphoneReminderHost = null;
   var microphoneReminderRoot = null;
   var microphoneReminderTimer = null;
@@ -1852,12 +1861,26 @@
     if (monthChanged && overlayPeriod === "currentMonth") requestOverlayChart("currentMonth");
     emit("EARNINGS_OVERLAY_DATE_ROLLOVER", { localDay: today, monthChanged: monthChanged, callId: overlayLifecycleCallId });
   }
+  function removeTranscriptOverlay() {
+    if (transcriptOverlayHost) transcriptOverlayHost.remove();
+    transcriptOverlayHost = null;
+    transcriptOverlayRoot = null;
+  }
+  function removeOverlayControls() {
+    if (overlayControlsHost) overlayControlsHost.remove();
+    overlayControlsHost = null;
+    overlayControlsRoot = null;
+  }
   function stopOverlay(reason) {
     if (overlayTimer) clearInterval(overlayTimer);
     overlayTimer = null;
     if (overlayHost) overlayHost.remove();
     overlayHost = null;
     overlayRoot = null;
+    removeTranscriptOverlay();
+    removeOverlayControls();
+    earningsPanelVisible = true;
+    transcriptPanelVisible = true;
     if (reason === "rating-stars" && overlayLifecycleCallId && !overlayRatingStopEmitted) {
       overlayRatingStopEmitted = true;
       emit("EARNINGS_OVERLAY_STOPPED", { callId: overlayLifecycleCallId, reason: "rating-stars-visible" });
@@ -1880,7 +1903,10 @@
     var selector = "button,[role='button'],[role='radio'],[aria-label],[title],[data-testid*='star' i],[data-testid*='rating' i],[class*='star' i],[class*='rating' i]";
     var nodes = Array.from(document.querySelectorAll(selector)).filter(function (element) {
       if (!visibleElement(element)) return false;
-      return !(overlayHost && (element === overlayHost || overlayHost.contains(element)));
+      if (overlayHost && (element === overlayHost || overlayHost.contains(element))) return false;
+      if (overlayControlsHost && (element === overlayControlsHost || overlayControlsHost.contains(element))) return false;
+      if (transcriptOverlayHost && (element === transcriptOverlayHost || transcriptOverlayHost.contains(element))) return false;
+      return true;
     }).slice(0, 800);
     var namedStars = nodes.filter(function (element) {
       var label = normalized(
@@ -2135,6 +2161,11 @@
     overlayRatingStopEmitted = false;
     overlayLastVisibility = null;
     overlayRecoveryAttempts = 0;
+    earningsPanelVisible = true;
+    transcriptPanelVisible = true;
+    if (!transcriptPresentation || transcriptPresentation.callId !== callId) {
+      transcriptPresentation = { mode: "in-call-overlay", callId: callId, tabId: null, sourceTabId: null };
+    }
     overlayPeriod = "today";
     overlayCurrency = /^(MXN|USD)$/.test(String(config.earningsDisplayCurrency || "")) ? config.earningsDisplayCurrency : "MXN";
     emit("EARNINGS_OVERLAY_STARTED", { callId: callId, reason: reason || "call-start" });
@@ -2146,7 +2177,226 @@
     }, "info", "activation-requested:" + String(callId));
     renderOverlay();
   }
-  function ensureOverlay() {
+  function updateOverlayControls() {
+    if (!overlayControlsRoot) return;
+    var earningsButton = overlayControlsRoot.getElementById("toggleEarnings");
+    var transcriptButton = overlayControlsRoot.getElementById("toggleTranscript");
+    if (earningsButton) {
+      earningsButton.textContent = earningsPanelVisible ? "Ganancias - visible" : "Ganancias - oculta";
+      earningsButton.classList.toggle("active", earningsPanelVisible);
+      earningsButton.setAttribute("aria-pressed", earningsPanelVisible ? "true" : "false");
+    }
+    if (transcriptButton) {
+      var isTab = !!(transcriptPresentation && transcriptPresentation.mode === "dedicated-tab" &&
+        transcriptPresentation.callId === overlayLifecycleCallId);
+      var isSwitchingToCall = !!(transcriptPresentation && transcriptPresentation.mode === "switching-to-call" &&
+        transcriptPresentation.callId === overlayLifecycleCallId);
+      var isSwitchingToTab = !!(transcriptPresentation && transcriptPresentation.mode === "switching-to-tab" &&
+        transcriptPresentation.callId === overlayLifecycleCallId);
+      var isSwitching = isSwitchingToCall || isSwitchingToTab;
+      transcriptButton.textContent = isTab ? "Transcripcion - TAB" :
+        isSwitching ? "Transcripcion - cambiando" :
+        transcriptPanelVisible ? "Transcripcion - visible" : "Transcripcion - oculta";
+      transcriptButton.classList.toggle("active", transcriptPanelVisible || isTab || isSwitching);
+      transcriptButton.disabled = isSwitching;
+      transcriptButton.setAttribute("aria-pressed", transcriptPanelVisible || isTab ? "true" : "false");
+      transcriptButton.title = isTab
+        ? "La Transcripcion esta en su pestana dedicada. Pulsa para enfocarla."
+        : isSwitching ? "Cambiando la Transcripcion de presentacion."
+        : "Mostrar u ocultar el panel de Transcripcion dentro de la llamada.";
+    }
+  }
+  function ensureOverlayControls() {
+    if (!overlayLifecycleActive || !document.documentElement) return;
+    if (overlayControlsHost && overlayControlsHost.isConnected && overlayControlsRoot) {
+      updateOverlayControls();
+      return;
+    }
+    try {
+      overlayControlsHost = document.createElement("div");
+      overlayControlsHost.id = "signal-interpreter-overlay-controls";
+      overlayControlsHost.style.cssText = "all:initial;position:fixed;z-index:2147483647;left:12px;top:12px;pointer-events:auto";
+      overlayControlsRoot = overlayControlsHost.attachShadow({ mode: "closed" });
+      overlayControlsRoot.innerHTML = '<style>:host{all:initial}.dock{display:flex;gap:6px;padding:6px;border:1px solid rgba(111,211,255,.32);border-radius:12px;background:rgba(8,20,35,.94);box-shadow:0 6px 22px rgba(0,0,0,.28);backdrop-filter:blur(10px);font:600 12px/1.2 system-ui,Segoe UI,sans-serif;color:#e7f4ff}button{border:1px solid rgba(180,210,235,.16);border-radius:8px;background:rgba(255,255,255,.08);color:#b9cadd;padding:8px 10px;cursor:pointer;font:600 12px/1.2 system-ui,Segoe UI,sans-serif;white-space:nowrap}button:hover{background:rgba(255,255,255,.16);color:white}button.active{background:rgba(65,165,207,.24);border-color:rgba(111,211,255,.5);color:#e7f8ff}button:focus-visible{outline:2px solid #9bc7ff;outline-offset:2px}</style><nav class="dock" aria-label="Controles de overlays de la llamada"><button id="toggleEarnings" type="button">Ganancias - visible</button><button id="toggleTranscript" type="button">Transcripcion - visible</button></nav>';
+      document.documentElement.appendChild(overlayControlsHost);
+      integrity.extensionDomWrites += 1;
+      overlayControlsRoot.getElementById("toggleEarnings").addEventListener("click", function () {
+        earningsPanelVisible = !earningsPanelVisible;
+        emit("IN_CALL_EARNINGS_OVERLAY_VISIBILITY_CHANGED", {
+          callId: overlayLifecycleCallId, visible: earningsPanelVisible
+        }, "info");
+        renderOverlay();
+      });
+      overlayControlsRoot.getElementById("toggleTranscript").addEventListener("click", function () {
+        if (transcriptPresentation && transcriptPresentation.mode === "switching-to-call" &&
+            transcriptPresentation.callId === overlayLifecycleCallId) return;
+        if (transcriptPresentation && transcriptPresentation.mode === "dedicated-tab" &&
+            transcriptPresentation.callId === overlayLifecycleCallId) {
+          chrome.runtime.sendMessage({ type: "FOCUS_SIGNAL_TRANSCRIPT_TAB", callId: overlayLifecycleCallId }, function (response) {
+            if (chrome.runtime.lastError || !response || response.ok !== true) {
+              emit("IN_CALL_TRANSCRIPT_TAB_FOCUS_ERROR", {
+                callId: overlayLifecycleCallId,
+                error: String(chrome.runtime.lastError && chrome.runtime.lastError.message || response && response.error || "tab-unavailable")
+              }, "warn");
+            }
+          });
+          return;
+        }
+        transcriptPanelVisible = !transcriptPanelVisible;
+        emit("IN_CALL_TRANSCRIPT_OVERLAY_VISIBILITY_CHANGED", {
+          callId: overlayLifecycleCallId, visible: transcriptPanelVisible
+        }, "info");
+        renderOverlay();
+      });
+      updateOverlayControls();
+    } catch (error) {
+      if (overlayControlsHost) overlayControlsHost.remove();
+      overlayControlsHost = null;
+      overlayControlsRoot = null;
+      emit("IN_CALL_OVERLAY_CONTROLS_MOUNT_FAILED", {
+        callId: overlayLifecycleCallId, error: String(error)
+      }, "warn");
+    }
+  }
+  function moveTranscriptToTab() {
+    if (!overlayLifecycleCallId || !runtimeMarker.active) return;
+    var status = transcriptOverlayRoot && transcriptOverlayRoot.getElementById("status");
+    var moveButton = transcriptOverlayRoot && transcriptOverlayRoot.getElementById("moveTab");
+    if (moveButton) { moveButton.disabled = true; moveButton.textContent = "Abriendo TAB..."; }
+    chrome.runtime.sendMessage({
+      type: "OPEN_SIGNAL_LIVE_WINDOW",
+      callId: overlayLifecycleCallId,
+      sourceUrl: location.href,
+      sourceTitle: document.title || "Cloud Interpreter"
+    }, function (response) {
+      var error = chrome.runtime.lastError;
+      if (error || !response || response.ok !== true || response.tabId == null) {
+        if (moveButton) { moveButton.disabled = false; moveButton.textContent = "Mover a TAB"; }
+        if (status) status.textContent = "No se pudo abrir el TAB. El panel de la llamada permanece activo.";
+        emit("IN_CALL_TRANSCRIPT_TAB_OPEN_FAILED", {
+          callId: overlayLifecycleCallId,
+          error: String(error && error.message || response && response.error || "tab-open-failed")
+        }, "warn");
+        return;
+      }
+      if (status) status.textContent = "Transcripcion trasladada a su TAB dedicado.";
+      emit("IN_CALL_TRANSCRIPT_MOVED_TO_TAB", {
+        callId: overlayLifecycleCallId, tabId: Number(response.tabId),
+        policy: "hide-in-call-presentation-before-dedicated-tab"
+      }, "info");
+    });
+  }
+  function ensureTranscriptOverlay() {
+    var presentationOutsideCall = !!(transcriptPresentation &&
+      transcriptPresentation.callId === overlayLifecycleCallId &&
+      transcriptPresentation.mode !== "in-call-overlay");
+    if (!overlayLifecycleActive || !transcriptPanelVisible || presentationOutsideCall || !document.documentElement) {
+      removeTranscriptOverlay();
+      return;
+    }
+    if (transcriptOverlayHost && transcriptOverlayHost.isConnected && transcriptOverlayRoot) {
+      transcriptOverlayHost.style.display = "";
+      return;
+    }
+    try {
+      transcriptOverlayHost = document.createElement("div");
+      transcriptOverlayHost.id = "signal-interpreter-transcription-overlay";
+      transcriptOverlayHost.style.cssText = "all:initial;position:fixed;z-index:2147483646;top:360px;right:12px;width:380px;height:260px;min-width:300px;min-height:180px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);resize:both;overflow:hidden;box-sizing:border-box;pointer-events:auto";
+      transcriptOverlayRoot = transcriptOverlayHost.attachShadow({ mode: "closed" });
+      transcriptOverlayRoot.innerHTML = '<style>:host{all:initial}.panel{position:relative;height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;border:1px solid rgba(111,211,255,.34);border-radius:12px;overflow:hidden;background:rgba(9,19,33,.96);box-shadow:0 10px 32px rgba(0,0,0,.3);backdrop-filter:blur(12px);color:#e8f4ff;font:13px/1.45 system-ui,Segoe UI,sans-serif}.head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:rgba(255,255,255,.04);border-bottom:1px solid rgba(111,211,255,.18);cursor:move;user-select:none}.brand{font-weight:750;letter-spacing:.04em}.actions{display:flex;gap:6px}button{border:1px solid rgba(180,210,235,.2);border-radius:7px;background:rgba(255,255,255,.08);color:#d8e8f5;padding:6px 8px;font:600 11px/1.2 system-ui,Segoe UI,sans-serif;cursor:pointer;white-space:nowrap}button:hover{background:rgba(255,255,255,.16)}button:disabled{opacity:.6;cursor:wait}.body{padding:14px;overflow:auto}.status{padding:10px;border:1px solid rgba(255,190,90,.24);border-radius:8px;background:rgba(160,104,32,.12);color:#f4d5a3}.note{margin-top:10px;color:#a8bfd2;font-size:12px}.resize-hint{margin-top:auto;padding:6px 12px;color:#7892a8;font-size:10px;border-top:1px solid rgba(111,211,255,.12)}.resize-handle{position:absolute;z-index:5;display:block;background:transparent;touch-action:none}.resize-handle.n,.resize-handle.s{left:10px;right:10px;height:9px}.resize-handle.n{top:0;cursor:n-resize}.resize-handle.s{bottom:0;cursor:s-resize}.resize-handle.e,.resize-handle.w{top:10px;bottom:10px;width:9px}.resize-handle.e{right:0;cursor:e-resize}.resize-handle.w{left:0;cursor:w-resize}.resize-handle.nw,.resize-handle.ne,.resize-handle.sw,.resize-handle.se{width:16px;height:16px}.resize-handle.nw{top:0;left:0;cursor:nw-resize}.resize-handle.ne{top:0;right:0;cursor:ne-resize}.resize-handle.sw{bottom:0;left:0;cursor:sw-resize}.resize-handle.se{bottom:0;right:0;cursor:se-resize}</style><section class="panel"><header class="head" id="dragHandle"><span class="brand">SIGNAL INTERPRETER - TRANSCRIPCION</span><span class="actions"><button id="moveTab" type="button">Mover a TAB</button><button id="hide" type="button" aria-label="Ocultar transcripcion">Ocultar</button></span></header><div class="body"><div class="status" id="status">La captura automatica esta desactivada en esta version. No se adquiere ni se graba audio.</div><p class="note">El historial de sesiones y las notas manuales se conservan. Al mover a TAB se abre una unica pestana dedicada y este panel desaparece de la llamada.</p></div><div class="resize-hint">Arrastra el encabezado para mover - arrastra bordes o esquinas para redimensionar</div><i class="resize-handle n" data-resize="n"></i><i class="resize-handle s" data-resize="s"></i><i class="resize-handle e" data-resize="e"></i><i class="resize-handle w" data-resize="w"></i><i class="resize-handle nw" data-resize="nw"></i><i class="resize-handle ne" data-resize="ne"></i><i class="resize-handle sw" data-resize="sw"></i><i class="resize-handle se" data-resize="se"></i></section>';
+      document.documentElement.appendChild(transcriptOverlayHost);
+      integrity.extensionDomWrites += 1;
+      transcriptOverlayRoot.getElementById("moveTab").addEventListener("click", moveTranscriptToTab);
+      transcriptOverlayRoot.getElementById("hide").addEventListener("click", function () {
+        transcriptPanelVisible = false;
+        emit("IN_CALL_TRANSCRIPT_OVERLAY_VISIBILITY_CHANGED", {
+          callId: overlayLifecycleCallId, visible: false, source: "panel-hide"
+        }, "info");
+        renderOverlay();
+      });
+      var dragHandle = transcriptOverlayRoot.getElementById("dragHandle");
+      var drag = null;
+      dragHandle.addEventListener("pointerdown", function (event) {
+        if (event.button !== 0 || (event.target && event.target.closest && event.target.closest("button"))) return;
+        var rect = transcriptOverlayHost.getBoundingClientRect();
+        transcriptOverlayHost.style.left = Math.round(rect.left) + "px";
+        transcriptOverlayHost.style.top = Math.round(rect.top) + "px";
+        transcriptOverlayHost.style.right = "auto";
+        transcriptOverlayHost.style.bottom = "auto";
+        drag = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, pointerId: event.pointerId };
+        try { dragHandle.setPointerCapture(event.pointerId); } catch (_) {}
+        event.preventDefault();
+      });
+      dragHandle.addEventListener("pointermove", function (event) {
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        var maxLeft = Math.max(0, window.innerWidth - transcriptOverlayHost.offsetWidth);
+        var maxTop = Math.max(0, window.innerHeight - transcriptOverlayHost.offsetHeight);
+        var left = Math.max(0, Math.min(maxLeft, drag.left + event.clientX - drag.x));
+        var top = Math.max(0, Math.min(maxTop, drag.top + event.clientY - drag.y));
+        transcriptOverlayHost.style.left = Math.round(left) + "px";
+        transcriptOverlayHost.style.top = Math.round(top) + "px";
+      });
+      function endDrag(event) {
+        if (!drag || (event && drag.pointerId !== event.pointerId)) return;
+        try { dragHandle.releasePointerCapture(drag.pointerId); } catch (_) {}
+        drag = null;
+      }
+      dragHandle.addEventListener("pointerup", endDrag);
+      dragHandle.addEventListener("pointercancel", endDrag);
+      transcriptOverlayRoot.querySelectorAll("[data-resize]").forEach(function (handle) {
+        var resizeState = null;
+        handle.addEventListener("pointerdown", function (event) {
+          if (event.button !== 0) return;
+          var rect = transcriptOverlayHost.getBoundingClientRect();
+          transcriptOverlayHost.style.left = Math.round(rect.left) + "px";
+          transcriptOverlayHost.style.top = Math.round(rect.top) + "px";
+          transcriptOverlayHost.style.right = "auto";
+          transcriptOverlayHost.style.bottom = "auto";
+          resizeState = { direction: String(handle.getAttribute("data-resize") || ""),
+            x: event.clientX, y: event.clientY, left: rect.left, top: rect.top,
+            right: rect.right, bottom: rect.bottom, pointerId: event.pointerId };
+          try { handle.setPointerCapture(event.pointerId); } catch (_) {}
+          event.preventDefault(); event.stopPropagation();
+        });
+        handle.addEventListener("pointermove", function (event) {
+          if (!resizeState || resizeState.pointerId !== event.pointerId) return;
+          var dx = event.clientX - resizeState.x, dy = event.clientY - resizeState.y;
+          var direction = resizeState.direction;
+          var left = resizeState.left, right = resizeState.right;
+          var top = resizeState.top, bottom = resizeState.bottom;
+          if (direction.indexOf("w") >= 0) left += dx;
+          if (direction.indexOf("e") >= 0) right += dx;
+          if (direction.indexOf("n") >= 0) top += dy;
+          if (direction.indexOf("s") >= 0) bottom += dy;
+          var minWidth = Math.min(300, Math.max(120, window.innerWidth));
+          var minHeight = Math.min(180, Math.max(100, window.innerHeight));
+          if (right - left < minWidth) { if (direction.indexOf("w") >= 0) left = right - minWidth; else right = left + minWidth; }
+          if (bottom - top < minHeight) { if (direction.indexOf("n") >= 0) top = bottom - minHeight; else bottom = top + minHeight; }
+          var width = right - left, height = bottom - top;
+          if (left < 0) { left = 0; right = width; }
+          if (top < 0) { top = 0; bottom = height; }
+          if (right > window.innerWidth) { right = window.innerWidth; if (direction.indexOf("w") >= 0) left = right - width; }
+          if (bottom > window.innerHeight) { bottom = window.innerHeight; if (direction.indexOf("n") >= 0) top = bottom - height; }
+          transcriptOverlayHost.style.left = Math.round(left) + "px";
+          transcriptOverlayHost.style.top = Math.round(top) + "px";
+          transcriptOverlayHost.style.width = Math.round(right - left) + "px";
+          transcriptOverlayHost.style.height = Math.round(bottom - top) + "px";
+        });
+        function endResize(event) {
+          if (!resizeState || (event && resizeState.pointerId !== event.pointerId)) return;
+          try { handle.releasePointerCapture(resizeState.pointerId); } catch (_) {}
+          resizeState = null;
+        }
+        handle.addEventListener("pointerup", endResize);
+        handle.addEventListener("pointercancel", endResize);
+      });
+    } catch (error) {
+      removeTranscriptOverlay();
+      emit("IN_CALL_TRANSCRIPT_OVERLAY_MOUNT_FAILED", {
+        callId: overlayLifecycleCallId, error: String(error)
+      }, "warn");
+    }
+  }  function ensureOverlay() {
     if (!earningsOverlayEnabled() && overlayHost) overlayHost.style.display = "none";
     if (!earningsOverlayEnabled() || !document.documentElement || !overlayLifecycleActive) {
       var reasonCode = !earningsOverlayEnabled() ? (config.overlaysGlobalEnabled === false ? "global-overlays-hidden" : "preference-disabled") :
@@ -2258,7 +2508,12 @@
       stopOverlay("rating-stars");
       return;
     }
-    ensureOverlay();
+    ensureOverlayControls();
+    if (earningsPanelVisible) ensureOverlay();
+    else if (overlayHost) overlayHost.style.display = "none";
+    ensureTranscriptOverlay();
+    updateOverlayControls();
+    if (!earningsPanelVisible) return;
     if (!overlayRoot) {
       reportOverlayLifecycle("EARNINGS_OVERLAY_RENDER_BLOCKED", {
         reasonCode: "shadow-root-unavailable",
@@ -2460,7 +2715,8 @@
   }
 
 
-  chrome.storage.local.get(["effectifConfig", "effectifState", "effectifPlatformMirror", "effectifCallEarnings", "signalLabLock"], function (stored) {
+  chrome.storage.local.get(["effectifConfig", "effectifState", "effectifPlatformMirror", "effectifCallEarnings", "effectifTranscriptPresentation", "signalLabLock"], function (stored) {
+    transcriptPresentation = stored.effectifTranscriptPresentation || transcriptPresentation;
     labSafetyLock = stored.signalLabLock === true;
     state = stored.effectifState || {}; platformMirror = stored.effectifPlatformMirror || {};
     activeCallEarnings = stored.effectifCallEarnings || {};
@@ -2472,6 +2728,13 @@
     if (changes.effectifState) { state = changes.effectifState.newValue || {}; renderOverlay(); syncCallMicrophoneReminder(); }
     if (changes.effectifPlatformMirror) { platformMirror = changes.effectifPlatformMirror.newValue || {}; renderOverlay(); }
     if (changes.effectifCallEarnings) { activeCallEarnings = changes.effectifCallEarnings.newValue || {}; renderOverlay(); }
+    if (changes.effectifTranscriptPresentation) {
+      transcriptPresentation = changes.effectifTranscriptPresentation.newValue ||
+        { mode: "in-call-overlay", callId: null, tabId: null, sourceTabId: null };
+      if (transcriptPresentation.mode === "in-call-overlay" &&
+          transcriptPresentation.callId === overlayLifecycleCallId) transcriptPanelVisible = true;
+      renderOverlay();
+    }
     if (changes.effectifConfig) {
       var oldConfig = changes.effectifConfig.oldValue || {};
       var newConfig = changes.effectifConfig.newValue || {};
@@ -2490,16 +2753,29 @@
   });
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
      if (message && message.type === "EFFECTIF_SCREENSHOT_PREPARE") {
-       if (overlayHost && overlayHost.isConnected) {
-         screenshotOverlayPreviousVisibility=overlayHost.style.visibility;
-         overlayHost.style.visibility="hidden";
-       }
-       if (sendResponse) sendResponse({ok:true,hidden:!!(overlayHost&&overlayHost.isConnected)});
+       if (!screenshotOverlayPreviousVisibility) screenshotOverlayPreviousVisibility = {
+         earnings: overlayHost && overlayHost.isConnected ? overlayHost.style.visibility : null,
+         controls: overlayControlsHost && overlayControlsHost.isConnected ? overlayControlsHost.style.visibility : null,
+         transcript: transcriptOverlayHost && transcriptOverlayHost.isConnected ? transcriptOverlayHost.style.visibility : null
+       };
+       if (overlayHost && overlayHost.isConnected) overlayHost.style.visibility = "hidden";
+       if (overlayControlsHost && overlayControlsHost.isConnected) overlayControlsHost.style.visibility = "hidden";
+       if (transcriptOverlayHost && transcriptOverlayHost.isConnected) transcriptOverlayHost.style.visibility = "hidden";
+       if (sendResponse) sendResponse({ok:true,hidden:!!(overlayHost&&overlayHost.isConnected) ||
+         !!(overlayControlsHost&&overlayControlsHost.isConnected) || !!(transcriptOverlayHost&&transcriptOverlayHost.isConnected)});
        return true;
      }
      if (message && message.type === "EFFECTIF_SCREENSHOT_RESTORE") {
-       if (overlayHost && overlayHost.isConnected) overlayHost.style.visibility=screenshotOverlayPreviousVisibility===null?"":screenshotOverlayPreviousVisibility;
-       screenshotOverlayPreviousVisibility=null;
+       if (overlayHost && overlayHost.isConnected) overlayHost.style.visibility =
+         screenshotOverlayPreviousVisibility && screenshotOverlayPreviousVisibility.earnings !== null
+           ? screenshotOverlayPreviousVisibility.earnings : "";
+       if (overlayControlsHost && overlayControlsHost.isConnected) overlayControlsHost.style.visibility =
+         screenshotOverlayPreviousVisibility && screenshotOverlayPreviousVisibility.controls !== null
+           ? screenshotOverlayPreviousVisibility.controls : "";
+       if (transcriptOverlayHost && transcriptOverlayHost.isConnected) transcriptOverlayHost.style.visibility =
+         screenshotOverlayPreviousVisibility && screenshotOverlayPreviousVisibility.transcript !== null
+           ? screenshotOverlayPreviousVisibility.transcript : "";
+       screenshotOverlayPreviousVisibility = null;
        if (sendResponse) sendResponse({ok:true});
        return true;
      }
