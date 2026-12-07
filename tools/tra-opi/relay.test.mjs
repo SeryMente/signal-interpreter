@@ -211,6 +211,7 @@ async function signedAcceptanceFixture(fetchProvider,getCredential){
  const expected=[{source:"remote-1",startMs:0,endMs:6500,role:ROLE.client},
    {source:"remote-2",startMs:6500,endMs:13000,role:ROLE.lep}];
  let active=true,providerCalls=0;
+ const providerStatuses=[];
  const expiresAt=Date.now()+120000,submitted=new Set();
  const exactWindow=w=>expected.some(e=>w?.source===e.source&&w.sequence===1&&w.startMs===e.startMs&&w.endMs===e.endMs);
  const authority=createOpiGrantAuthority({signingKey:randomBytes(32),readAuthority:async({phase,binding:b,window:w})=>{
@@ -221,7 +222,9 @@ async function signedAcceptanceFixture(fetchProvider,getCredential){
  const handler=createOpiRelayHandler({allowedOrigin:origin,...authority,getCredential,fetchImpl:async(url,init)=>{
    assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");
    assert.ok(providerCalls<2,"two-window synthetic allowance exhausted");
-   providerCalls++;return fetchProvider(url,init,providerCalls);
+   providerCalls++;
+   try{const response=await fetchProvider(url,init,providerCalls);providerStatuses.push(Number.isInteger(response.status)?response.status:0);return response;}
+   catch(error){providerStatuses.push(0);throw error;}
  }});
  const send=async(url,init)=>{
    assert.equal(url,endpoint);
@@ -243,7 +246,7 @@ async function signedAcceptanceFixture(fetchProvider,getCredential){
      submitted.add(w.source);return client(w,options);
    }});
  return {session,expected,packet:i=>window(expected[i].source,{...b,sequence:1,startMs:expected[i].startMs,endMs:expected[i].endMs}),
-   providerCalls:()=>providerCalls,close:()=>{active=false;session.clear();}};
+   providerCalls:()=>providerCalls,providerStatuses:()=>[...providerStatuses],close:()=>{active=false;session.clear();}};
 }
 test("signed synthetic provider acceptance preserves distinct verified remote roles and exact allowance",async()=>{
  const f=await signedAcceptanceFixture(async(_url,init,n)=>{
@@ -253,7 +256,7 @@ test("signed synthetic provider acceptance preserves distinct verified remote ro
  },async()=>"fixture-key");
  try{
    for(let i=0;i<2;i++){const w=f.packet(i);try{assert.equal((await f.session.enqueue(w)).ok,true);}finally{new Uint8Array(w.wav).fill(0);}}
-   assert.equal(f.providerCalls(),2);
+   assert.equal(f.providerCalls(),2);assert.deepEqual(f.providerStatuses(),[200,200]);
    const rows=f.session.snapshot().rows;
    assert.deepEqual(rows.map(r=>r.role),[ROLE.client,ROLE.lep]);assert.deepEqual(rows.map(r=>r.language),["en","es"]);
    assert.deepEqual(rows.map(r=>r.text),["No, 5 mg.","No, cinco miligramos."]);
@@ -265,7 +268,7 @@ test("signed synthetic provider acceptance preserves distinct verified remote ro
 test("signed synthetic acceptance does not consume another window on a provider failure",async()=>{
  const f=await signedAcceptanceFixture(async()=>new Response(null,{status:503}),async()=>"fixture-key");
  const w=f.packet(0);
- try{assert.equal((await f.session.enqueue(w)).ok,false);assert.equal(f.providerCalls(),1);}
+ try{assert.equal((await f.session.enqueue(w)).ok,false);assert.equal(f.providerCalls(),1);assert.deepEqual(f.providerStatuses(),[503]);}
  finally{new Uint8Array(w.wav).fill(0);f.close();}
 });
 
@@ -298,8 +301,14 @@ test("signed synthetic acceptance does not consume another window on a provider 
            const elapsed=Math.round(performance.now()-start);
            const rows=f.session.snapshot().rows.filter(r=>r.source===w.source);
            const text=rows.map(r=>r.text).join(" ");
-           assert.ok(result.ok&&rows.length>0&&fixture.meaning.test(text),"critical synthetic window not accepted");
-           assert.ok(rows.every(r=>fixture.language.test(r.language)&&r.role===f.expected[i].role),"language or attested synthetic role mismatch");
+           // Diagnostic metadata only. Never log the transcript, response body, key, token or raw exception.
+           const accepted=result.ok===true&&rows.length>0&&fixture.meaning.test(text);
+           const languageAccepted=rows.length>0&&rows.every(r=>fixture.language.test(r.language));
+           const roleAccepted=rows.length>0&&rows.every(r=>r.role===f.expected[i].role);
+           const engineCodes=["timeout","cancelled","provider-response","provider-rate-limit","provider-unavailable","provider-rejected","capture-permission","identity-lost","invalid-window","speaker-attribution","backlog","sequence-gap","transport-error"];
+           console.log("TRA_GROQ_SYNTHETIC_DIAGNOSTIC="+JSON.stringify({window:i===0?"EN":"ES",providerAttempts:f.providerCalls(),providerHttpStatuses:f.providerStatuses(),engineCode:result.ok===true?"ok":engineCodes.includes(result.code)?result.code:"unknown",rows:rows.length,criticalContent:accepted,language:languageAccepted,role:roleAccepted,elapsedMs:elapsed}));
+           assert.ok(accepted,"critical synthetic window not accepted");
+           assert.ok(languageAccepted&&roleAccepted,"language or attested synthetic role mismatch");
            console.log("TRA_GROQ_SYNTHETIC_"+(i===0?"EN":"ES")+"=PASS; signed_dialogue_ms="+elapsed);
          }finally{
            speech?.fill(0);pcm?.fill(0);new Uint8Array(w.wav).fill(0);
