@@ -5,7 +5,7 @@ const read=p=>fs.readFileSync(p,"utf8");
 const hash=b=>createHash("sha256").update(b).digest("hex").toUpperCase();
 const manifest=JSON.parse(read("manifest.json"));
 const inventory=JSON.parse(read("payload-sha256.json"));
-assert.equal(manifest.version,"0.10.62");
+assert.equal(manifest.version,"0.10.63");
 assert.equal(inventory.schema,"signal-interpreter-payload-sha256/v1");
 assert.ok(Array.isArray(inventory.files)&&inventory.files.length>=50);
 const seen=new Set();

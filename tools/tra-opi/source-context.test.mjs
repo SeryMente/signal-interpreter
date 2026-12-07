@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
+import vm from "node:vm";
 import "../../extension/tra-opi/source-context.js";
 const api=globalThis.SignalOpiSource;
 const url="https://app.cloudinterpreter.com/call/call-A";
@@ -62,7 +63,7 @@ test("mixed, malformed or ambiguous source metadata does not grant capture",()=>
 test("production handler binds browser document before and after probe; no audio operation",()=>{
  const bg=fs.readFileSync(new URL("../../extension/background.js",import.meta.url),"utf8");
  const source=fs.readFileSync(new URL("../../extension/tra-opi/source-context.js",import.meta.url),"utf8");
- const overlay=fs.readFileSync(new URL("../../extension/live-caption-overlay.js",import.meta.url),"utf8");
+ const overlay=fs.readFileSync(new URL("../../extension/tra-opi/call-document.js",import.meta.url),"utf8");
  assert.ok(bg.includes('"tra-opi/source-context.js"')&&bg.includes('documentIds:[before.documentId]')&&bg.includes("SignalOpiSource.same(before,after)"));
  assert.ok(bg.includes('message.type === "SIGNAL_OPI_SOURCE_CONTEXT"'));
  assert.ok(overlay.includes('requestOpiSource("SIGNAL_OPI_SOURCE_PROBE")'));
@@ -84,4 +85,19 @@ test("resolve only the exact attested document track objects; never infer roles 
  assert.equal(api.resolveDocumentTracks(doc([mic,a,b,t("B")]),observed).reasonCode,"source-track-collision");
  assert.equal(api.resolveDocumentTracks(doc([mic,a,b]),{...observed,micGuardActive:false}).ok,false);
  assert.equal(api.resolveDocumentTracks(doc([mic,a,b]),{...observed,renderedTrackIds:["A","A"]}).ok,false);
+});
+
+test("call document adapter performs no autonomous probe and rejects route changes",async()=>{
+ const code=fs.readFileSync(new URL("../../extension/tra-opi/call-document.js",import.meta.url),"utf8");
+ const f=fixture(),window={},location={origin:"https://app.cloudinterpreter.com",pathname:"/call/call-A"};
+ window.top=window;let calls=0,resolve;
+ const sandbox={window,location,SignalOpiSource:api,chrome:{runtime:{sendMessage:()=>{calls++;return new Promise(r=>resolve=r)}}}};
+ vm.runInNewContext(code,sandbox);
+ assert.equal(calls,0);
+ const pending=sandbox.SignalOpiCallDocument.readContext();
+ assert.equal(calls,1);location.pathname="/call/call-B";resolve(api.bind(f));
+ assert.equal((await pending).reasonCode,"identity-lost");
+ location.pathname="/profile/a";
+ assert.equal((await sandbox.SignalOpiCallDocument.probe()).reasonCode,"source-route");
+ assert.equal(calls,1);
 });

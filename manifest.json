@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "116",
   "name": "Signal Interpreter",
-  "version": "0.10.62",
+  "version": "0.10.63",
   "description": "Asistente de interpretación médica con protección de micrófono, control de disponibilidad y overlays operativos.",
   "permissions": [
     "storage",
@@ -49,6 +49,8 @@
         "https://app.cloudinterpreter.com/*"
       ],
       "js": [
+        "extension/tra-opi/source-context.js",
+        "extension/tra-opi/call-document.js",
         "extension/content.js"
       ],
       "run_at": "document_start",

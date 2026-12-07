@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "purpose": "Isolated cumulative version reconciliation: preserve OBS 0.10.62 runtime, main observation history and TRA R33 independent source and synthetic contract tests. No activation, release, or gate waiver.",
+  "purpose": "Cumulative 0.10.63 candidate: preserve OBS/Auto-Answer, carry TRA R33 and port read-only call identity; provider unconfigured, no live capture. Preserve all mandatory gates.",
   "allowedPaths": [
     ".github/sprint-scope.json",
     ".github/workflows/extension-package.yml",
@@ -26,6 +26,7 @@
     "extension/presence-guard.js",
     "extension/quick-autoanswer-widget.js",
     "extension/telemetry-db.js",
+    "extension/tra-opi/call-document.js",
     "extension/tra-opi/capture.mjs",
     "extension/tra-opi/engine.mjs",
     "extension/tra-opi/live-broker.js",
@@ -88,6 +89,6 @@
     "approver": "Interprete (operador)",
     "approvedAt": "2026-12-04T18:30:00-06:00",
     "approvalReference": "SeryMente/Language#13 comment 7428336118; explicit OBS-009/16 authorization, 49 paths including the identified 11 critical paths; run 47434901273",
-    "reason": "Autorización expresa de integración aislada de OBS-009/16, incluyendo las 11 rutas críticas identificadas, conservando todos los controles obligatorios. No merge, instalación o despliegue."
+    "reason": "Autorización expresa de integración aislada de OBS-009/16, incluyendo las 11 rutas críticas identificadas, conservando todos los controles obligatorios. No merge, instalación o despliegue. Operador 07/12/2026 solicita consolidar la versión más actual y resolver de extremo a extremo. Se conserva el conjunto crítico exacto previamente autorizado; se adapta el vínculo de documento en background/manifest y se alinea versión del instalador, sin nuevas capacidades de audio activo ni cambios a las protecciones."
   }
 }

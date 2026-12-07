@@ -6,3 +6,6 @@
 - Existing package job runs the carried-forward synthetic contracts in addition to its existing checks. No provider credential or real provider test is added. The package still contains exactly the existing OBS payload, not the staged TRA modules.
 - Retain the two source PRs and all mandatory independent checks. This is a reconciliation draft, not a release or certification. The OBS audit still references retired Live Caption files and needs equivalent coverage reconciliation; the independent gates have startup failures. The TRA browser UI/TAB port, effective provider quota/privacy/authorization, endpoint and real bilingual acceptance remain open.
 - The consolidated product version will be advanced only after the runtime integration is complete and all version identity checks are aligned. Do not install or merge this draft based on a package-only PASS.
+
+## Cumulative candidate 0.10.63
+The document-bound read-only adapter and broker are now wired on the OBS base. All eight carried runtime modules plus the new adapter enter the verified payload. No provider endpoint, activation, UI capture, or data transfer. The replaced production source-context test asserts the new call-document adapter and preserves its before/after checks; it adds a route-change/no-autonomous-probe test. Live projection, TAB, privacy/cost acceptance and independent gates still pending.

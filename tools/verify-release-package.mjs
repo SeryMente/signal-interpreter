@@ -40,7 +40,7 @@ const offscreen=read("extension/offscreen.js");
 const micGuard=read("extension/mic-guard-main.js");
 
 assert.equal(manifest.name,"Signal Interpreter");
-assert.equal(manifest.version,"0.10.62");
+assert.equal(manifest.version,"0.10.63");
 assert.equal(manifest.permissions.includes("nativeMessaging"),false);
 assert.equal(manifest.background.service_worker,"extension/action-router.js");
 assert.equal(Object.hasOwn(manifest.action,"default_popup"),false);
@@ -67,11 +67,11 @@ for(const entry of inventory.files){
   assert.ok(exists(entry.path),"missing payload "+entry.path);
   assert.equal(sha(fs.readFileSync(full)),entry.sha256.toUpperCase(),"hash mismatch "+entry.path);
 }
-assert.ok(installer.includes("'0.10.62'"));
+assert.ok(installer.includes("'0.10.63'"));
 assert.ok(installer.includes("signal-interpreter-payload-sha256/v1"));
 assert.ok(installer.includes("Get-FileHash"));
 assert.ok(!/Invoke-WebRequest|Invoke-RestMethod|nativeMessaging|CaptionHost|Register-Native/i.test(installer));
-assert.ok(probar.includes("'0.10.62'"));
+assert.ok(probar.includes("'0.10.63'"));
 assert.ok(probar.includes("Get-FileHash"));
 assert.ok(exists("PREPARAR-Y-CARGAR.cmd"));
 
@@ -139,3 +139,10 @@ console.log("PROFILE_AUTOANSWER_OVERLAY_AND_GLOBAL_RESTORE=PASS");
 console.log("TRANSCRIPTION_DISABLED_AND_NATIVE_LIVECAPTION_REMOVED=PASS");
 console.log("CALL_EARNINGS_AND_MICROPHONE_SAFETY_CONTRACTS=PASS");
 console.log("NOTE: static package test; Chrome/live call acceptance remains separate.");
+
+// Consolidation: exact package must contain independent TRA modules but no provider activation.
+assert.ok(background.includes('const MSI_OPI_RELAY_ENDPOINT = null;'));
+assert.ok(background.includes('documentIds:[before.documentId]'));
+assert.ok(manifest.content_scripts.some(x=>x.matches?.length===1&&x.matches[0]==='https://app.cloudinterpreter.com/*'&&x.js?.includes('extension/tra-opi/call-document.js')));
+for(const p of ['capture.mjs','engine.mjs','live-broker.js','live-controller.mjs','pcm-worklet.js','protocol.js','relay-client.mjs','source-context.js','call-document.js'])assert.ok(exists('extension/tra-opi/'+p),'missing TRA module '+p);
+console.log('TRA_PACKAGED_PROVIDER_UNCONFIGURED=PASS');
