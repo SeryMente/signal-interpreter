@@ -217,3 +217,15 @@ Ninguna incidencia P0 puede declararse cerrada por ausencia de eventos, por tene
 
 La protección administrativa estricta de `main` permanece desactivada hasta superar esa compuerta. No se concede bypass a `1interprete1` ni a `github-actions[bot]`. El Release permanente `v0.10.53` no forma parte del cambio.
 
+
+
+## INC-009 — Auto-Answer competitivo con compuerta de notificaciones y desarmado visible
+
+- **Severidad:** P0 — pérdida de llamadas / riesgo de clic desde estado obsoleto.
+- **Estado:** CANDIDATA SPRINT 3 · PENDIENTE DE CI Y PRUEBA CONTROLADA DEL OPERADOR · NO ACEPTADA EN CHROME.
+- **Versión candidata:** 0.10.54.
+- **Base:** main SHA `d18a3fc7aecad81da889e2bbe06130089d7d068f`; rama `feat/sprint-3-autoanswer-competitivo-0-10-54`.
+- **Candados:** solo OPI; VRI/unknown bloqueados; pase de un uso con TTL 2.5 s; clic síncrono sin esperar consumo; verificación global de rutas /call/*; invalidación ante offline/unknown, permiso ausente, desarmado, cambio de generación/perfil o llamada activa en otra pestaña; idle/locked/offline nunca rearman; permiso concedido mediante gesto confiable, sin contentSettings; aviso visible de desarmado; micrófono/subtítulos y bridge Windows UIA excluidos.
+- **Pruebas:** hot grant, OPI/VRI/unknown, llamadas en pestaña actual/otra, TTL, generación, idle/locked, botón inválido, doble clic, permisos default/denied/granted y sin gesto, aviso y no rearme.
+- **Límite MV3:** eventos entre pestañas y mensajes al worker son asíncronos. Prechequeo global e invalidación por eventos reducen la ventana, pero no se afirma atomicidad absoluta ante apertura simultánea de una llamada en otra pestaña y el clic síncrono. Requiere prueba controlada.
+- **Aceptación:** seis checks SUCCESS sobre un SHA común y prueba del operador; sin release ni merge mientras falte cualquiera.

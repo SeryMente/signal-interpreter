@@ -52,6 +52,10 @@
   };
   function earningsOverlayEnabled() { return config.overlayEnabled !== false && config.overlaysGlobalEnabled !== false; }
   var state = {};
+  var notificationPermission=(typeof Notification!=="undefined"&&Notification.permission)?Notification.permission:"unavailable";
+  var lastNotificationPermissionReportAt=0,hotGrant=null,hotGrantPending=false,hotGrantEpoch=0;
+  var hotGrantRefreshTimer=null,notificationPermissionTimer=null,notificationPermissionStatus=null;
+  var activeCallTabsCount=0,availabilityStateCache="unknown";
   var platformMirror = {};
   var activeCallEarnings = {};
   var overlayHost = null;
@@ -93,14 +97,13 @@
   var authorizationRetryTimers = new Map();
   var authorizationRetryExhausted = new Set();
   var presenceState = { armed: false };
-  chrome.storage.local.get(["signalPresenceGuard"]).then(function (stored) {
-    presenceState = stored.signalPresenceGuard || { armed: false };
-    if (runtimeMarker.active) autoAnswer();
-  }).catch(function () { presenceState = { armed: false }; });
+  chrome.storage.local.get(["signalPresenceGuard"]).then(function(stored){presenceState=stored.signalPresenceGuard||{armed:false};if(typeof renderOperatorSafetyNotice==="function")renderOperatorSafetyNotice();if(runtimeMarker.active){autoAnswer();if(typeof scheduleHotGrantRefresh==="function")scheduleHotGrantRefresh();}}).catch(function(){presenceState={armed:false};if(typeof renderOperatorSafetyNotice==="function")renderOperatorSafetyNotice();});
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local" || !changes.signalPresenceGuard) return;
-    presenceState = changes.signalPresenceGuard.newValue || { armed: false };
-    if (runtimeMarker.active) autoAnswer();
+    presenceState=changes.signalPresenceGuard.newValue||{armed:false};
+    if(!presenceState.armed&&typeof invalidateHotGrantLocal==="function")invalidateHotGrantLocal("presence-disarmed");
+    if(typeof renderOperatorSafetyNotice==="function")renderOperatorSafetyNotice();
+    if(runtimeMarker.active){autoAnswer();if(typeof scheduleHotGrantRefresh==="function")scheduleHotGrantRefresh();}
   });
   var route = location.pathname;
   var callRouteId = null;
@@ -487,8 +490,8 @@
       if (existing) existing.remove();
       return;
     }
-    var availability = readAvailabilityState();
-    var status = !config.autoAnswerEnabled || !presenceState.armed ? "disabled" : availability === "online" ? "active" : availability === "offline" ? "offline" : "waiting";
+    var availability=availabilityStateCache;
+    var status=!config.autoAnswerEnabled||!presenceState.armed?"disabled":availability==="online"?"active":availability==="offline"?"offline":"waiting";
     var colors = { active: "#22c55e", waiting: "#f59e0b", offline: "#6b7280", disabled: "#ef4444" };
     var color = colors[status];
     var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#111827"/><circle cx="32" cy="32" r="22" fill="' + color + '"/><circle cx="32" cy="32" r="9" fill="#fff"/></svg>';
@@ -502,7 +505,7 @@
     existing.href = href;
   }
   function autoAnswerReadiness() {
-    var availability = readAvailabilityState();
+    var availability = availabilityStateCache;
     var authorizedProfile = isAuthorizedProfilePage();
     var presenceArmed = presenceState.armed === true;
     var configEnabled = config.autoAnswerEnabled === true;
@@ -511,15 +514,17 @@
     if (!presenceArmed) blockedReasons.push(String(presenceState.reason || "PRESENCE_CONFIRMATION_REQUIRED").toUpperCase().replace(/[^A-Z0-9_]+/g, "_"));
     if (!authorizedProfile) blockedReasons.push("PROFILE_NOT_AUTHORIZED");
     if (!configEnabled) blockedReasons.push("AUTO_ANSWER_DISABLED");
-    if (availability !== "online") blockedReasons.push("AVAILABILITY_" + String(availability || "unknown").toUpperCase());
+    if(availability!=="online")blockedReasons.push("AVAILABILITY_"+String(availability||"unknown").toUpperCase());
+    if(notificationPermission!=="granted")blockedReasons.push("NOTIFICATIONS_PERMISSION_REQUIRED");
+    if(activeCallTabsCount>0)blockedReasons.push("ACTIVE_CALL_IN_OTHER_TAB");
     return {
       ready: blockedReasons.length === 0,
       availability: availability,
       authorizedProfile: authorizedProfile,
       configEnabled: configEnabled,
       labSafetyLock: labSafetyLock === true,
-      presenceArmed: presenceArmed,
-      presenceReason: String(presenceState.reason || "unknown").slice(0, 80),
+      presenceArmed:presenceArmed,notificationPermission:notificationPermission,activeCallTabsCount:activeCallTabsCount,
+      presenceReason:String(presenceState.reason||"unknown").slice(0,80),
       presenceGeneration: Number(presenceState.generation || 0),
       blockedReasons: blockedReasons
     };
@@ -550,6 +555,79 @@
     }
     return failures;
   }
+
+  function requestNotificationPermissionFromGesture(event){
+    if(!event||event.isTrusted!==true)return Promise.resolve({ok:false,error:"user-gesture-required"});
+    var NotificationApi=window&&window.Notification;if(!NotificationApi||typeof NotificationApi.requestPermission!=="function")return Promise.resolve({ok:false,error:"notifications-api-unavailable"});
+    if(NotificationApi.permission==="granted")return Promise.resolve({ok:true,permission:"granted",alreadyGranted:true});
+    if(NotificationApi.permission==="denied")return Promise.resolve({ok:false,error:"permission-denied-open-chrome-site-settings"});
+    try{return Promise.resolve(NotificationApi.requestPermission()).then(function(p){return{ok:p==="granted",permission:p||"default"};}).catch(function(){return{ok:false,error:"permission-request-failed"};});}catch(_){return Promise.resolve({ok:false,error:"permission-request-failed"});}
+  }
+  function verifyNotificationPermission(reasonCode){
+    var next=(typeof Notification!=="undefined"&&Notification.permission)?Notification.permission:"unavailable",changed=next!==notificationPermission;
+    notificationPermission=next;renderOperatorSafetyNotice();if(next!=="granted")invalidateHotGrantLocal("notifications-"+next);
+    if(changed||Date.now()-lastNotificationPermissionReportAt>=30000){lastNotificationPermissionReportAt=Date.now();try{chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_NOTIFICATION_PERMISSION",permission:next==="unavailable"?"unknown":next,reason:reasonCode||"permission-check"}).catch(function(){});}catch(_){}}
+    if(next==="granted")scheduleHotGrantRefresh();return next;
+  }
+  function watchNotificationPermission(){
+    if(!navigator.permissions||typeof navigator.permissions.query!=="function")return;
+    navigator.permissions.query({name:"notifications"}).then(function(s){notificationPermissionStatus=s;s.onchange=function(){verifyNotificationPermission("permissions-api-change");};}).catch(function(){});
+  }
+  function renderOperatorSafetyNotice(){
+    if(!document.documentElement){document.addEventListener("DOMContentLoaded",renderOperatorSafetyNotice,{once:true});return;}
+    var needsNotification=notificationPermission!=="granted",needsPresence=config.autoAnswerEnabled===true&&presenceState.armed!==true,existing=document.getElementById("signal-interpreter-autoanswer-safety");
+    if(!needsNotification&&!needsPresence){if(existing)existing.remove();return;}
+    if(!existing){existing=document.createElement("section");existing.id="signal-interpreter-autoanswer-safety";existing.setAttribute("role","alert");existing.setAttribute("aria-live","assertive");existing.style.cssText="position:fixed;z-index:2147483647;top:12px;left:50%;transform:translateX(-50%);width:min(94vw,760px);box-sizing:border-box;padding:12px 16px;border:2px solid #b45309;border-radius:10px;background:#211a12;color:#fff7ed;font:600 14px/1.45 system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:space-between;gap:12px;pointer-events:auto;";(document.body||document.documentElement).appendChild(existing);}
+    while(existing.firstChild)existing.removeChild(existing.firstChild);
+    var msg=document.createElement("div");msg.style.cssText="flex:1;min-width:0;";
+    if(needsNotification)msg.textContent=notificationPermission==="denied"?"AUTO-ANSWER BLOQUEADO: notificaciones denegadas. Habilítalas en el candado de Chrome → Configuración del sitio → Notificaciones y vuelve a cargar Cloud Interpreter.":"PREPARACIÓN OBLIGATORIA: activa las notificaciones de Cloud Interpreter para habilitar Auto-Answer.";
+    else msg.textContent="AUTO-ANSWER DESARMADO: "+String(presenceState.reason||"requiere confirmación").replace(/[-_]+/g," ") +". No habrá rearmado automático. Confirma manualmente desde la extensión cuando estés disponible.";
+    existing.appendChild(msg);
+    if(needsNotification&&notificationPermission!=="denied"){var btn=document.createElement("button");btn.type="button";btn.textContent="Activar notificaciones";btn.style.cssText="flex:0 0 auto;border:1px solid #fed7aa;border-radius:7px;padding:9px 12px;background:#7c2d12;color:#fff7ed;font:700 13px system-ui,sans-serif;cursor:pointer;";
+      btn.addEventListener("click",function(e){requestNotificationPermissionFromGesture(e).then(function(r){if(r.permission)verifyNotificationPermission("operator-permission-request");if(!r.ok&&r.error)msg.textContent=r.error==="user-gesture-required"?"Pulsa directamente el botón para conceder el permiso.":"No se concedió el permiso. Habilítalo desde el candado de Chrome → Configuración del sitio → Notificaciones.";});});existing.appendChild(btn);}
+  }
+  function invalidateHotGrantLocal(reasonCode){
+    var had=!!hotGrant||hotGrantPending;hotGrant=null;hotGrantEpoch++;
+    if(had)try{chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_HOT_GRANT_INVALIDATE",reason:reasonCode||"content-invalidated"}).catch(function(){});}catch(_){}return had;
+  }
+  function requestHotGrant(){
+    if(!runtimeMarker.active||!config.autoAnswerEnabled||!presenceState.armed||notificationPermission!=="granted"||!isAuthorizedProfilePage()||currentCallId()){if(hotGrant||hotGrantPending)invalidateHotGrantLocal("hot-grant-precondition-failed");return;}
+    if(!autoAnswerReadiness().ready||activeCallTabsCount>0||hotGrantPending)return;
+    if(hotGrant&&Number(hotGrant.expiresAt||0)>Date.now()+250)return;
+    hotGrantPending=true;var epoch=hotGrantEpoch,id=crypto.randomUUID();
+    try{chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_PREPARE_HOT_GRANT",modality:"OPI",requestId:id}).then(function(r){
+      hotGrantPending=false;if(!r||r.ok!==true||r.hotGrant!==true)return;
+      if(epoch!==hotGrantEpoch||!runtimeMarker.active||!config.autoAnswerEnabled||!presenceState.armed||notificationPermission!=="granted"||!isAuthorizedProfilePage()||currentCallId()||activeCallTabsCount>0||!autoAnswerReadiness().ready){try{chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_RELEASE",requestId:r.requestId||id}).catch(function(){});}catch(_){}return;}
+      hotGrant=r;emit("AUTO_ANSWER_HOT_GRANT_READY",{requestId:r.requestId,generation:r.generation,expiresAt:r.expiresAt,ttlMs:Math.max(0,Number(r.expiresAt)-Date.now())});
+    }).catch(function(){hotGrantPending=false;});}catch(_){hotGrantPending=false;}
+  }
+  function scheduleHotGrantRefresh(){
+    if(hotGrantRefreshTimer){clearInterval(hotGrantRefreshTimer);hotGrantRefreshTimer=null;}
+    if(!runtimeMarker.active||!config.autoAnswerEnabled||!presenceState.armed||notificationPermission!=="granted"||!isAuthorizedProfilePage()){if(hotGrant||hotGrantPending)invalidateHotGrantLocal("hot-grant-precondition-failed");return;}
+    requestHotGrant();hotGrantRefreshTimer=setInterval(requestHotGrant,250);
+  }
+  function takeHotGrantForAttempt(attemptId,modality,button,dialog){
+    if(typeof hotGrant==="undefined"||!hotGrant||hotGrant.ok!==true||hotGrant.hotGrant!==true)return null;
+    var candidate=hotGrant,livePermission=(typeof Notification!=="undefined"&&Notification.permission)?Notification.permission:"unavailable";
+    if(livePermission!==notificationPermission){notificationPermission=livePermission;renderOperatorSafetyNotice();if(livePermission!=="granted")invalidateHotGrantLocal("permission-changed-before-click");else verifyNotificationPermission("before-click-recheck");}
+    var ready=autoAnswerReadiness();
+    if(!candidate.requestId||Date.now()>=Number(candidate.expiresAt||0)||candidate.generation!==Number(presenceState.generation||0)||modality!=="OPI"||livePermission!=="granted"||!presenceState.armed||!ready.ready||activeCallTabsCount>0||currentCallId()||!isAuthorizedProfilePage()||!runtimeMarker.active||clickedAttempts.has(attemptId)||pendingAttempts.has(attemptId)||pendingConnect.has(button))return null;
+    if(!button||!button.isConnected||button.disabled||!dialog||!dialog.contains(button)||!visibleElement(button))return null;
+    hotGrant=null;return candidate;
+  }
+  function mutationTouchesIncomingDialog(records){
+    for(var i=0;i<records.length;i++){var rec=records[i],target=rec.target&&(rec.target.nodeType===1?rec.target:rec.target.parentElement);if(target&&target.closest&&target.closest(DIALOG))return true;var lists=[rec.addedNodes||[],rec.removedNodes||[]];for(var k=0;k<lists.length;k++)for(var j=0;j<lists[k].length;j++){var n=lists[k][j];if(n&&n.nodeType===1&&((n.matches&&n.matches(DIALOG))||(n.querySelector&&n.querySelector(DIALOG))))return true;}}return false;
+  }
+  function mutationTouchesAvailability(records){
+    var re=/(?:click to go offline|you are online|go offline|status[:\\s]+online|online status|click to go online|you are offline|go online|status[:\\s]+offline|offline status)/i;
+    for(var i=0;i<records.length;i++){var rec=records[i],target=rec.target&&(rec.target.nodeType===1?rec.target:rec.target.parentElement),control=target&&target.closest&&target.closest("button,[role='button'],[aria-label],[title],[data-testid]");
+      if(control&&re.test(String(control.textContent||"")+" "+String(control.getAttribute("aria-label")||"")+" "+String(control.getAttribute("title")||"")+" "+String(control.getAttribute("data-testid")||"")))return true;
+      if(rec.type==="characterData"&&re.test(String(rec.target&&rec.target.nodeValue||"")))return true;
+      var lists=[rec.addedNodes||[],rec.removedNodes||[]];for(var k=0;k<lists.length;k++)for(var j=0;j<lists[k].length;j++){var n=lists[k][j];if(n&&re.test(String(n.textContent||n.nodeValue||"").slice(0,1200)))return true;}
+      if(target&&target.closest&&target.closest("header,nav,[role='banner']"))return true;
+    }return false;
+  }
+
   function currentCallId() {
     var match = location.pathname.match(/^\/call\/([^/?#]+)\/?$/);
     return match ? match[1] : null;
@@ -799,6 +877,8 @@
       }
     }
     if (callRouteId && callRouteId !== previousCallId) {
+      invalidateHotGrantLocal("call-route-entered");
+      try { chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_CALL_ACTIVE",active:true}).catch(function(){}); } catch (_) {}
       callDisplayStartedAt = Date.now();
       var routeFromAuthorizedProfile = location.origin === AUTHORIZED_PROFILE_ORIGIN &&
         (previousRoute === AUTHORIZED_PROFILE_PATH || previousRoute === AUTHORIZED_PROFILE_PATH + "/");
@@ -840,6 +920,7 @@
       if (answerWatchdog) { clearTimeout(answerWatchdog); answerWatchdog = null; }
       emitIntegrity("call-entered");
     }
+    if (!callRouteId && previousCallId) { try { chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_CALL_ACTIVE",active:false}).catch(function(){}); } catch (_) {} }
     if (!callRouteId && !isRatingRoute()) {
       callDisplayStartedAt = null;
       lastCallEndMeasurement = null;
@@ -1045,30 +1126,16 @@
     lastIncomingBlockedSignature = "";
     if (authorizationRetryExhausted.has(incomingAttemptId)) return;
     if (authorizationRetryTimers.has(incomingAttemptId)) return;
-    var attemptIdForAuthorization = incomingAttemptId;
-    if (!runtimeMarker.active || clickedAttempts.has(attemptIdForAuthorization) ||
-        pendingAttempts.has(attemptIdForAuthorization) || pendingConnect.has(button)) return;
-    var fingerprint = safe(incomingText) + "|" + modality;
-    pendingAttempts.add(attemptIdForAuthorization);
-    pendingConnect.add(button);
-    var authorizationRequestId = crypto.randomUUID();
-    var authorizationStartedAt = performance.now();
-    emit("AUTO_ANSWER_AUTHORIZATION_REQUESTED", {
-      attemptId: attemptIdForAuthorization,
-      modality: modality,
-      verification: "parallel-read-only-checks"
-    });
-    var grant;
-    try {
-      grant = await chrome.runtime.sendMessage({
-        type: "SIGNAL_PRESENCE_AUTHORIZE",
-        modality: modality,
-        requestId: authorizationRequestId
-      });
-    } catch (error) {
-      grant = { ok: false, error: "authorization-message-failed" };
-    }
-    var authorizationLatencyMs = Math.max(0, Math.round((performance.now() - authorizationStartedAt) * 1000) / 1000);
+    var attemptIdForAuthorization=incomingAttemptId;
+    if(!runtimeMarker.active||clickedAttempts.has(attemptIdForAuthorization)||pendingAttempts.has(attemptIdForAuthorization)||pendingConnect.has(button))return;
+    var fingerprint=safe(incomingText)+"|"+modality,hotGrantForAttempt=takeHotGrantForAttempt(attemptIdForAuthorization,modality,button,incomingDialog);
+    pendingAttempts.add(attemptIdForAuthorization);pendingConnect.add(button);
+    var authorizationRequestId=hotGrantForAttempt?hotGrantForAttempt.requestId:crypto.randomUUID(),authorizationStartedAt=performance.now(),grant,authorizationLatencyMs=0;
+    if(hotGrantForAttempt){grant=hotGrantForAttempt;emit("AUTO_ANSWER_HOT_GRANT_CLAIMED",{attemptId:attemptIdForAuthorization,requestId:authorizationRequestId,generation:grant.generation,synchronousClickPath:true});}
+    else{emit("AUTO_ANSWER_AUTHORIZATION_REQUESTED",{attemptId:attemptIdForAuthorization,modality:modality,verification:"parallel-read-only-checks"});
+      try{grant=await chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_AUTHORIZE",modality:modality,requestId:authorizationRequestId});}
+      catch(error){grant={ok:false,error:"authorization-message-failed"};}
+      authorizationLatencyMs=Math.max(0,Math.round((performance.now()-authorizationStartedAt)*1000)/1000);}
     pendingConnect.delete(button);
     pendingAttempts.delete(attemptIdForAuthorization);
     var postAuthorizationReadiness = autoAnswerReadiness();
@@ -1076,7 +1143,8 @@
       grant: grant, now: Date.now(), runtimeActive: !!runtimeMarker.active,
       incomingAttemptMatches: incomingAttemptId === attemptIdForAuthorization,
       presenceArmed: !!presenceState.armed, presenceGeneration: presenceState.generation,
-      readinessReady: postAuthorizationReadiness.ready === true, hasActiveCall: !!currentCallId(),
+      readinessReady: postAuthorizationReadiness.ready === true,
+      hasActiveCall: !!currentCallId() || (typeof activeCallTabsCount !== "undefined" && activeCallTabsCount > 0),
       attemptAlreadyClicked: clickedAttempts.has(attemptIdForAuthorization),
       buttonPresent: !!button, buttonConnected: !!(button && button.isConnected),
       buttonDisabled: !!(button && button.disabled),
@@ -1154,8 +1222,10 @@
       };
       clickedAttempts.add(attemptIdForAuthorization);
       if (clickedAttempts.size > 512) clickedAttempts.delete(clickedAttempts.values().next().value);
-      button.click();
-      integrity.permittedConnectClicks += 1;
+      button.click();integrity.permittedConnectClicks += 1;
+      if(hotGrantForAttempt){emit("AUTO_ANSWER_HOT_GRANT_CLICKED",{attemptId:attemptIdForAuthorization,requestId:authorizationRequestId,modality:modality,clickExecutedSynchronously:true});
+        try{chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_HOT_GRANT_CONSUME",requestId:authorizationRequestId}).then(function(r){emit("AUTO_ANSWER_HOT_GRANT_CONSUMPTION_RESULT",{attemptId:attemptIdForAuthorization,consumed:!!(r&&r.consumed),error:r&&r.error||null},r&&r.consumed?"info":"warn");}).catch(function(e){emit("AUTO_ANSWER_HOT_GRANT_CONSUMPTION_ERROR",{attemptId:attemptIdForAuthorization,error:String(e)},"warn");});}
+        catch(e){emit("AUTO_ANSWER_HOT_GRANT_CONSUMPTION_ERROR",{attemptId:attemptIdForAuthorization,error:String(e)},"warn");}}
       emit("CONNECT_CLICKED", {
         attemptId: attemptIdForAuthorization,
         modality: modality,
@@ -1221,15 +1291,11 @@
     emitAutoAnswerReadiness("startup");
   }
   function detectAvailability() {
-    var next = readAvailabilityState();
-    syncPageFavicon();
-    emitAutoAnswerReadiness("availability");
-    if (next !== "unknown" && next !== lastAvailability) {
-      lastAvailability = next;
-      if (next === "offline") chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_END" }).catch(function () {});
-      emit("AVAILABILITY_STATE", { state: next });
-    }
-    return next;
+    var previous=availabilityStateCache,next=readAvailabilityState();availabilityStateCache=next;
+    if(next!=="online")invalidateHotGrantLocal("availability-"+next);
+    syncPageFavicon();emitAutoAnswerReadiness("availability");
+    if(next!=="unknown"&&next!==lastAvailability){lastAvailability=next;if(next==="offline")chrome.runtime.sendMessage({type:"SIGNAL_PRESENCE_END"}).catch(function(){});emit("AVAILABILITY_STATE",{state:next});}
+    if(next==="online"){scheduleHotGrantRefresh();if(previous!=="online")autoAnswer();}return next;
   }
   function mediaSnapshot(reason) {
     if (!currentCallId()) return;
@@ -2373,25 +2439,17 @@
       document.addEventListener("DOMContentLoaded", start, { once: true });
       return;
     }
-    observer = new MutationObserver(function (records) {
-      mutationAggregate.batches += 1;
-      records.forEach(function (record) {
-        if (record.type === "childList") { mutationAggregate.addedNodes += record.addedNodes.length; mutationAggregate.removedNodes += record.removedNodes.length; }
-        else if (record.type === "attributes") mutationAggregate.attributes += 1;
-        else if (record.type === "characterData") mutationAggregate.textChanges += 1;
-      });
-      trackRoute("mutation");
-      detectAvailability();
-      syncPageFavicon();
-      autoAnswer();
-      mediaSnapshot("mutation");
+    observer = new MutationObserver(function(records){
+      mutationAggregate.batches+=1;records.forEach(function(r){if(r.type==="childList"){mutationAggregate.addedNodes+=r.addedNodes.length;mutationAggregate.removedNodes+=r.removedNodes.length;}else if(r.type==="attributes")mutationAggregate.attributes+=1;else if(r.type==="characterData")mutationAggregate.textChanges+=1;});
+      var incomingMutation=mutationTouchesIncomingDialog(records),availabilityMutation=mutationTouchesAvailability(records);trackRoute("mutation");
+      if(availabilityMutation)detectAvailability();if(incomingMutation)autoAnswer();mediaSnapshot("mutation");
       mapScreen("mutation");
       schedulePlatformMirror("mutation");
       if (currentCallId()) renderOverlay();
     });
     observer.observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ["class", "style", "hidden", "aria-hidden", "aria-modal", "aria-label", "disabled"]
+      attributeFilter: ["class","style","hidden","role","aria-hidden","aria-modal","aria-label","disabled","title","data-testid"]
     });
     startRichTelemetry();
     lastObservedHref = location.href;
@@ -2411,7 +2469,7 @@
     autoAnswer();
     mapScreen("start");
     schedulePlatformMirror("start");
-    renderOverlay();
+    renderOverlay();renderOperatorSafetyNotice();scheduleHotGrantRefresh();
   }
   function deactivateForHotload(reason) {
     var stopReason = reason || "hotload-replace";
@@ -2428,10 +2486,10 @@
   }
 
   function stop(reason) {
-    if (observer) {
-      observer.disconnect();
-      observer = null;
-    }
+    if(observer){observer.disconnect();observer=null;}
+    if(hotGrantRefreshTimer){clearInterval(hotGrantRefreshTimer);hotGrantRefreshTimer=null;}
+    if(notificationPermissionTimer){clearInterval(notificationPermissionTimer);notificationPermissionTimer=null;}
+    invalidateHotGrantLocal("runtime-stopped");
     if (platformSurfaceTimer) { clearTimeout(platformSurfaceTimer); platformSurfaceTimer = null; }
     if (navigationProbeTimer) { clearInterval(navigationProbeTimer); navigationProbeTimer = null; }
     if (microphoneReminderTimer) { clearInterval(microphoneReminderTimer); microphoneReminderTimer = null; }
@@ -2443,16 +2501,15 @@
     config = Object.assign({}, config, next || {});
     if (isTarget() && earningsOverlayEnabled()) startOverlayActivationWatchdog("config-applied");
     else stopOverlayActivationWatchdog(!earningsOverlayEnabled() ? (config.overlaysGlobalEnabled === false ? "global-overlays-hidden" : "preference-disabled") : "host-mismatch");
-    if (isTarget() && (config.autoAnswerEnabled || config.observationEnabled)) start();
-    else stop("disabled-or-host-mismatch");
-    detectAvailability();
+    if(isTarget()&&(config.autoAnswerEnabled||config.observationEnabled))start();else stop("disabled-or-host-mismatch");
+    renderOperatorSafetyNotice();verifyNotificationPermission("config-applied");detectAvailability();
     syncPageFavicon();
     autoAnswer();
     renderOverlay();
     syncCallMicrophoneReminder();
     if (!isTarget() || !config.autoAnswerEnabled || currentCallId()) { if (answerWatchdog) { clearTimeout(answerWatchdog); answerWatchdog = null; } }
     syncPageFavicon();
-    emitAutoAnswerReadiness("config");
+    emitAutoAnswerReadiness("config");scheduleHotGrantRefresh();
     if (telemetryStarted && telemetryTimer) {
       clearInterval(telemetryTimer);
       telemetryTimer = setInterval(function () { performanceSnapshot("heartbeat"); }, Math.max(10, Number(config.telemetryHeartbeatSeconds || 30)) * 1000);
@@ -2488,7 +2545,9 @@
       } else { apply(newConfig); }
     }
   });
-  chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+  chrome.runtime.onMessage.addListener(function(message,sender,sendResponse){
+     if(message&&message.type==="SIGNAL_PRESENCE_HOT_GRANT_REVOKED"){invalidateHotGrantLocal(message.reason||"background-revoked");if(sendResponse)sendResponse({ok:true});return true;}
+     if(message&&message.type==="SIGNAL_PRESENCE_ACTIVE_CALL_STATE"){activeCallTabsCount=Math.max(0,Number(message.activeCallCount||0));if(activeCallTabsCount>0)invalidateHotGrantLocal("active-call-in-another-tab");else scheduleHotGrantRefresh();return false;}
      if (message && message.type === "EFFECTIF_SCREENSHOT_PREPARE") {
        if (overlayHost && overlayHost.isConnected) {
          screenshotOverlayPreviousVisibility=overlayHost.style.visibility;
@@ -2575,8 +2634,11 @@
       });
     }
   }, true);
-  scheduleReadinessHeartbeat();
-  emitAutoAnswerReadiness("initial-route");
+  scheduleReadinessHeartbeat();verifyNotificationPermission("startup");watchNotificationPermission();
+  if(!notificationPermissionTimer)notificationPermissionTimer=setInterval(function(){verifyNotificationPermission("periodic-check");},30000);
+  window.addEventListener("focus",function(){verifyNotificationPermission("window-focus");});
+  document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible")verifyNotificationPermission("tab-visible");});
+  renderOperatorSafetyNotice();emitAutoAnswerReadiness("initial-route");
   installNavigationObservers();
   window.addEventListener("pagehide", function () {
     stopOverlayActivationWatchdog("pagehide");

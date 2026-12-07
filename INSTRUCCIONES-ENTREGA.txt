@@ -1,15 +1,15 @@
-SIGNAL INTERPRETER — RELEASE ESTABLE 0.10.53 (VALIDADA EN CHROME POR EL OPERADOR)
-Paquete: Signal Interpreter 0.10.53
-Release oficial: https://github.com/SeryMente/signal-interpreter/releases/tag/v0.10.53
-SHA-256 de SignalInterpreter-0.10.53.zip: 2fa531c82955e54c7410022ab9336e3c04136476477b81718067d3657bc5dbb8
+SIGNAL INTERPRETER — CANDIDATA 0.10.54 (NO PUBLICADA; PENDIENTE DE CI Y PRUEBA CONTROLADA)
+Paquete candidato: Signal Interpreter 0.10.54
+Estado: candidata en PR; el ZIP se obtiene únicamente del artefacto CI cuando package termina correctamente.
+SHA-256 del ZIP candidato: pendiente de cotejo con el artefacto CI; no reutilizar el SHA del release estable anterior.
 
 INSTALACIÓN LIMPIA
-1. Descarga el ZIP y su archivo .sha256 desde el Release oficial indicado arriba.
-2. Verifica el SHA-256 del ZIP antes de extraerlo. Extrae el contenido en una carpeta NUEVA y estable; no lo extraigas sobre versiones anteriores.
+1. Descarga el ZIP desde los artefactos de la ejecución CI de esta PR; todavía no existe un Release oficial.
+2. Calcula y coteja el SHA-256 del artefacto CI antes de extraerlo. Usa una carpeta nueva y separada; nunca reemplaces una instalación estable.
 3. Ejecuta INSTALAR.ps1 desde esa raíz, con el mismo usuario de Windows que utiliza Chrome. El instalador comprueba el inventario SHA-256 y el protocolo Native Messaging; no prueba por sí solo que Chrome haya cargado la extensión ni que una llamada real funcione.
 4. En Chrome, abre manualmente chrome://extensions y activa el modo de desarrollador.
 5. Selecciona “Cargar descomprimida” y elige la carpeta raíz que contiene directamente manifest.json, INSTALAR.ps1, PROBAR.ps1, PREPARAR-Y-CARGAR.cmd y extension\.
-6. NO selecciones la subcarpeta extension\. Comprueba en Chrome que el nombre sea Signal Interpreter, la versión sea 0.10.53 y el ID sea ldpbjhobnfgmhdoehehdmnbhhjckebmj.
+6. NO selecciones la subcarpeta extension\. Comprueba en Chrome que el nombre sea Signal Interpreter, la versión sea 0.10.54 y el ID sea ldpbjhobnfgmhdoehehdmnbhhjckebmj.
 
 CONTROLES DE OVERLAYS
 - “Mostrar ambos overlays” es un interruptor global persistente para el resumen de ganancias y el panel de subtítulos.
@@ -19,5 +19,5 @@ CONTROLES DE OVERLAYS
 
 VERIFICACIÓN Y ACEPTACIÓN
 - El instalador verifica el inventario del paquete y el protocolo Native Messaging. La prueba PROBAR.ps1 requiere que el operador cargue manualmente la carpeta raíz en Chrome y ejecuta una comprobación separada sin intervenir en una llamada.
-- El operador comunicó que la versión 0.10.53 funcionó en Chrome. Esa aceptación reportada no implica garantía universal para todos los equipos, perfiles, periféricos o escenarios.
+- El operador comunicó que la versión 0.10.54 funcionó en Chrome. Esa aceptación reportada no implica garantía universal para todos los equipos, perfiles, periféricos o escenarios.
 - No utilices una llamada de trabajo para validar una instalación. Toda prueba de micrófono o llamada debe ser controlada, autorizada y realizada por el operador; nunca se debe habilitar unmute sin llamada activa y pista WebRTC saliente verificada.

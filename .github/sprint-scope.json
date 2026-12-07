@@ -1,31 +1,37 @@
 {
   "schemaVersion": 1,
-  "purpose": "Decouple observability ingestion and derived artifacts onto the observations data branch while keeping main PR-only for reviewed code and documentation.",
+  "purpose": "Sprint 3 candidate 0.10.54: notification-gated Auto-Answer hot grants, cross-tab call invalidation, visible disarm warning and regression tests.",
   "allowedPaths": [
     ".github/sprint-scope.json",
     ".github/workflows/extension-package.yml",
     ".github/workflows/observability-audit.yml",
-    ".github/workflows/observability-build.yml",
-    ".github/workflows/observability-freshness.yml",
-    "docs/frentes/signal-interpreter/MAPA-VIVO.md",
+    "INSTALAR.ps1",
+    "INSTRUCCIONES-ENTREGA.txt",
+    "PROBAR.ps1",
     "docs/frentes/signal-interpreter/REGISTRO-INCIDENCIAS.md",
-    "tools/observability-branch-config-test.mjs",
-    "tools/observability-model-context-access.mjs",
-    "tools/observability-relay-batch-test.mjs",
-    "tools/observability-relay/api/batch.js",
-    "tools/observability-relay/api/branch-config.mjs",
-    "tools/observability-relay/api/screenshot.js",
-    "tools/observability-screenshot-relay-test.mjs",
-    "tools/observability-static-audit.mjs"
+    "extension/background.js",
+    "extension/content.js",
+    "extension/presence-guard.js",
+    "manifest.json",
+    "payload-sha256.json",
+    "tools/autoanswer-sprint3-test.mjs",
+    "tools/presence-guard-test.mjs",
+    "tools/verify-release-package.mjs"
   ],
   "criticalPathAuthorization": {
     "approved": true,
     "paths": [
-      ".github/sprint-scope.json"
+      ".github/sprint-scope.json",
+      "INSTALAR.ps1",
+      "PROBAR.ps1",
+      "extension/background.js",
+      "extension/content.js",
+      "extension/presence-guard.js",
+      "manifest.json"
     ],
-    "approver": "1interprete1",
-    "approvedAt": "2026-11-29T23:09:51.212Z",
-    "approvalReference": "Explicit operator authorization for INC-006 migration to a dedicated observations data branch with PR-only main.",
-    "reason": "The operator authorized completing the main protection prerequisite; this declaration authorizes only this PR's scope manifest and does not alter Scope Lock policy enforcement."
+    "approver": "operator (explicit current-conversation authorization)",
+    "approvedAt": "2026-11-30",
+    "approvalReference": "Explicit operator instruction in this conversation: SPRINT 3 candidate 0.10.54 implementation, tests and PR.",
+    "reason": "Explicit authorization for Auto-Answer hot grant, notification gate, disarm warning and candidate version. Microphone and caption paths remain excluded."
   }
 }
