@@ -77,6 +77,7 @@ jobs:
           TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-concurrency=1 --test-name-pattern='^TRN-11 Chromium' tools/tra-opi/engine.test.mjs tools/tra-opi/source-context.test.mjs | tee "$RUNNER_TEMP/tra-bilateral-result.log"
           grep -Fq '# TRA_NI_BROWSER_LOOPBACK=' "$RUNNER_TEMP/tra-bilateral-result.log"
           grep -Fq '# TRA_NI_PACKAGED_DOCUMENT=PASS' "$RUNNER_TEMP/tra-bilateral-result.log"
+          grep -Fq '# TRA_NI_EXISTING_TAB=PASS' "$RUNNER_TEMP/tra-bilateral-result.log"
       - name: Build complete operator-root ZIP
         shell: bash
         run: |
@@ -160,6 +161,11 @@ jobs:
         run: |
           test "$TRA_GROQ_APPROVED_SHA" = "$TRA_GROQ_HEAD_SHA"
           test "$(git rev-parse HEAD)" = "$TRA_GROQ_HEAD_SHA"
+      - name: Use the certified Node version for the approved diagnostic
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install approved synthetic speech generator
         if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
         run: |

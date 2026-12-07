@@ -178,6 +178,61 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
      })});return result;
    },tabId);
    assert.deepEqual(availability,{ok:true,configured:false,grantAvailable:false,active:false});
+   // Existing extension-owned TAB: the actual content-script/broker
+   // readiness path must keep capture disabled with an unconfigured provider.
+   const reader=await ctx.newPage();
+   await reader.goto("chrome-extension://"+id+"/extension/ui/live.html");
+   await reader.waitForFunction(()=>document.getElementById("groqText")?.textContent==="Proveedor no configurado"&&document.getElementById("captureToggle")?.disabled===true,{},{timeout:15000});
+   const denied=await reader.evaluate(async tabId=>new Promise(resolve=>{
+     const port=chrome.tabs.connect(tabId,{name:"signal-opi-view/v1",frameId:0});
+     const done=reason=>{clearTimeout(timer);try{port.disconnect();}catch{}resolve(reason);};
+     const timer=setTimeout(()=>done("timeout"),6000);
+     port.onMessage.addListener(m=>{if(m.type==="stopped")done(m.reasonCode);else if(m.type==="snapshot")done("unexpected-capture");});
+     port.onDisconnect.addListener(()=>done("disconnected"));
+     chrome.storage.local.get("effectifState").then(({effectifState:s})=>port.postMessage({op:"start",explicitStart:true,binding:{tabId,callId:s.callId,callStartedAt:s.callStartedAt}})).catch(()=>done("fixture-error"));
+   }),tabId);
+   assert.equal(denied,"provider-unconfigured","real TAB bridge must deny start before capture");
+   // The positive projection is a synthetic port fixture in the extension
+   // page only, not a provider or a platform modification.
+   await reader.evaluate(()=>{
+     const realSend=chrome.tabs.sendMessage.bind(chrome.tabs),realConnect=chrome.tabs.connect.bind(chrome.tabs);
+     let starts=0,acks=0,stops=0,assigns=0;
+     const fixtureText=["R38-FIXTURE-CLIENTE","R38-FIXTURE-LEP","R38-FIXTURE-INTERPRETE","R38-FIXTURE-UNKNOWN"];
+     const rows=fixtureText.map((text,i)=>({id:"fixture-"+i,role:["CLIENTE","LEP","INTÉRPRETE","POR IDENTIFICAR"][i],text,language:i%2?"es":"en",source:"synthetic",startMs:i*1000,endMs:i*1000+500,overlap:false}));
+     chrome.tabs.sendMessage=(id,m,...args)=>m?.type==="SIGNAL_OPI_VIEW_STATUS"?Promise.resolve({ok:true,configured:true,grantAvailable:true,active:false}):realSend(id,m,...args);
+     chrome.tabs.connect=(id,opts)=>{
+       if(opts?.name!=="signal-opi-view/v1")return realConnect(id,opts);
+       const messages=[],disconnects=[];let closed=false;
+       const port={onMessage:{addListener:f=>messages.push(f)},onDisconnect:{addListener:f=>disconnects.push(f)},
+         postMessage:m=>{
+           if(m.op==="start"){starts++;queueMicrotask(()=>messages.forEach(f=>f({type:"snapshot",sequence:1,snapshot:{state:"active",rows,gaps:[],microphonePaused:true}})));}
+           if(m.op==="ack")acks++;
+           if(m.op==="assign")assigns++;
+           if(m.op==="stop")stops++;
+         },disconnect(){if(!closed){closed=true;disconnects.forEach(f=>f());}}};
+       return port;
+     };
+     window.__TRA_READER_FIXTURE__={counts:()=>({starts,acks,stops,assigns}),restore:()=>{chrome.tabs.sendMessage=realSend;chrome.tabs.connect=realConnect;}};
+     window.dispatchEvent(new Event("focus"));
+   });
+   await reader.waitForFunction(()=>document.getElementById("captureToggle")?.disabled===false,{},{timeout:10000});
+   await reader.evaluate(()=>document.getElementById("captureToggle").click());
+   assert.equal((await reader.evaluate(()=>window.__TRA_READER_FIXTURE__.counts())).starts,0,"synthetic click must not start");
+   await reader.locator("#captureToggle").click();
+   await reader.waitForFunction(()=>document.querySelectorAll("#timeline [data-opi-role]").length===4,{},{timeout:10000});
+   assert.deepEqual(await reader.locator("#timeline [data-opi-role]").evaluateAll(nodes=>nodes.map(n=>n.dataset.opiRole)),["CLIENTE","LEP","INTÉRPRETE","POR IDENTIFICAR"]);
+   assert.equal((await reader.evaluate(()=>window.__TRA_READER_FIXTURE__.counts())).acks,1);
+   await reader.getByRole("button",{name:"Confirmar LEP",exact:true}).click();
+   assert.equal((await reader.evaluate(()=>window.__TRA_READER_FIXTURE__.counts())).assigns,1);
+   await reader.locator("#focusBtn").click();
+   await reader.locator("#focusExit").click();
+   await reader.locator("#clear").click();
+   assert.equal(await reader.evaluate(()=>document.body.textContent.includes("R38-FIXTURE-")),false);
+   const privateState=await reader.evaluate(async()=>JSON.stringify(await chrome.storage.local.get(null)).includes("R38-FIXTURE-")||JSON.stringify(localStorage).includes("R38-FIXTURE-"));
+   assert.equal(privateState,false,"ephemeral transcript must never enter persistent state");
+   assert.equal((await reader.evaluate(()=>window.__TRA_READER_FIXTURE__.counts())).stops,1);
+   await reader.evaluate(()=>window.__TRA_READER_FIXTURE__.restore());await reader.close();
+   console.log("TRA_NI_EXISTING_TAB=PASS; unconfigured provider denied, trusted explicit start, three roles and unknown, ephemeral projection and purge; synthetic only");
    // Removing the outgoing reference is not a reason to invent an alternative
    // capture path. The read-only resolver must fail closed.
    await page.evaluate(()=>window.__TRA_R37_FIXTURE__.elements[0].remove());

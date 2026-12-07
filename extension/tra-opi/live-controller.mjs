@@ -8,7 +8,7 @@ const fail=code=>Object.assign(Error(code),{code});
 const codes=new Set(["provider-unconfigured","grant-missing","session-active","identity-lost","source-topology-unresolved",
  "source-unavailable","source-adapter-unavailable","source-route","source-track-changed","source-track-collision",
  "outgoing-track-reference-unavailable","remote-track-reference-unavailable","capture-permission","invalid-window","provider-unavailable",
- "provider-rejected","provider-rate-limit","provider-response","cancelled","timeout","operator-stop"]);
+ "provider-rejected","provider-rate-limit","provider-response","cancelled","timeout","operator-stop","backlog","sequence-gap"]);
 const codeOf=e=>codes.has(e?.code)?e.code:"capture-permission";
 export function createPortClient(port,onRevoked=()=>{}){
  if(!port||typeof port.postMessage!=="function")throw fail("provider-unavailable");
@@ -128,7 +128,7 @@ export async function startDocumentOpiSession({explicitStart,openPort,resolveSou
    cap=await captureImpl({binding,sources,getPolicy:policy,subscribePolicy:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},
      send,workletUrl,onChange:snapshot=>{
        if(closed)return;
-       if(snapshot.state==="stopped"){close(snapshot.stopReason==="identity-lost"?"identity-lost":"capture-permission");return;}
+       if(snapshot.state==="stopped"){close(codeOf({code:snapshot.stopReason}));return;}
        try{onSnapshot(snapshot,(id,role)=>!closed&&cap?.assignRole(id,role)===true);}catch{}
      }});
    if(closed||!policy()){cap?.clear();throw fail("identity-lost");}

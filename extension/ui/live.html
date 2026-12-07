@@ -11,7 +11,7 @@
   <header class="topbar">
     <div class="brand">
       <span>SIGNAL INTERPRETER</span>
-      <strong>HISTORIAL</strong>
+      <strong id="readerBrand">HISTORIAL</strong>
     </div>
     <div class="live-state"><i id="groqDot"></i><span id="groqStatus">HISTORIAL · SIN CAPTURA</span><span class="sep">·</span><span id="participantSummary">2 PARTICIPANTES</span></div>
     <div class="toolbar">
@@ -65,14 +65,14 @@
     <aside class="controls">
       <section class="status-card"><div><span>MICRÓFONO</span><b id="micText">Esperando</b></div><div><span>AUDIO DE PESTAÑA</span><b id="audioText">Esperando</b></div>
         <div><span>TRANSCRIPCIÓN</span><b id="groqText">Desactivada temporalmente</b></div>
-        <div><span>FUENTE</span><b>Historial conservado</b></div>
-        <div><span>ENTRADA</span><b>Texto; sin adquisición de audio</b></div>
+        <div><span>FUENTE</span><b id="readerSource">Historial conservado</b></div>
+        <div><span>ENTRADA</span><b id="readerInput">Texto; sin adquisición de audio</b></div>
         <div><span>SEGMENTOS</span><b id="segmentCount">0</b></div>
       </section>
 
       <section class="speaker-card">
         <span class="eyebrow">ASIGNACIÓN RÁPIDA</span>
-        <p>Esta ventana conserva sesiones históricas y notas manuales. La captura de nueva transcripción está desactivada temporalmente; no se adquiere ni graba audio.</p>
+        <p id="readerExplanation">Esta ventana conserva sesiones históricas y notas manuales. En modo historial no se adquiere ni graba audio.</p>
         <div class="hotkeys"><kbd>1</kbd> CLIENTE <kbd>2</kbd> YO</div>
         <div id="participantDetection" class="detection">Transcripción automática desactivada</div>
       </section>
