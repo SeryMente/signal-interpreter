@@ -194,7 +194,7 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
  let browser;
  try{
    const origin="http://127.0.0.1:"+server.address().port;
-   browser=await chromium.launch({headless:true,args:["--autoplay-policy=no-user-gesture-required","--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]});
+   browser=await chromium.launch({channel:"chromium",headless:true,args:["--autoplay-policy=no-user-gesture-required","--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1","--disable-features=WebRtcHideLocalIpsWithMdns"]});
    const page=await browser.newPage();
    await page.route("**/*",r=>r.request().url().startsWith(origin+"/")?r.continue():r.abort("blockedbyclient"));
    await page.goto(origin);
@@ -225,7 +225,19 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
        await until(()=>b.iceGatheringState==="complete",10000,"ice-b");
        await a.setRemoteDescription(b.localDescription);
        const remote=await Promise.race([Promise.all(incoming),sleep(10000).then(()=>{throw Error("incoming-tracks");})]);
-       await until(()=>a.connectionState==="connected"&&b.connectionState==="connected",12000,"peer-connect");
+       // Host ICE only in this disposable runner: no STUN/TURN, no DNS dependency.
+       // On failure report only counts/types/states, never candidate addresses or SDP.
+       try{await until(()=>a.connectionState==="connected"&&b.connectionState==="connected",15000,"peer-connect");}
+       catch{
+         const diagnostics=await Promise.all([a,b].map(async pc=>{
+           const all=[...(await pc.getStats()).values()];
+           return {connection:pc.connectionState,ice:pc.iceConnectionState,gathering:pc.iceGatheringState,
+             localCandidates:all.filter(x=>x.type==="local-candidate").map(x=>x.candidateType),
+             remoteCandidates:all.filter(x=>x.type==="remote-candidate").map(x=>x.candidateType),
+             pairStates:all.filter(x=>x.type==="candidate-pair").map(x=>x.state)};
+         }));
+         throw Error("peer-connect:"+JSON.stringify(diagnostics));
+       }
        for(const track of remote){
          const source=context.createMediaStreamSource(new MediaStream([track])),analyser=context.createAnalyser(),silent=context.createGain();
          analyser.fftSize=4096;analyser.smoothingTimeConstant=0;silent.gain.value=0;
@@ -302,4 +314,50 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
    assert.equal(evidence.continuity,true);assert.equal(evidence.originalTracksPreserved,true);assert.equal(evidence.asrOnlyRevoked,true);assert.equal(evidence.providerRequests,0);
    console.log("TRA_NI_BROWSER_LOOPBACK="+JSON.stringify(evidence));
  }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
+});
+
+
+test("TRN-11 indexed projection preserves reference deduplication, ordering and overlap exactly",()=>{
+ const sort=(a,b)=>a.startMs-b.startMs||a.endMs-b.endMs||a.source.localeCompare(b.source)||a.sequence-b.sequence||a.index-b.index;
+ const reference=raw=>{
+   const out=[];
+   for(const r of [...raw].sort(sort)){
+     const d=out.findLast(x=>{
+       const overlap=Math.min(x.endMs,r.endMs)-Math.max(x.startMs,r.startMs);
+       const speaker=x.role===r.role&&(x.speakerId||r.speakerId?x.speakerId===r.speakerId:x.role!==ROLE.unknown);
+       return x.source===r.source&&Math.abs(x.sequence-r.sequence)===1&&speaker&&x.text===r.text&&overlap>0&&overlap>=.7*Math.min(x.endMs-x.startMs,r.endMs-r.startMs);
+     });
+     if(d){d.startMs=Math.min(d.startMs,r.startMs);d.endMs=Math.max(d.endMs,r.endMs);d.ids.push(r.id);}
+     else out.push({...r,ids:[r.id],overlap:false});
+   }
+   out.sort(sort);
+   for(let i=0;i<out.length;i++)for(let j=i+1;j<out.length&&out[j].startMs<out[i].endMs;j++)
+     if(out[i].source!==out[j].source||out[i].speakerId&&out[j].speakerId&&out[i].speakerId!==out[j].speakerId){out[i].overlap=true;out[j].overlap=true;}
+   return out;
+ };
+ const rows=[];
+ for(let n=1;n<=40;n++)for(let k=0;k<3;k++){
+   const source=k===0?"mic":"remote",role=k===0?ROLE.interpreter:k===1?ROLE.client:ROLE.unknown;
+   for(const [offset,text] of [[0,"No."],[5900,"Sí."],[6100,"No."]]){
+     const startMs=(n-1)*6000+offset+(k===2?10:0),id=n+":"+k+":"+offset;
+     rows.push({id,source,sequence:n,index:offset,startMs,endMs:startMs+400,text,role,speakerId:k===1?"A":null});
+   }
+ }
+ // Reverse input simulates out-of-order lane responses; include a sequence+1
+ // representative that starts earlier, testing both candidate buckets.
+ rows.push({id:"late",source:"remote",sequence:3,index:99,startMs:5950,endMs:6350,text:"Sí.",role:ROLE.client,speakerId:"A"});
+ rows.reverse();
+ const before=JSON.stringify(rows);
+ assert.deepEqual(projectDialogue(rows),reference(rows));
+ assert.equal(JSON.stringify(rows),before);
+});
+test("TRN-11 cached snapshots are detached and invalidated by new evidence, role confirmation and clear",async()=>{
+ const s=setup({send:async w=>response(w,"No.")});
+ await s.enqueue(window("remote"));
+ const first=s.snapshot();first.rows[0].text="mutated";first.rows[0].ids.push("fake");first.rows.length=0;
+ assert.equal(s.snapshot().rows[0].text,"No.");assert.equal(s.snapshot().rows[0].ids.length,1);
+ const id=s.snapshot().rows[0].id;
+ assert.equal(s.assignRole(id,ROLE.lep),true);assert.equal(s.snapshot().rows[0].role,ROLE.lep);
+ await s.enqueue(window("remote",2));assert.equal(s.snapshot().rows.length,2);
+ s.clear();assert.deepEqual(s.snapshot().rows,[]);
 });

@@ -32,11 +32,21 @@ function sameWindowEvidence(a,b){
 // Raw recognition remains immutable. Only the display projection deduplicates exact matching
 // evidence in adjacent windows. Ambiguous or dissimilar overlap is kept, never silently erased.
 export function projectDialogue(raw){
-  const result=[];
+  const result=[],bySource=new Map();
   for(const row of [...raw].sort(timelineSort)){
-    const duplicate=result.findLast(x=>sameWindowEvidence(x,row));
+    // Only adjacent windows of the same source can contain duplicate evidence.
+    // Retain findLast's insertion-order semantics without scanning prior unrelated turns.
+    let buckets=bySource.get(row.source);
+    if(!buckets){buckets=new Map();bySource.set(row.source,buckets);}
+    const left=buckets.get(row.sequence-1)?.findLast(x=>sameWindowEvidence(x.row,row));
+    const right=buckets.get(row.sequence+1)?.findLast(x=>sameWindowEvidence(x.row,row));
+    const duplicate=(!left?right:!right?left:left.order>right.order?left:right)?.row;
     if(duplicate){duplicate.startMs=Math.min(duplicate.startMs,row.startMs);duplicate.endMs=Math.max(duplicate.endMs,row.endMs);duplicate.ids.push(row.id);}
-    else result.push({...row,ids:[row.id],overlap:false});
+    else{
+      const projected={...row,ids:[row.id],overlap:false},item={row:projected,order:result.length};
+      let bucket=buckets.get(row.sequence);if(!bucket){bucket=[];buckets.set(row.sequence,bucket);}
+      bucket.push(item);result.push(projected);
+    }
   }
   result.sort(timelineSort);
   for(let i=0;i<result.length;i++)for(let j=i+1;j<result.length&&result[j].startMs<result[i].endMs;j++)if(result[i].source!==result[j].source||result[i].speakerId&&result[j].speakerId&&result[i].speakerId!==result[j].speakerId){result[i].overlap=true;result[j].overlap=true;}
@@ -50,8 +60,14 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
   binding=Object.freeze({...binding});
   const lanes=new Map(sources.map(s=>[s.id,{source:Object.freeze({...s}),last:0,originMs:null,lastEnd:null,pending:0,queue:Promise.resolve(),paused:false,epoch:0,abort:new AbortController()}]));
   const controller=new AbortController(), rows=new Map(), assignments=new Map(), gaps=[];
-  let state="active",stopReason=null,dirty=false,erased=false;
-  const snapshot=()=>({state,stopReason,rows:projectDialogue([...rows.values()].map(r=>({...r,role:assignments.get(r.id)||assignments.get(r.source+":"+r.speakerId)||r.role}))),gaps:gaps.map(g=>({...g})),pending:[...lanes.values()].reduce((n,l)=>n+l.pending,0),microphonePaused:[...lanes.values()].some(l=>l.source.kind==="microphone"&&l.paused)});
+  let state="active",stopReason=null,dirty=false,erased=false,projection=null;
+  function projectedRows(){
+    if(projection===null)projection=projectDialogue([...rows.values()].map(r=>({...r,role:assignments.get(r.id)||assignments.get(r.source+":"+r.speakerId)||r.role})));
+    // A notification about queue state must not recompute the entire dialogue.
+    // Return detached snapshots so external UI mutation cannot change the cache.
+    return projection.map(r=>({...r,ids:r.ids.slice()}));
+  }
+  const snapshot=()=>({state,stopReason,rows:projectedRows(),gaps:gaps.map(g=>({...g})),pending:[...lanes.values()].reduce((n,l)=>n+l.pending,0),microphonePaused:[...lanes.values()].some(l=>l.source.kind==="microphone"&&l.paused)});
   function notify(){if(dirty)return;dirty=true;queueMicrotask(()=>{dirty=false;try{onChange(snapshot());}catch{/* UI observer cannot interrupt capture or cause retry. */}});}
   function gap(w,code){if(erased)return;gaps.push({source:w.source,sequence:w.sequence,startMs:w.startMs,endMs:w.endMs,code});notify();}
   function stop(reason="cancelled"){if(state==="stopped")return;state="stopped";stopReason=reason;controller.abort();for(const l of lanes.values())l.abort.abort();notify();}
@@ -114,6 +130,7 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
         checkPolicy(lane);
         if(erased||lane.epoch!==epoch||lane.paused)throw fail("capture-permission");
         for(const row of result)rows.set(row.id,row);
+        if(result.length)projection=null;
         notify();return {ok:true};
       }
       catch(e){
@@ -145,10 +162,10 @@ export function createOpiSession({binding, sources, getPolicy, send, onChange=()
   function assignRole(id,role){
     const row=rows.get(id);
     if(!row||!remoteRole(role)||lanes.get(row.source).source.kind!=="remote"||lanes.get(row.source).source.role)return false;
-    assignments.set(row.speakerId?row.source+":"+row.speakerId:id,role);notify();return true;
+    assignments.set(row.speakerId?row.source+":"+row.speakerId:id,role);projection=null;notify();return true;
   }
   function check(){if(state!=="active")return false;for(const l of lanes.values())if(l.source.kind==="remote")try{checkPolicy(l);}catch{return false;}return true;}
   function reportTail(source,startMs,endMs){if(!lanes.has(source)||!integer(startMs)||!integer(endMs)||startMs<0||endMs<=startMs)return false;gap({source,sequence:null,startMs,endMs},"tail-not-transcribed");return true;}
-  function clear(){erased=true;stop("cancelled");rows.clear();assignments.clear();gaps.length=0;notify();}
+  function clear(){erased=true;stop("cancelled");rows.clear();assignments.clear();gaps.length=0;projection=null;notify();}
   return Object.freeze({enqueue,assignRole,check,stop,clear,reportTail,snapshot,waitForIdle:()=>Promise.all([...lanes.values()].map(l=>l.queue))});
 }
