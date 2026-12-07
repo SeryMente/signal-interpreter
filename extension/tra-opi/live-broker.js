@@ -58,10 +58,12 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
      let c;
      if(topology){
        let r;try{r=await inspectTopology(sender);if(!P.sameStart(bindingFrom(r),s.lease.binding))throw fail("identity-lost");}
-       catch{invalidate("identity-lost");throw fail("identity-lost");}
+       catch{if(session!==s)throw fail("cancelled");invalidate("identity-lost");throw fail("identity-lost");}
        c=r.context;
      }else c=await readContext(sender);
-     if(session!==s||!sameContext(s.lease.binding,c)){invalidate("identity-lost");throw fail("identity-lost");}
+     // An old asynchronous operation must never revoke a replacement session.
+     if(session!==s)throw fail("cancelled");
+     if(!sameContext(s.lease.binding,c)){invalidate("identity-lost");throw fail("identity-lost");}
      if(source==="mic"&&c.microphoneAllowed!==true)throw Object.assign(fail("capture-permission"),{localMicrophonePaused:true});
      return {session:s,context:c};
    }
@@ -71,10 +73,11 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
      checking=true;
      try{do{
        checkAgain=false;
+       const observed=session;
        try{
          const {context}=await current();
-         if(context.microphoneAllowed!==true)for(const r of requests.values())if(r.source==="mic")r.controller.abort();
-       }catch{if(session)invalidate("identity-lost");}
+         if(session===observed&&context.microphoneAllowed!==true)for(const r of requests.values())if(r.source==="mic")r.controller.abort();
+       }catch{if(observed&&session===observed)invalidate("identity-lost");}
      }while(session&&checkAgain);}
      finally{checking=false;}
    }
@@ -98,8 +101,11 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
        return {lease,microphoneAllowed:after.context.microphoneAllowed===true};
      }finally{
        clearTimeout(deadline);
-       if(generation===epoch)starting=false;
-       if(!session&&active.get(tabId)===connection)active.delete(tabId);
+       // Only this reservation's generation may release the tab.
+       if(generation===epoch){
+         starting=false;
+         if(!session&&active.get(tabId)===connection)active.delete(tabId);
+       }
      }
    }
    async function sendWindow(m,r){
@@ -126,7 +132,7 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
        if(r.controller.signal.aborted||session!==s)throw fail("cancelled");
        lane.success=true;return {data};
      }catch(e){
-       if(codeOf(e)==="capture-permission"&&(meta.source!=="mic"||phase==="relay"&&e?.localMicrophonePaused!==true))invalidate("capture-permission");
+       if(session===s&&codeOf(e)==="capture-permission"&&(meta.source!=="mic"||phase==="relay"&&e?.localMicrophonePaused!==true))invalidate("capture-permission");
        throw e;
      }finally{if(wav)new Uint8Array(wav).fill(0);lane.pending=false;}
    }

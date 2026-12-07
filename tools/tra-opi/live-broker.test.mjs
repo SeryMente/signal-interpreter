@@ -35,10 +35,11 @@ async function fixture(configured=true,options={}){
      if(input.schema==="msi-opi-window-preflight/v1"&&input.binding.source==="mic")current={...current,microphoneAllowed:false};
    }
    return response;};
- const broker=B.createOpiLiveBroker({endpoint:configured?endpoint:null,readContext:async()=>{sourceReads++;return {...current};},
-  inspectTopology:async()=>{sourceReads++;return {ok:true,context:{...current},topology:liveTopology};},fetchImpl});
+ let inspections=0;
+ const broker=B.createOpiLiveBroker({endpoint:configured?endpoint:null,readContext:async()=>{sourceReads++;await options.beforeRead?.();return {...current};},
+  inspectTopology:async()=>{sourceReads++;await options.beforeInspect?.(++inspections);return {ok:true,context:{...current},topology:liveTopology};},fetchImpl});
  const grant=await authority.issueGrant(binding,{ttlMs:60000});
- return {broker,grant,setContext:v=>{current={...current,...v};},setTopology:v=>{liveTopology={...liveTopology,...v};},revoke:()=>{allowed=false;},
+ return {broker,grant,newGrant:()=>authority.issueGrant(binding,{ttlMs:60000}),setContext:v=>{current={...current,...v};},setTopology:v=>{liveTopology={...liveTopology,...v};},revoke:()=>{allowed=false;},
    counts:()=>({network,preflights,uploads,sourceReads,secretReads})};
 }
 function audio(){
@@ -98,4 +99,45 @@ test("MIC mute between metadata approval and audio upload pauses only MIC; remot
  const denied=await p.request("window",win(start.lease.sessionId,"mic"));assert.equal(denied.reasonCode,"capture-permission");
  assert.equal(f.counts().uploads,0);assert.equal(f.counts().network,0);assert.equal(f.broker.status(17).active,true);assert.equal(p.events.length,0);
  assert.equal((await p.request("window",win(start.lease.sessionId,"remote-1"))).ok,true);assert.equal(f.counts().uploads,1);assert.equal(f.counts().network,1);p.disconnect();
+});
+
+function deferred(){
+ let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};
+}
+test("cancelled start cannot release a newer reservation on the same port",{timeout:5000},async()=>{
+ const first=deferred(),second=deferred(),enteredFirst=deferred(),enteredSecond=deferred();
+ const f=await fixture(true,{beforeInspect:async n=>{
+   if(n===1){enteredFirst.resolve();await first.promise;}
+   if(n===2){enteredSecond.resolve();await second.promise;}
+ }}),p=mockPort(),rival=mockPort();
+ f.broker.attach(p.port);f.broker.attach(rival.port);
+ try{
+   assert.equal(f.broker.installGrant(17,f.grant.token).ok,true);
+   const oldStart=p.request("start",{explicitStart:true,binding});await enteredFirst.promise;
+   assert.equal((await p.request("stop")).ok,true);
+   const grant=await f.newGrant();assert.equal(f.broker.installGrant(17,grant.token).ok,true);
+   const newStart=p.request("start",{explicitStart:true,binding});await enteredSecond.promise;
+   first.resolve();assert.equal((await oldStart).ok,false);
+   assert.equal(f.broker.status(17).active,true);
+   assert.equal((await rival.request("start",{explicitStart:true,binding})).reasonCode,"session-active");
+   second.resolve();const active=await newStart;assert.equal(active.ok,true);assert.equal(active.lease.sessionId,grant.sessionId);
+   assert.equal(f.broker.status(17).active,true);assert.equal(f.counts().network,0);
+ }finally{first.resolve();second.resolve();p.disconnect();rival.disconnect();}
+});
+test("a cancelled session check cannot revoke a replacement session",{timeout:5000},async()=>{
+ const held=deferred(),entered=deferred();let pause=false;
+ const f=await fixture(true,{beforeRead:async()=>{if(pause){pause=false;entered.resolve();await held.promise;}}}),p=mockPort();
+ f.broker.attach(p.port);
+ try{
+   f.broker.installGrant(17,f.grant.token);
+   const old=await p.request("start",{explicitStart:true,binding});assert.equal(old.ok,true);
+   pause=true;const stale=p.request("check",{sessionId:old.lease.sessionId});await entered.promise;
+   assert.equal((await p.request("stop")).ok,true);
+   const grant=await f.newGrant();assert.equal(f.broker.installGrant(17,grant.token).ok,true);
+   const active=await p.request("start",{explicitStart:true,binding});assert.equal(active.ok,true);
+   held.resolve();assert.equal((await stale).ok,false);
+   assert.equal(f.broker.status(17).active,true);assert.equal(p.events.length,0);
+   assert.equal((await p.request("check",{sessionId:active.lease.sessionId})).ok,true);
+   assert.equal(f.counts().network,0);
+ }finally{held.resolve();p.disconnect();}
 });
