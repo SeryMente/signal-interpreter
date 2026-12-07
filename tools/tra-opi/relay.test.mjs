@@ -272,6 +272,32 @@ test("signed synthetic acceptance does not consume another window on a provider 
  finally{new Uint8Array(w.wav).fill(0);f.close();}
 });
 
+// The critical meaning check is insensitive only to equivalent whitespace.
+// Keep the same negation, quantity, unit and ordering criteria; do not log text.
+const syntheticFixtures=[
+  {voice:"en-us",phrase:"No. Five milligrams.",language:/^(en|eng|english)$/i,quantity:/\b(?:5|five)\b/i,unit:/\b(?:mg|milligrams?)\b/i,dose:/\b(?:5|five)\s*(?:mg|milligrams?)\b/i,meaning:/\bno\b.*\b(?:5|five)\s*(?:mg|milligrams?)\b/i},
+  {voice:"es",phrase:"No. Cinco miligramos.",language:/^(es|spa|spanish)$/i,quantity:/\b(?:5|cinco)\b/i,unit:/\b(?:mg|miligramos?)\b/i,dose:/\b(?:5|cinco)\s*(?:mg|miligramos?)\b/i,meaning:/\bno\b.*\b(?:5|cinco)\s*(?:mg|miligramos?)\b/i}
+];
+function criticalDiagnostic(fixture,text){
+  const normalized=text.trim().replace(/\s+/g," ");
+  const rawMeaning=fixture.meaning.test(text),meaning=fixture.meaning.test(normalized);
+  return {negation:/\bno\b/i.test(normalized),quantity:fixture.quantity.test(normalized),unit:fixture.unit.test(normalized),
+    dosePhrase:fixture.dose.test(normalized),orderedMeaning:meaning,whitespaceOnlyMismatch:!rawMeaning&&meaning};
+}
+test("synthetic content diagnostics preserve meaning across whitespace and separate critical failures",()=>{
+  for(const [fixture,words,wrong] of [[syntheticFixtures[0],"Five milligrams","Fifty milligrams"],[syntheticFixtures[1],"Cinco miligramos","Cincuenta miligramos"]]){
+    const accepted={negation:true,quantity:true,unit:true,dosePhrase:true,orderedMeaning:true,whitespaceOnlyMismatch:false};
+    assert.deepEqual(criticalDiagnostic(fixture,"No. "+words+"."),accepted);
+    assert.deepEqual(criticalDiagnostic(fixture,"No.\n"+words+"."),{...accepted,whitespaceOnlyMismatch:true});
+    assert.equal(criticalDiagnostic(fixture,"No. "+wrong+".").quantity,false);
+    assert.equal(criticalDiagnostic(fixture,"No. "+wrong+".").orderedMeaning,false);
+    assert.equal(criticalDiagnostic(fixture,words+".").negation,false);
+    assert.equal(criticalDiagnostic(fixture,words+".").orderedMeaning,false);
+    assert.equal(criticalDiagnostic(fixture,"No. "+words.split(" ")[0]+".").unit,false);
+    assert.equal(criticalDiagnostic(fixture,words+". No.").orderedMeaning,false);
+  }
+});
+
  // This branch is never registered by the ordinary synthetic suite. It is
  // activated only in the existing provider job after exact-SHA approval.
  // No call recording, microphone, user speech, persistent file, or extra service.
@@ -283,13 +309,10 @@ test("signed synthetic acceptance does not consume another window on a provider 
      assert.ok(typeof key==="string"&&key.trim().length>0,"dedicated MSI key required");
      const {execFileSync}=await import("node:child_process");
      const f=await signedAcceptanceFixture((url,init)=>globalThis.fetch(url,init),async()=>key);
-     const fixtures=[
-       {voice:"en-us",phrase:"No. Five milligrams.",language:/^(en|eng|english)$/i,meaning:/\bno\b.*\b(?:5|five)\s*(?:mg|milligrams?)\b/i},
-       {voice:"es",phrase:"No. Cinco miligramos.",language:/^(es|spa|spanish)$/i,meaning:/\bno\b.*\b(?:5|cinco)\s*(?:mg|miligramos?)\b/i}
-     ];
+     const failures=[];
      try{
-       for(let i=0;i<fixtures.length;i++){
-         const fixture=fixtures[i],w=f.packet(i);
+       for(let i=0;i<syntheticFixtures.length;i++){
+         const fixture=syntheticFixtures[i],w=f.packet(i);
          let speech,pcm;
          try{
            speech=execFileSync("espeak-ng",["-v",fixture.voice,"-s","140","--stdout",fixture.phrase],{maxBuffer:1024*1024,timeout:10000,stdio:["ignore","pipe","ignore"]});
@@ -302,19 +325,25 @@ test("signed synthetic acceptance does not consume another window on a provider 
            const rows=f.session.snapshot().rows.filter(r=>r.source===w.source);
            const text=rows.map(r=>r.text).join(" ");
            // Diagnostic metadata only. Never log the transcript, response body, key, token or raw exception.
-           const accepted=result.ok===true&&rows.length>0&&fixture.meaning.test(text);
+           const critical=criticalDiagnostic(fixture,text);
+           const accepted=result.ok===true&&rows.length>0&&critical.orderedMeaning;
            const languageAccepted=rows.length>0&&rows.every(r=>fixture.language.test(r.language));
            const roleAccepted=rows.length>0&&rows.every(r=>r.role===f.expected[i].role);
            const engineCodes=["timeout","cancelled","provider-response","provider-rate-limit","provider-unavailable","provider-rejected","capture-permission","identity-lost","invalid-window","speaker-attribution","backlog","sequence-gap","transport-error"];
-           console.log("TRA_GROQ_SYNTHETIC_DIAGNOSTIC="+JSON.stringify({window:i===0?"EN":"ES",providerAttempts:f.providerCalls(),providerHttpStatuses:f.providerStatuses(),engineCode:result.ok===true?"ok":engineCodes.includes(result.code)?result.code:"unknown",rows:rows.length,criticalContent:accepted,language:languageAccepted,role:roleAccepted,elapsedMs:elapsed}));
-           assert.ok(accepted,"critical synthetic window not accepted");
-           assert.ok(languageAccepted&&roleAccepted,"language or attested synthetic role mismatch");
-           console.log("TRA_GROQ_SYNTHETIC_"+(i===0?"EN":"ES")+"=PASS; signed_dialogue_ms="+elapsed);
+           console.log("TRA_GROQ_SYNTHETIC_DIAGNOSTIC="+JSON.stringify({window:i===0?"EN":"ES",providerAttempts:f.providerCalls(),providerHttpStatuses:f.providerStatuses(),engineCode:result.ok===true?"ok":engineCodes.includes(result.code)?result.code:"unknown",rows:rows.length,criticalContent:accepted,criticalChecks:critical,language:languageAccepted,role:roleAccepted,elapsedMs:elapsed}));
+           // Do not spend another window if the transport/authority failed.
+           // A successful provider/engine response with a fidelity mismatch may
+           // still be followed by the one independently approved other-language
+           // fixture, so an EN lexical failure cannot hide ES evidence.
+           assert.ok(result.ok===true&&f.providerCalls()===i+1,"synthetic transport failed; remaining window not submitted");
+           if(!accepted||!languageAccepted||!roleAccepted)failures.push(i===0?"EN":"ES");
+           else console.log("TRA_GROQ_SYNTHETIC_"+(i===0?"EN":"ES")+"=PASS; signed_dialogue_ms="+elapsed);
          }finally{
            speech?.fill(0);pcm?.fill(0);new Uint8Array(w.wav).fill(0);
          }
        }
        assert.equal(f.providerCalls(),2);
+       assert.equal(failures.length,0,"synthetic acceptance failed: "+failures.join(","));
        console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=PASS; CALL_AUDIO_SENT=0");
      }finally{f.close();}
    });
