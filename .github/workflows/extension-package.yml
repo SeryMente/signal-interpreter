@@ -71,11 +71,12 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/tra-browser" --no-audit --no-fund --no-save playwright@1.56.1
           "$RUNNER_TEMP/tra-browser/node_modules/.bin/playwright" install chromium --with-deps
-      - name: Verify bilateral browser loopback with stalled synthetic ASR and revocation
+      - name: Verify bilateral browser loopback and packaged document gate (synthetic only)
         run: |
           set -o pipefail
-          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-name-pattern='^TRN-11 Chromium bilateral' tools/tra-opi/engine.test.mjs | tee "$RUNNER_TEMP/tra-bilateral-result.log"
-          grep -Fq 'TRA_NI_BROWSER_LOOPBACK=' "$RUNNER_TEMP/tra-bilateral-result.log"
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-concurrency=1 --test-name-pattern='^TRN-11 Chromium' tools/tra-opi/engine.test.mjs tools/tra-opi/source-context.test.mjs | tee "$RUNNER_TEMP/tra-bilateral-result.log"
+          grep -Fq '# TRA_NI_BROWSER_LOOPBACK=' "$RUNNER_TEMP/tra-bilateral-result.log"
+          grep -Fq '# TRA_NI_PACKAGED_DOCUMENT=PASS' "$RUNNER_TEMP/tra-bilateral-result.log"
       - name: Build complete operator-root ZIP
         shell: bash
         run: |

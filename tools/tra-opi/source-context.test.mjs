@@ -101,3 +101,86 @@ test("call document adapter performs no autonomous probe and rejects route chang
  assert.equal((await sandbox.SignalOpiCallDocument.probe()).reasonCode,"source-route");
  assert.equal(calls,1);
 });
+
+
+// Exercise the actual packaged content-script/worker boundary only against
+// a disposable local browser profile and an intercepted synthetic document.
+// No account, platform request, physical device, live call, relay or provider.
+if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document binding and unconfigured provider gate",{timeout:90000},async()=>{
+ const {pathToFileURL,fileURLToPath}=await import("node:url");
+ const {createHash}=await import("node:crypto");
+ const os=await import("node:os"),path=await import("node:path");
+ const {chromium}=await import(pathToFileURL(process.env.TRA_PLAYWRIGHT_MODULE).href);
+ const root=fileURLToPath(new URL("../../",import.meta.url));
+ const manifest=JSON.parse(fs.readFileSync(path.join(root,"manifest.json"),"utf8"));
+ const id=[...createHash("sha256").update(Buffer.from(manifest.key,"base64")).digest().subarray(0,16)].map(x=>String.fromCharCode(97+(x>>4),97+(x&15))).join("");
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),"tra-source-fixture-"));
+ const fixtureUrl="https://app.cloudinterpreter.com/call/tra-r37-fixture";
+ let ctx;
+ try{
+   ctx=await chromium.launchPersistentContext(profile,{channel:"chromium",headless:true,args:["--disable-extensions-except="+root,"--load-extension="+root,"--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost","--autoplay-policy=no-user-gesture-required"]});
+   await ctx.route(/^https?:\/\//,r=>r.request().url()===fixtureUrl?
+     r.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>TRA synthetic isolated fixture</title><main>Controlled fixture</main>"}):r.abort("blockedbyclient"));
+   const worker=ctx.serviceWorkers().find(w=>w.url().startsWith("chrome-extension://"+id+"/"))||await ctx.waitForEvent("serviceworker",{timeout:15000});
+   // Synthetic state only, with microphone fail-closed and auto-answer off.
+   await worker.evaluate(async()=>{
+     const current=(await chrome.storage.local.get("effectifConfig")).effectifConfig||{};
+     await chrome.storage.local.set({signalLabLock:true,effectifConfig:{...current,autoAnswerEnabled:false,transcriptionEnabled:false}});
+   });
+   const page=await ctx.newPage();await page.goto(fixtureUrl);
+   await page.waitForFunction(()=>window.__SIGNAL_INTERPRETER_MAIN_MIC_GUARD_V1__?.active===true,{},{timeout:15000});
+   const ids=await page.evaluate(async()=>{
+     const audioContext=new AudioContext({sampleRate:16000,sinkId:{type:"none"}});
+     if(audioContext.sinkId?.type!=="none")throw Error("fixture silent sink");
+     const pc=new RTCPeerConnection({iceServers:[]}),destinations=Array.from({length:3},()=>audioContext.createMediaStreamDestination());
+     const tracks=destinations.map(d=>d.stream.getAudioTracks()[0]),elements=[];
+     pc.addTrack(tracks[0],destinations[0].stream); // existing guard observes this synthetic sender
+     for(const d of destinations){const el=document.createElement("audio");el.muted=true;el.autoplay=false;el.srcObject=d.stream;document.body.append(el);elements.push(el);}
+     window.__TRA_R37_FIXTURE__={audioContext,pc,tracks,elements};
+     return tracks.map(t=>t.id);
+   });
+   const tabId=await worker.evaluate(async u=>(await chrome.tabs.query({})).find(t=>t.url===u)?.id,fixtureUrl);
+   assert.ok(Number.isSafeInteger(tabId));
+   await worker.evaluate(async tabId=>{
+     const state=(await chrome.storage.local.get("effectifState")).effectifState||{};
+     await chrome.storage.local.set({signalLabLock:false,effectifState:{...state,callId:"tra-r37-fixture",callStartedAt:new Date().toISOString(),callSourceTabId:tabId,
+       pendingCallEnd:null,microphoneMuted:true,microphoneOutputMuted:true}});
+   },tabId);
+   const inspect=()=>worker.evaluate(async tabId=>{
+     const [{result}]=await chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:async()=>{
+       if(!globalThis.SignalOpiCallDocument)return {ok:false,reasonCode:"adapter-missing"};
+       const r=await globalThis.SignalOpiCallDocument.resolveSources();
+       if(!r.ok)return r;
+       return {ok:true,callId:r.context.callId,tabId:r.context.tabId,documentId:r.context.documentId,
+         captureAuthorized:r.captureAuthorized,rolesVerified:r.rolesVerified,ids:r.sources.map(s=>s.track.id),kinds:r.sources.map(s=>s.kind),micAllowed:r.context.microphoneAllowed};
+     }});
+     return result;
+   },tabId);
+   let result;
+   for(let i=0;i<30;i++){result=await inspect();if(result?.ok)break;await new Promise(r=>setTimeout(r,150));}
+   assert.equal(result?.ok,true,"packaged adapter: "+(result?.reasonCode||"no-response"));
+   assert.equal(result.callId,"tra-r37-fixture");assert.equal(result.tabId,tabId);assert.ok(result.documentId);
+   assert.equal(result.captureAuthorized,false);assert.equal(result.rolesVerified,false);assert.equal(result.micAllowed,false);
+   assert.deepEqual(result.kinds,["microphone","remote","remote"]);
+   assert.equal(result.ids[0],ids[0]);assert.deepEqual(result.ids.slice(1).sort(),ids.slice(1).sort());
+   const availability=await worker.evaluate(async tabId=>{
+     const [{result}]=await chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:()=>new Promise((resolve,reject)=>{
+       const port=chrome.runtime.connect({name:"signal-opi-live/v1"});
+       const timer=setTimeout(()=>{port.disconnect();reject(Error("availability timeout"));},3000);
+       port.onMessage.addListener(m=>{if(m.id!=="fixture-availability")return;clearTimeout(timer);resolve({ok:m.ok,configured:m.configured,grantAvailable:m.grantAvailable,active:m.active});port.disconnect();});
+       port.postMessage({id:"fixture-availability",op:"availability"});
+     })});return result;
+   },tabId);
+   assert.deepEqual(availability,{ok:true,configured:false,grantAvailable:false,active:false});
+   // Removing the outgoing reference is not a reason to invent an alternative
+   // capture path. The read-only resolver must fail closed.
+   await page.evaluate(()=>window.__TRA_R37_FIXTURE__.elements[0].remove());
+   const unavailable=await inspect();assert.equal(unavailable.ok,false);assert.equal(unavailable.reasonCode,"outgoing-track-reference-unavailable");
+   await worker.evaluate(()=>chrome.storage.local.set({signalLabLock:true}));
+   const locked=await inspect();assert.equal(locked.ok,false);assert.equal(locked.reasonCode,"lab-active");
+   const preserved=await page.evaluate(()=>window.__TRA_R37_FIXTURE__.tracks.every(t=>t.readyState==="live"));
+   assert.equal(preserved,true);
+   await page.evaluate(async()=>{const f=window.__TRA_R37_FIXTURE__;f.pc.close();for(const t of f.tracks)t.stop();await f.audioContext.close();});
+   console.log("TRA_NI_PACKAGED_DOCUMENT=PASS; exact source objects, MIC fail-closed, no capture/role authority, unconfigured provider, missing-reference and lab-lock denial; synthetic only");
+ }finally{try{await ctx?.close();}finally{fs.rmSync(profile,{recursive:true,force:true});}}
+});
