@@ -17,10 +17,11 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   if(!read())throw Error("capture-permission");
   binding=Object.freeze({...binding});
   const session=createOpiSession({binding,sources:input.map(({track,...s})=>s),getPolicy:read,send,onChange:s=>{if(s.state==="stopped")cleanup();onChange?.(s);}});
-  let ctx=null,unsub=null,watch=null,closed=false,started=false,finishing=false,finishPromise=null,startStage="track-listeners",attachFailed=false;
+  let ctx=null,unsub=null,watch=null,closed=false,started=false,finishing=false,finishPromise=null,startStage="track-listeners",attachFailed=false,resumed=false;
   const trackEnded=()=>stop("identity-lost");
   const silentSink=()=>{try{return ctx?.sinkId?.type==="none";}catch{return false;}};
   const sinkChanged=()=>{if(!silentSink())stop("capture-permission");};
+  const contextChanged=()=>{if(resumed&&ctx?.state!=="running")stop("capture-permission");};
   const startupDeadline=Math.max(1,Math.min(10000,Number(startupTimeoutMs)||5000));
   async function boundedStart(promise){
     let timer;
@@ -31,6 +32,7 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   function detach(id,recordTail=true){
     const lane=nodes.get(id);if(!lane)return;
     nodes.delete(id);lane.work.port.onmessage=null;
+    try{lane.work.removeEventListener?.("processorerror",lane.processorFailed);}catch{}
     if(recordTail&&!lane.flushed)session.reportTail(id,lane.lastEnd,Math.max(lane.lastEnd,lane.cutoff??clock()));
     lane.resolveFlush?.(false);
     try{lane.work.port.postMessage({type:"abort"});}catch{}
@@ -43,7 +45,7 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     if(watch!==null)clearInterval(watch);
     try{unsub?.();}catch{}
     for(const s of input){s.track.removeEventListener("ended",trackEnded);detach(s.id);}
-    if(ctx){try{ctx.removeEventListener?.("sinkchange",sinkChanged);}catch{}try{Promise.resolve(ctx.close()).catch(()=>{});}catch{}}
+    if(ctx){try{ctx.removeEventListener?.("sinkchange",sinkChanged);}catch{}try{ctx.removeEventListener?.("statechange",contextChanged);}catch{}try{Promise.resolve(ctx.close()).catch(()=>{});}catch{}}
   }
   function stop(reason="cancelled"){session.stop(reason);cleanup();}
   function attach(s){
@@ -53,6 +55,8 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     const silent=ctx.createGain();silent.gain.value=0;
     const lane={source,work,silent,lastEnd:clock(),flushed:false,cutoff:null,resolveFlush:null};
     nodes.set(s.id,lane);
+    lane.processorFailed=()=>{if(!closed&&nodes.get(s.id)===lane)stop("capture-permission");};
+    work.addEventListener?.("processorerror",lane.processorFailed);
     work.port.onmessage=({data})=>{
       if(closed||nodes.get(s.id)!==lane)return;
       if(data?.type==="error"){stop("identity-lost");return;}
@@ -67,7 +71,7 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   }
   function refresh(){
     if(closed)return false;
-    if(ctx&&!silentSink()){stop("capture-permission");return false;}
+    if(ctx&&(!silentSink()||resumed&&ctx.state!=="running")){stop("capture-permission");return false;}
     let p;try{p=read();}catch{p=null;}
     if(!p||!session.check()){stop("identity-lost");return false;}
     if(!started)return true;
@@ -111,10 +115,13 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     // A constructor request is not proof: refuse a physical/default sink before attaching any track.
     if(!silentSink())throw Error("silent sink unavailable");
     ctx.addEventListener?.("sinkchange",sinkChanged);
+    ctx.addEventListener?.("statechange",contextChanged);
     if(ctx.sampleRate!==16000)throw Error("16 kHz unavailable");
     startStage="worklet-module";await boundedStart(ctx.audioWorklet.addModule(workletUrl));if(!refresh())throw Error("capture revoked");
     startStage="attach-tracks";started=true;if(!refresh())throw Error("capture revoked");
-    startStage="audio-resume";await boundedStart(ctx.resume());if(!refresh())throw Error("capture revoked");
+    startStage="audio-resume";await boundedStart(ctx.resume());
+    if(ctx.state!=="running")throw Error("audio context not running");
+    resumed=true;if(!refresh())throw Error("capture revoked");
     watch=setInterval(refresh,250);
     return Object.freeze({stop,finish,assignRole:session.assignRole,snapshot:session.snapshot,waitForIdle:session.waitForIdle,clear:()=>{stop();session.clear();}});
   }catch{stop("capture-permission");throw Object.assign(Error("capture-permission"),{stage:attachFailed?"attach-tracks":startStage});}
