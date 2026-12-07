@@ -1,7 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createOpiSession,PROFILE,ROLE} from "../../extension/tra-opi/engine.mjs";
-import {createRelayClient,WAV_BYTES,readBounded} from "../../extension/tra-opi/relay-client.mjs";
+import {createRelayClient,createRelayPreflight,sameStart,WAV_BYTES,readBounded} from "../../extension/tra-opi/relay-client.mjs";
+import {createOpiGrantAuthority} from "./grant-authority.mjs";
+import {randomBytes} from "node:crypto";
 import {createGroqTransport} from "./groq-transport.mjs";
 import {startAuthorizedOpiCapture} from "../../extension/tra-opi/capture.mjs";
 import {createOpiRelayHandler} from "./relay-handler.mjs";
@@ -200,6 +202,73 @@ test("failed provider and relay HTTP responses cancel unread bodies",async()=>{
  await assert.rejects(()=>client(window()),e=>e.code==="capture-permission");assert.equal(preflightCancelled,true);
 });
 
+// Exercise the same signed authority and dialogue path in mock CI and the
+// exact-SHA opt-in real provider test. All identities and permissions here are
+// synthetic fixtures; none attests a real platform, account or clinical call.
+async function signedAcceptanceFixture(fetchProvider,getCredential){
+ const start={callId:"synthetic-acceptance",tabId:9,documentId:"synthetic-doc",callStartedAt:"2026-12-06T20:00:00Z",
+   sources:[{id:"mic",kind:"microphone",trackId:"synthetic-M"},{id:"remote-1",kind:"remote",trackId:"synthetic-A"},{id:"remote-2",kind:"remote",trackId:"synthetic-B"}]};
+ const expected=[{source:"remote-1",startMs:0,endMs:6500,role:ROLE.client},
+   {source:"remote-2",startMs:6500,endMs:13000,role:ROLE.lep}];
+ let active=true,providerCalls=0;
+ const expiresAt=Date.now()+120000,submitted=new Set();
+ const exactWindow=w=>expected.some(e=>w?.source===e.source&&w.sequence===1&&w.startMs===e.startMs&&w.endMs===e.endMs);
+ const authority=createOpiGrantAuthority({signingKey:randomBytes(32),readAuthority:async({phase,binding:b,window:w})=>{
+   if(!active||!sameStart(b,start)||phase==="window"&&!exactWindow(w))return null;
+   return {...permit,binding:start,expiresAt,sources:start.sources.map((s,i)=>({...s,sourceVerified:true,roleVerified:true,
+     role:[ROLE.interpreter,ROLE.client,ROLE.lep][i]}))};
+ }});
+ const handler=createOpiRelayHandler({allowedOrigin:origin,...authority,getCredential,fetchImpl:async(url,init)=>{
+   assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");
+   assert.ok(providerCalls<2,"two-window synthetic allowance exhausted");
+   providerCalls++;return fetchProvider(url,init,providerCalls);
+ }});
+ const send=async(url,init)=>{
+   assert.equal(url,endpoint);
+   const headers=new Headers(init.headers);headers.set("origin",origin);
+   return handler(new Request(url,{...init,headers}));
+ };
+ const grant=await authority.issueGrant(start,{ttlMs:120000});
+ const lease=await createRelayPreflight({endpoint,getSessionToken:()=>grant.token,fetchImpl:send})(start);
+ assert.equal(lease.sessionId,grant.sessionId);assert.equal(providerCalls,0);
+ const b={...lease.binding,sessionId:lease.sessionId,explicitStart:true};
+ const client=createRelayClient({endpoint,getSessionToken:()=>grant.token,fetchImpl:send});
+ const session=createOpiSession({binding:b,sources:lease.sources.map(s=>({...s,verified:s.roleVerified})),
+   getPolicy:()=>({...b,callActive:active,...permit,microphoneAllowed:false}),
+   send:async(w,options)=>{
+     // At most one transmission attempt per approved synthetic source. The
+     // production engine can retry, but this limited acceptance never spends
+     // the second window's allowance on a repeat of the first.
+     if(!active||!exactWindow(w)||submitted.has(w.source))throw Object.assign(Error("synthetic-window-denied"),{code:"provider-rejected"});
+     submitted.add(w.source);return client(w,options);
+   }});
+ return {session,expected,packet:i=>window(expected[i].source,{...b,sequence:1,startMs:expected[i].startMs,endMs:expected[i].endMs}),
+   providerCalls:()=>providerCalls,close:()=>{active=false;session.clear();}};
+}
+test("signed synthetic provider acceptance preserves distinct verified remote roles and exact allowance",async()=>{
+ const f=await signedAcceptanceFixture(async(_url,init,n)=>{
+   assert.equal(init.body.get("file").size,WAV_BYTES);
+   const text=n===1?"No, 5 mg.":"No, cinco miligramos.";
+   return new Response(JSON.stringify({text,language:n===1?"en":"es",segments:[{start:0,end:.4,text}]}));
+ },async()=>"fixture-key");
+ try{
+   for(let i=0;i<2;i++){const w=f.packet(i);try{assert.equal((await f.session.enqueue(w)).ok,true);}finally{new Uint8Array(w.wav).fill(0);}}
+   assert.equal(f.providerCalls(),2);
+   const rows=f.session.snapshot().rows;
+   assert.deepEqual(rows.map(r=>r.role),[ROLE.client,ROLE.lep]);assert.deepEqual(rows.map(r=>r.language),["en","es"]);
+   assert.deepEqual(rows.map(r=>r.text),["No, 5 mg.","No, cinco miligramos."]);
+   const extra=f.packet(0);try{assert.equal((await f.session.enqueue({...extra,sequence:2,startMs:6000,endMs:12500})).ok,false);}finally{new Uint8Array(extra.wav).fill(0);}
+   assert.equal(f.providerCalls(),2);
+ }finally{f.close();}
+ assert.equal(f.session.snapshot().rows.length,0);
+});
+test("signed synthetic acceptance does not consume another window on a provider failure",async()=>{
+ const f=await signedAcceptanceFixture(async()=>new Response(null,{status:503}),async()=>"fixture-key");
+ const w=f.packet(0);
+ try{assert.equal((await f.session.enqueue(w)).ok,false);assert.equal(f.providerCalls(),1);}
+ finally{new Uint8Array(w.wav).fill(0);f.close();}
+});
+
  // This branch is never registered by the ordinary synthetic suite. It is
  // activated only in the existing provider job after exact-SHA approval.
  // No call recording, microphone, user speech, persistent file, or extra service.
@@ -210,46 +279,34 @@ test("failed provider and relay HTTP responses cancel unread bodies",async()=>{
      const key=process.env.MSI_GROQ_API_KEY;
      assert.ok(typeof key==="string"&&key.trim().length>0,"dedicated MSI key required");
      const {execFileSync}=await import("node:child_process");
-     let providerCalls=0;
-     const handler=createOpiRelayHandler({allowedOrigin:origin,
-       authorizeSession:async({token:t,binding:b})=>t===token&&b.sessionId===binding.sessionId&&
-         b.callId===binding.callId&&b.tabId===binding.tabId&&b.source==="remote"&&[1,2].includes(b.sequence)?
-         {...permit,binding:b,expiresAt:Date.now()+60000}:null,
-       getCredential:async()=>key,
-       fetchImpl:async(url,init)=>{
-         assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");
-         assert.ok(++providerCalls<=2,"two-window synthetic allowance exhausted");
-         return globalThis.fetch(url,init);
-       }});
-     const client=createRelayClient({endpoint,getSessionToken:()=>token,fetchImpl:async(url,init)=>{
-       assert.equal(url,endpoint);
-       const headers=new Headers(init.headers);headers.set("origin",origin);
-       return handler(new Request(url,{...init,headers}));
-     }});
+     const f=await signedAcceptanceFixture((url,init)=>globalThis.fetch(url,init),async()=>key);
      const fixtures=[
        {voice:"en-us",phrase:"No. Five milligrams.",language:/^(en|eng|english)$/i,meaning:/\bno\b.*\b(?:5|five)\s*(?:mg|milligrams?)\b/i},
        {voice:"es",phrase:"No. Cinco miligramos.",language:/^(es|spa|spanish)$/i,meaning:/\bno\b.*\b(?:5|cinco)\s*(?:mg|miligramos?)\b/i}
      ];
-     for(let i=0;i<fixtures.length;i++){
-       const f=fixtures[i],w=window("remote",{sequence:i+1,startMs:i*6000,endMs:i*6000+6500});
-       let speech,pcm;
-       try{
-         speech=execFileSync("espeak-ng",["-v",f.voice,"-s","140","--stdout",f.phrase],{maxBuffer:1024*1024,timeout:10000,stdio:["ignore","pipe","ignore"]});
-         pcm=execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i","pipe:0","-ac","1","-ar","16000","-f","s16le","-t","6.5","-af","apad","pipe:1"],{input:speech,maxBuffer:512*1024,timeout:10000,stdio:["pipe","pipe","ignore"]});
-         assert.equal(pcm.byteLength,WAV_BYTES-44,"fixed PCM length");
-         assert.ok(pcm.some(b=>b!==0),"synthetic speech required");
-         new Uint8Array(w.wav,44).set(pcm);
-         const start=performance.now(),result=await client(w,{signal:AbortSignal.timeout(25000)});
-         const elapsed=Math.round(performance.now()-start);
-         const text=result.segments.map(s=>s.text).join(" ");
-         assert.ok(result.segments.length>0&&f.meaning.test(text),"critical negation, number or unit not recognized");
-         assert.ok(result.segments.every(s=>f.language.test(s.language)),"language detection mismatch");
-         console.log("TRA_GROQ_SYNTHETIC_"+(i===0?"EN":"ES")+"=PASS; relay_ms="+elapsed);
-       }finally{
-         speech?.fill(0);pcm?.fill(0);new Uint8Array(w.wav).fill(0);
+     try{
+       for(let i=0;i<fixtures.length;i++){
+         const fixture=fixtures[i],w=f.packet(i);
+         let speech,pcm;
+         try{
+           speech=execFileSync("espeak-ng",["-v",fixture.voice,"-s","140","--stdout",fixture.phrase],{maxBuffer:1024*1024,timeout:10000,stdio:["ignore","pipe","ignore"]});
+           pcm=execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i","pipe:0","-ac","1","-ar","16000","-f","s16le","-t","6.5","-af","apad","pipe:1"],{input:speech,maxBuffer:512*1024,timeout:10000,stdio:["pipe","pipe","ignore"]});
+           assert.equal(pcm.byteLength,WAV_BYTES-44,"fixed PCM length");
+           assert.ok(pcm.some(b=>b!==0),"synthetic speech required");
+           new Uint8Array(w.wav,44).set(pcm);
+           const start=performance.now(),result=await f.session.enqueue(w);
+           const elapsed=Math.round(performance.now()-start);
+           const rows=f.session.snapshot().rows.filter(r=>r.source===w.source);
+           const text=rows.map(r=>r.text).join(" ");
+           assert.ok(result.ok&&rows.length>0&&fixture.meaning.test(text),"critical synthetic window not accepted");
+           assert.ok(rows.every(r=>fixture.language.test(r.language)&&r.role===f.expected[i].role),"language or attested synthetic role mismatch");
+           console.log("TRA_GROQ_SYNTHETIC_"+(i===0?"EN":"ES")+"=PASS; signed_dialogue_ms="+elapsed);
+         }finally{
+           speech?.fill(0);pcm?.fill(0);new Uint8Array(w.wav).fill(0);
+         }
        }
-     }
-     assert.equal(providerCalls,2);
-     console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=PASS; CALL_AUDIO_SENT=0");
+       assert.equal(f.providerCalls(),2);
+       console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=PASS; CALL_AUDIO_SENT=0");
+     }finally{f.close();}
    });
  }
