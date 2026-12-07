@@ -6,6 +6,7 @@ on:
       - "INSTALAR.ps1"
       - "payload-sha256.json"
       - "extension/**"
+      - "tools/tra-opi/**"
       - "tools/verify-release-package.mjs"
       - "tools/microphone-preflight-test.mjs"
       - "tools/microphone-local-preflight-guard-test.mjs"
@@ -28,6 +29,7 @@ on:
       - "INSTALAR.ps1"
       - "payload-sha256.json"
       - "extension/**"
+      - "tools/tra-opi/**"
       - "tools/verify-release-package.mjs"
       - "tools/microphone-preflight-test.mjs"
       - "tools/microphone-legacy-hotload-test.mjs"
@@ -37,7 +39,7 @@ permissions:
   contents: read
 jobs:
   package:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -71,7 +73,9 @@ jobs:
           "$RUNNER_TEMP/tra-browser/node_modules/.bin/playwright" install chromium --with-deps
       - name: Verify bilateral browser loopback with stalled synthetic ASR and revocation
         run: |
-          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-name-pattern='^TRN-11 Chromium bilateral' tools/tra-opi/engine.test.mjs
+          set -o pipefail
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-name-pattern='^TRN-11 Chromium bilateral' tools/tra-opi/engine.test.mjs | tee "$RUNNER_TEMP/tra-bilateral-result.log"
+          grep -Fq 'TRA_NI_BROWSER_LOOPBACK=' "$RUNNER_TEMP/tra-bilateral-result.log"
       - name: Build complete operator-root ZIP
         shell: bash
         run: |
