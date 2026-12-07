@@ -14,14 +14,36 @@ function windowMetadata(w){
   return {sessionId,callId,tabId,source,sequence,startMs,endMs};
 }
 function sessionTokenValid(token){return typeof token==="string"&&token.length>=16&&token.length<=2048&&/^[A-Za-z0-9._~-]+$/.test(token);}
-async function readBounded(body,max){
-  if(!body||typeof body.getReader!=="function")throw fail("provider-response");
-  const reader=body.getReader(),chunks=[];let size=0;
+// Response bytes are bounded and owned buffers are wiped, including on abort.
+function cancelBody(body){try{if(body&&!body.locked)void body.cancel().catch(()=>{});}catch{}}
+async function readBounded(body,max,signal){
+  if(!body||typeof body.getReader!=="function"||!Number.isSafeInteger(max)||max<1)throw fail("provider-response");
+  if(signal?.aborted){cancelBody(body);throw fail("cancelled");}
+  const reader=body.getReader(),out=new Uint8Array(max);let size=0,success=false;
+  const cancel=()=>{try{void reader.cancel().catch(()=>{});}catch{}};
+  signal?.addEventListener("abort",cancel,{once:true});
   try{
-    for(;;){const {done,value}=await reader.read();if(done)break;
-      size+=value.byteLength;if(size>max){await reader.cancel().catch(()=>{});throw fail("provider-response");}chunks.push(value);}
-    const out=new Uint8Array(size);let offset=0;for(const chunk of chunks){out.set(chunk,offset);offset+=chunk.byteLength;}return out;
-  }finally{reader.releaseLock();}
+    if(signal?.aborted)throw fail("cancelled");
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done){if(signal?.aborted)throw fail("cancelled");break;}
+      if(!(value instanceof Uint8Array))throw fail("provider-response");
+      try{
+        if(signal?.aborted)throw fail("cancelled");
+        if(value.byteLength>max-size)throw fail("provider-response");
+        out.set(value,size);size+=value.byteLength;
+      }finally{value.fill(0);}
+    }
+    success=true;return out.subarray(0,size);
+  }finally{
+    signal?.removeEventListener("abort",cancel);
+    if(!success){out.fill(0);cancel();}
+    reader.releaseLock();
+  }
+}
+async function readJsonBounded(body,max,signal){
+  const bytes=await readBounded(body,max,signal);
+  try{return JSON.parse(new TextDecoder().decode(bytes));}finally{bytes.fill(0);}
 }
 function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,checkUpload=()=>{}}){
   const url=new URL(endpoint);
@@ -37,10 +59,10 @@ function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,
     let preflight;
     try{preflight=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({schema:"msi-opi-window-preflight/v1",binding:meta}),signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
     catch{throw fail(signal?.aborted?"cancelled":"provider-unavailable");}
-    if(signal?.aborted)throw fail("cancelled");
-    if(!preflight.ok)throw fail(preflight.status===401||preflight.status===403?"capture-permission":preflight.status>=500?"provider-unavailable":"provider-rejected");
+    if(signal?.aborted){cancelBody(preflight.body);throw fail("cancelled");}
+    if(!preflight.ok){cancelBody(preflight.body);throw fail(preflight.status===401||preflight.status===403?"capture-permission":preflight.status>=500?"provider-unavailable":"provider-rejected");}
     let permit;try{
-      permit=JSON.parse(new TextDecoder().decode(await readBounded(preflight.body,4096)));
+      permit=await readJsonBounded(preflight.body,4096,signal);
       if(permit?.schema!=="msi-opi-window-permit/v1"||JSON.stringify(windowMetadata(permit.binding))!==JSON.stringify(meta)||!Number.isFinite(permit.expiresAt))throw Error("permit");
     }catch{throw fail(signal?.aborted?"cancelled":"provider-response");}
     if(signal?.aborted)throw fail("cancelled");
@@ -57,12 +79,13 @@ function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,
     let response;
     try{response=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/octet-stream","X-MSI-OPI":JSON.stringify(meta)},body:w.wav,signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
     catch{throw fail(signal?.aborted?"cancelled":"provider-unavailable");}
-    if(signal?.aborted)throw fail("cancelled");
+    if(signal?.aborted){cancelBody(response.body);throw fail("cancelled");}
     if(!response.ok){
+      cancelBody(response.body);
       if(response.status===429){const e=fail("provider-rate-limit");e.retryAfterMs=Math.max(100,Math.min(5000,(Number(response.headers.get("retry-after"))||.5)*1000));throw e;}
       throw fail(response.status===401||response.status===403?"capture-permission":response.status>=500?"provider-unavailable":"provider-rejected");
     }
-    let data;try{data=JSON.parse(new TextDecoder().decode(await readBounded(response.body,256*1024)));}catch{throw fail(signal?.aborted?"cancelled":"provider-response");}
+    let data;try{data=await readJsonBounded(response.body,256*1024,signal);}catch{throw fail(signal?.aborted?"cancelled":"provider-response");}
     if(signal?.aborted)throw fail("cancelled");
     if(data?.callId!==meta.callId||data?.tabId!==meta.tabId||data?.sessionId!==meta.sessionId||data?.source!==meta.source||data?.sequence!==meta.sequence||data?.model!==PROFILE.model||!Array.isArray(data.segments))throw fail("provider-response");
     return data;
@@ -131,9 +154,9 @@ function createRelayPreflight({endpoint,getSessionToken,fetchImpl=root.fetch}){
     try{response=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},
       body:JSON.stringify({schema:"msi-opi-preflight/v1",binding:meta}),signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
     catch{throw fail(signal?.aborted?"cancelled":"provider-unavailable");}
-    if(signal?.aborted)throw fail("cancelled");
-    if(!response.ok)throw fail([401,403].includes(response.status)?"capture-permission":"provider-unavailable");
-    let lease;try{lease=JSON.parse(new TextDecoder().decode(await readBounded(response.body,8192)));}catch{throw fail("provider-response");}
+    if(signal?.aborted){cancelBody(response.body);throw fail("cancelled");}
+    if(!response.ok){cancelBody(response.body);throw fail([401,403].includes(response.status)?"capture-permission":"provider-unavailable");}
+    let lease;try{lease=await readJsonBounded(response.body,8192,signal);}catch{throw fail(signal?.aborted?"cancelled":"provider-response");}
     if(signal?.aborted)throw fail("cancelled");
     return normalizeLease(lease,meta);
   };

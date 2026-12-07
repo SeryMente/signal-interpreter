@@ -3,6 +3,7 @@
 import { PROFILE, validateWav } from "../../extension/tra-opi/engine.mjs";
 import { windowMetadata, readBounded } from "../../extension/tra-opi/relay-client.mjs";
 const error=(code,retryAfterMs)=>Object.assign(new Error(code),{code,retryAfterMs});
+function cancelBody(body){try{if(body&&!body.locked)void body.cancel().catch(()=>{});}catch{}}
 // A trusted server authorization must attest the exact current binding, not
 // merely return a generic approval boolean. Expiry is checked on every use.
 export function permitAllows(permit,meta,now=Date.now()){
@@ -35,12 +36,16 @@ export function createGroqTransport({getCredential,authorize,fetchImpl=globalThi
     let response;
     try{response=await fetchImpl("https://api.groq.com/openai/v1/audio/transcriptions",{method:"POST",headers:{Authorization:"Bearer "+key},body:form,signal,cache:"no-store",redirect:"error"});}
     catch{throw error(signal?.aborted?"cancelled":"provider-unavailable");}
+    if(signal?.aborted){cancelBody(response.body);throw error("cancelled");}
     if(!response.ok){
+      cancelBody(response.body);
       if(response.status===429){let h=response.headers.get("retry-after");let n=Number(h);throw error("provider-rate-limit",h?(Number.isFinite(n)?n*1000:Math.max(0,Date.parse(h)-Date.now())):500);}
       throw error(response.status>=500||response.status===408?"provider-unavailable":"provider-rejected");
     }
-    if(signal?.aborted)throw error("cancelled");
-    let data;try{data=JSON.parse(new TextDecoder().decode(await readBounded(response.body,256*1024)));}catch{throw error(signal?.aborted?"cancelled":"provider-response");}
+    let bytes,data;
+    try{bytes=await readBounded(response.body,256*1024,signal);data=JSON.parse(new TextDecoder().decode(bytes));}
+    catch{throw error(signal?.aborted?"cancelled":"provider-response");}
+    finally{bytes?.fill(0);}
     if(signal?.aborted)throw error("cancelled");
     if(!data||!Array.isArray(data.segments)||typeof data.text!=="string"||data.model&&data.model!==PROFILE.model)throw error("provider-response");
     const segments=[];

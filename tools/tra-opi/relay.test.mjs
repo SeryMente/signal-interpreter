@@ -1,7 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createOpiSession,PROFILE,ROLE} from "../../extension/tra-opi/engine.mjs";
-import {createRelayClient,WAV_BYTES} from "../../extension/tra-opi/relay-client.mjs";
+import {createRelayClient,WAV_BYTES,readBounded} from "../../extension/tra-opi/relay-client.mjs";
+import {createGroqTransport} from "./groq-transport.mjs";
 import {startAuthorizedOpiCapture} from "../../extension/tra-opi/capture.mjs";
 import {createOpiRelayHandler} from "./relay-handler.mjs";
 const origin="chrome-extension://ldpbjhobnfgmhdoehehdmnbhhjckebmj", endpoint="https://relay.invalid/opi";
@@ -154,6 +155,49 @@ test("cancelled unresponsive authority cannot hold the relay open or read audio"
  const body=JSON.stringify({schema:"msi-opi-window-preflight/v1",binding:window()});
  const pending=handler(new Request(endpoint,{method:"POST",headers:{origin,authorization:"Bearer "+token,"content-type":"application/json"},body,signal:controller.signal}));
  await started;controller.abort();assert.equal((await pending).status,403);release(null);
+});
+
+
+test("bounded response reader wipes consumed and overflowing chunks",async()=>{
+ const prefix=new Uint8Array([1,2,3]),overflow=new Uint8Array([4,5,6]);
+ let cancelled=false;
+ const body=new ReadableStream({start(c){c.enqueue(prefix);c.enqueue(overflow);},cancel(){cancelled=true;}});
+ await assert.rejects(()=>readBounded(body,4),e=>e.code==="provider-response");
+ assert.ok(prefix.every(v=>v===0)&&overflow.every(v=>v===0));assert.equal(cancelled,true);
+ const source=new Uint8Array([7,8,9]);
+ const output=await readBounded(new ReadableStream({start(c){c.enqueue(source);c.close();}}),8);
+ assert.deepEqual([...output],[7,8,9]);assert.ok(source.every(v=>v===0));output.fill(0);
+});
+test("abort cancels a stalled response and wipes received bytes",async()=>{
+ const chunk=new Uint8Array([1,2,3]);const controller=new AbortController();
+ let cancelled=false,entered;const started=new Promise(r=>{entered=r;});
+ const body=new ReadableStream({start(c){c.enqueue(chunk);},pull(){entered();return new Promise(()=>{});},cancel(){cancelled=true;}});
+ const pending=readBounded(body,32,controller.signal);
+ await started;await new Promise(r=>setImmediate(r));controller.abort();
+ await assert.rejects(()=>pending,e=>e.code==="cancelled");
+ assert.ok(chunk.every(v=>v===0));assert.equal(cancelled,true);
+});
+test("server Groq transport cancels stalled provider response after request abort",async()=>{
+ const chunk=new TextEncoder().encode('{"text":"fixture');
+ const controller=new AbortController();let cancelled=false,entered;
+ const started=new Promise(r=>{entered=r;});
+ const send=createGroqTransport({authorize:async b=>({...permit,binding:b,expiresAt:Date.now()+60000}),
+   getCredential:async()=>"fixture-key",
+   fetchImpl:async()=>new Response(new ReadableStream({start(c){c.enqueue(chunk);},pull(){entered();return new Promise(()=>{});},cancel(){cancelled=true;}}))});
+ const pending=send(window(),{signal:controller.signal});
+ await started;await new Promise(r=>setImmediate(r));controller.abort();
+ await assert.rejects(()=>pending,e=>e.code==="cancelled");
+ assert.equal(cancelled,true);assert.ok(chunk.every(v=>v===0));
+});
+test("failed provider and relay HTTP responses cancel unread bodies",async()=>{
+ let providerCancelled=false,preflightCancelled=false;
+ const send=createGroqTransport({authorize:async b=>({...permit,binding:b,expiresAt:Date.now()+60000}),
+   getCredential:async()=>"fixture-key",
+   fetchImpl:async()=>new Response(new ReadableStream({cancel(){providerCancelled=true;}}),{status:503})});
+ await assert.rejects(()=>send(window()),e=>e.code==="provider-unavailable");assert.equal(providerCancelled,true);
+ const client=createRelayClient({endpoint,getSessionToken:()=>token,fetchImpl:async()=>new Response(
+   new ReadableStream({cancel(){preflightCancelled=true;}}),{status:403})});
+ await assert.rejects(()=>client(window()),e=>e.code==="capture-permission");assert.equal(preflightCancelled,true);
 });
 
  // This branch is never registered by the ordinary synthetic suite. It is
