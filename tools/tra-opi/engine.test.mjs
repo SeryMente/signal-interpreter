@@ -73,7 +73,7 @@ test("worklet exact PCM window, anti-phase, zero output, short flush and discont
  const work=new Klass({processorOptions:{source:"mic",originFrame:0}});
  for(let f=0;f<104000;f+=128){const n=Math.min(128,104000-f),a=new Float32Array(n).fill(.25),b=new Float32Array(n).fill(-.25),out=new Float32Array(n).fill(1);context.currentFrame=f;work.process([[a,b]],[[out]]);assert.ok(out.every(x=>x===0));}
  assert.equal(emitted.length,1);validateWav(emitted[0].wav);assert.equal(new DataView(emitted[0].wav).getInt16(44,true),8192);assert.equal(emitted[0].endMs,6500);
- context.currentFrame=104000;work.process([[new Float32Array(160)]],[[]]);work.port.onmessage({data:{type:"flush"}});assert.equal(emitted[1].startMs,6000);assert.equal(emitted[1].endMs,6510);validateWav(emitted[1].wav);assert.equal(emitted[2].type,"flushed");
+ work.port.onmessage({data:{type:"ack",sequence:1}});context.currentFrame=104000;work.process([[new Float32Array(160)]],[[]]);work.port.onmessage({data:{type:"flush"}});assert.equal(emitted[1].startMs,6000);assert.equal(emitted[1].endMs,6510);validateWav(emitted[1].wav);assert.equal(emitted[2].type,"flushed");
  const short=new Klass({processorOptions:{source:"mic",originFrame:0}});context.currentFrame=0;short.process([[new Float32Array(160)]],[[]]);short.port.onmessage({data:{type:"flush"}});assert.equal(emitted.at(-2).endMs,10);
  const broken=new Klass({processorOptions:{source:"mic",originFrame:0}});context.currentFrame=0;broken.process([[new Float32Array(128)]],[[]]);context.currentFrame=256;assert.equal(broken.process([[new Float32Array(128)]],[[]]),false);assert.equal(emitted.at(-1).code,"audio-discontinuity");
 });
@@ -113,7 +113,7 @@ test("operator finish flushes only while authorized and does not stop original t
  let p={...good(),trackIds:{mic:"M",remote:"R"}},nodes=[],sourceNodes=[],gainNodes=[],sent=0,ended=0,ctx;
  class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";}stop(){ended++;}}
  class AC{constructor(){ctx=this;this.sinkId={type:"none"};this.sampleRate=16000;this.currentTime=2;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){this.state="running";}createMediaStreamSource(){const n={connect(){},disconnect(){this.disconnected=true;}};sourceNodes.push(n);return n;}createGain(){const n={gain:{value:1},connect(){},disconnect(){}};gainNodes.push(n);return n;}async close(){this.closed=true;}}
- class WN{constructor(_,__,opts){this.id=opts.processorOptions.source;this.port={postMessage:m=>{if(m.type==="flush")queueMicrotask(()=>{this.port.onmessage?.({data:{type:"window",startMs:0,endMs:2000,wav:audio()}});this.port.onmessage?.({data:{type:"flushed"}});});}};nodes.push(this);}connect(){}disconnect(){}}
+ class WN{constructor(_,__,opts){this.id=opts.processorOptions.source;this.port={postMessage:m=>{if(m.type==="flush")queueMicrotask(()=>{this.port.onmessage?.({data:{type:"window",source:this.id,sequence:1,startMs:0,endMs:2000,wav:audio()}});this.port.onmessage?.({data:{type:"flushed"}});});}};nodes.push(this);}connect(){}disconnect(){}}
  const cap=await startOpiCapture({binding,sources:[{...sources[0],track:new Track("M")},{...sources[1],track:new Track("R")}],getPolicy:()=>p,subscribePolicy:()=>()=>{},send:async w=>{sent++;return response(w);},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{}});
  assert.ok(gainNodes.every(n=>n.gain.value===0));const final=await cap.finish();
  assert.equal(sent,2);assert.equal(final.rows.length,2);assert.equal(final.stopReason,"operator-stop");assert.equal(final.gaps.length,0);assert.equal(ended,0);assert.equal(ctx.closed,true);assert.ok(sourceNodes.every(n=>n.disconnected));
@@ -322,8 +322,25 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
        must(cap.snapshot().state==="stopped"&&listener===null&&aborts.has("mic")&&aborts.has("remote"),"asr-revocation");
        phases.push(await phase("OFF-after-revocation",2000));
        must(intact(),"post-revocation-original-path");
+       // Deliberately stall the next isolated session until its three-window
+       // queue fills. The original peers remain connected in both directions.
+       const pressureBinding={...binding,sessionId:"synthetic-pressure"};
+       policy={...policy,...pressureBinding,captureAuthorized:true};
+       const pressureSends=new Set(),pressureAborts=new Set();
+       cap=await startOpiCapture({binding:pressureBinding,sources:[{id:"mic",kind:"microphone",role:ROLE.interpreter,track:tones[0].track},{id:"remote",kind:"remote",track:remote[0]}],
+         getPolicy:()=>policy,subscribePolicy:f=>{listener=f;return()=>{listener=null;};},workletUrl:location.origin+"/pcm-worklet.js",
+         send:(w,{signal})=>new Promise((resolve,reject)=>{
+           pressureSends.add(w.source);
+           const cancel=()=>{pressureAborts.add(w.source);reject(Object.assign(Error("cancelled"),{code:"cancelled"}));};
+           if(signal.aborted)cancel();else signal.addEventListener("abort",cancel,{once:true});
+         })});
+       phases.push(await phase("ON-backlog-pressure",26000));
+       must(cap.snapshot().state==="stopped"&&cap.snapshot().stopReason==="backlog","pressure-not-stopped");
+       await cap.waitForIdle();
+       must(cap.snapshot().pending===0&&listener===null&&pressureSends.size===2&&pressureAborts.size===2,"pressure-not-drained");
+       phases.push(await phase("OFF-after-pressure",2000));must(intact(),"pressure-original-path");
        // Store aggregate phase metrics only. No audio, transcripts, identifiers, or credentials.
-       return {continuity:true,originalTracksPreserved:true,asrOnlyRevoked:true,frequencyBinHz:context.sampleRate/4096,providerRequests:0,phases};
+       return {continuity:true,originalTracksPreserved:true,asrOnlyRevoked:true,pressureStoppedAndDrained:true,frequencyBinHz:context.sampleRate/4096,providerRequests:0,phases};
      }finally{
        try{cap?.clear();}catch{}
        for(const m of [...monitors,...senderMonitors]){m.source.disconnect();m.analyser.disconnect();m.silent.disconnect();}
@@ -332,7 +349,7 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium bilateral synthetic l
        a.close();b.close();if(receiverContext)await receiverContext.close();await context.close();
      }
    });
-   assert.equal(evidence.continuity,true);assert.equal(evidence.originalTracksPreserved,true);assert.equal(evidence.asrOnlyRevoked,true);assert.equal(evidence.providerRequests,0);
+   assert.equal(evidence.continuity,true);assert.equal(evidence.originalTracksPreserved,true);assert.equal(evidence.asrOnlyRevoked,true);assert.equal(evidence.pressureStoppedAndDrained,true);assert.equal(evidence.providerRequests,0);
    console.log("TRA_NI_BROWSER_LOOPBACK="+JSON.stringify(evidence));
  }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
 });
@@ -414,4 +431,41 @@ test("TRN-11 context and processor failures revoke only derivative capture, incl
    assert.equal(mic.stops+remote.stops,0);assert.equal(mic.readyState,"live");assert.equal(remote.readyState,"live");
    assert.equal(mic.enabled,true);assert.equal(remote.enabled,true);
  }
+});
+
+
+test("TRN-11 worklet transfer credit prevents unbounded audio messages and wipes derivative buffer",()=>{
+ let Klass;const emitted=[];
+ const context=vm.createContext({sampleRate:16000,currentFrame:0,AudioWorkletProcessor:class{constructor(){this.port={postMessage:m=>emitted.push(m)};}},registerProcessor:(_,k)=>Klass=k,ArrayBuffer,DataView,Int16Array,Uint8Array,Math,Number,String});
+ vm.runInContext(fs.readFileSync(new URL("../../extension/tra-opi/pcm-worklet.js",import.meta.url),"utf8"),context);
+ const work=new Klass({processorOptions:{source:"remote",originFrame:0}});
+ let stopped=false;
+ for(let f=0;f<200000;f+=128){
+   const n=Math.min(128,200000-f),input=new Float32Array(n).fill(.25),out=new Float32Array(n).fill(1);
+   context.currentFrame=f;
+   if(!work.process([[input]],[[out]])){stopped=true;assert.ok(out.every(x=>x===0));break;}
+   assert.ok(out.every(x=>x===0));
+ }
+ assert.equal(stopped,true);assert.equal(emitted.filter(m=>m.type==="window").length,1);
+ assert.equal(emitted.at(-1).code,"backlog");assert.ok(work.buffer.every(v=>v===0));assert.equal(work.used,0);
+ assert.equal(work.process([[new Float32Array(128)]],[[new Float32Array(128)]]),false);
+});
+test("TRN-11 derivative WAV ownership is erased on acceptance, revocation and stale delivery",async()=>{
+ let p={...good(),trackIds:{mic:"M",remote:"R"}},listener,context;const nodes=new Map(),sent=[];
+ class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";this.stops=0;}stop(){this.stops++;}}
+ const mic=new Track("M"),remote=new Track("R");
+ class AC{constructor(){context=this;this.sinkId={type:"none"};this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){this.state="running";}createMediaStreamSource(){return {connect(){},disconnect(){}};}createGain(){return {gain:{value:1},connect(){},disconnect(){}};}async close(){this.closed=true;}}
+ class WN{constructor(_,__,opts){this.messages=[];this.port={postMessage:m=>this.messages.push(m)};nodes.set(opts.processorOptions.source,this);}connect(){}disconnect(){}}
+ const cap=await startOpiCapture({binding,sources:[{...sources[0],track:mic},{...sources[1],track:remote}],getPolicy:()=>p,subscribePolicy:f=>{listener=f;return()=>{listener=null;}},send:async w=>{sent.push(new Uint8Array(w.wav)[100]);return response(w);},workletUrl:"fixture.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{}});
+ const node=nodes.get("remote"),wav=audio();new Uint8Array(wav)[100]=42;
+ const event={data:{type:"window",source:"remote",sequence:1,startMs:0,endMs:6500,wav}};
+ node.port.onmessage(event);
+ assert.ok(new Uint8Array(wav).every(v=>v===0));assert.deepEqual(node.messages.at(-1),{type:"ack",sequence:1});
+ await cap.waitForIdle();assert.deepEqual(sent,[42]);
+ const previous=node.port.onmessage;p={...p,captureAuthorized:false};listener();
+ for(const handler of [previous,node.port.onmessage]){
+   const stale=audio();new Uint8Array(stale)[100]=99;handler({data:{type:"window",source:"remote",sequence:2,startMs:6000,endMs:12500,wav:stale}});
+   assert.ok(new Uint8Array(stale).every(v=>v===0));
+ }
+ assert.deepEqual(sent,[42]);assert.equal(context.closed,true);assert.equal(mic.stops+remote.stops,0);assert.equal(cap.snapshot().state,"stopped");
 });

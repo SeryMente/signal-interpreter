@@ -72,7 +72,7 @@ test("authorized capture -> PCM worklet handoff -> relay -> Groq adapter -> dial
  p={...p,relayEndpoint:"https://wrong.invalid/opi"};await assert.rejects(()=>startAuthorizedOpiCapture(options),/capture-permission/);p=before;
  assert.equal(created,0);assert.equal(network,0);
  const cap=await startAuthorizedOpiCapture(options);
- worklets.get("remote").port.onmessage({data:{type:"window",startMs:0,endMs:6500,wav:window().wav}});
+ worklets.get("remote").port.onmessage({data:{type:"window",source:"remote",sequence:1,startMs:0,endMs:6500,wav:window().wav}});
  await cap.waitForIdle();
  assert.equal(counts().requests,1);assert.equal(cap.snapshot().rows[0].text,"No, 5 mg.");assert.equal(cap.snapshot().rows[0].role,ROLE.unknown);
  p={...p,processingAuthorized:false};listener();
@@ -86,7 +86,7 @@ test("revoked permit during token issuance prevents relay I/O",async()=>{
  class AC{constructor(){ctx=this;this.sinkId={type:"none"};this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){this.state="running";}createMediaStreamSource(){return{connect(){},disconnect(){}};}createGain(){return{gain:{value:0},connect(){},disconnect(){}};}async close(){this.closed=true;}}
  class WN{constructor(_,__,opts){this.port={postMessage(){}};nodes.set(opts.processorOptions.source,this);}connect(){}disconnect(){}}
  const cap=await startAuthorizedOpiCapture({binding,sources:[{id:"mic",kind:"microphone",role:ROLE.interpreter,track:new Track("M")},{id:"remote",kind:"remote",track:new Track("R")}],getPolicy:()=>p,subscribePolicy:()=>()=>{},endpoint,getSessionToken:async()=>{p={...p,quotaConfirmed:false};return token;},fetchImpl:async()=>{network++;throw Error("unexpected network");},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{}});
- nodes.get("remote").port.onmessage({data:{type:"window",startMs:0,endMs:6500,wav:window().wav}});
+ nodes.get("remote").port.onmessage({data:{type:"window",source:"remote",sequence:1,startMs:0,endMs:6500,wav:window().wav}});
  await cap.waitForIdle();
  assert.equal(network,0);assert.equal(counts().requests,0);assert.equal(cap.snapshot().rows.length,0);
  cap.stop();assert.equal(ctx.closed,true);
@@ -324,12 +324,15 @@ const syntheticFixtures=[
 function criticalDiagnostic(fixture,text){
   const normalized=text.trim().replace(/\s+/g," ");
   const rawMeaning=fixture.meaning.test(text),meaning=fixture.meaning.test(normalized);
+  // Exact fixture semantics: numeric spelling/unit abbreviation and punctuation
+  // may differ, but extra words, quantities or repeated negation are not accepted.
+  const literal=fixture.voice==="en-us"?/^no[.,!?;:\s]+(?:5|five)\s*(?:mg|milligrams?)[.!?]?$/i:/^no[.,!?;:\s]+(?:5|cinco)\s*(?:mg|miligramos?)[.!?]?$/i;
   return {negation:/\bno\b/i.test(normalized),quantity:fixture.quantity.test(normalized),unit:fixture.unit.test(normalized),
-    dosePhrase:fixture.dose.test(normalized),orderedMeaning:meaning,whitespaceOnlyMismatch:!rawMeaning&&meaning};
+    dosePhrase:fixture.dose.test(normalized),orderedMeaning:meaning,literalEquivalent:literal.test(normalized),whitespaceOnlyMismatch:!rawMeaning&&meaning};
 }
 test("synthetic content diagnostics preserve meaning across whitespace and separate critical failures",()=>{
   for(const [fixture,words,wrong] of [[syntheticFixtures[0],"Five milligrams","Fifty milligrams"],[syntheticFixtures[1],"Cinco miligramos","Cincuenta miligramos"]]){
-    const accepted={negation:true,quantity:true,unit:true,dosePhrase:true,orderedMeaning:true,whitespaceOnlyMismatch:false};
+    const accepted={negation:true,quantity:true,unit:true,dosePhrase:true,orderedMeaning:true,literalEquivalent:true,whitespaceOnlyMismatch:false};
     assert.deepEqual(criticalDiagnostic(fixture,"No. "+words+"."),accepted);
     assert.deepEqual(criticalDiagnostic(fixture,"No.\n"+words+"."),{...accepted,whitespaceOnlyMismatch:true});
     assert.equal(criticalDiagnostic(fixture,"No. "+wrong+".").quantity,false);
@@ -338,6 +341,10 @@ test("synthetic content diagnostics preserve meaning across whitespace and separ
     assert.equal(criticalDiagnostic(fixture,words+".").orderedMeaning,false);
     assert.equal(criticalDiagnostic(fixture,"No. "+words.split(" ")[0]+".").unit,false);
     assert.equal(criticalDiagnostic(fixture,words+". No.").orderedMeaning,false);
+    for(const extra of ["No. "+words+". "+wrong+".","No. No. "+words+".","No. "+words+" now.","No. "+words+". No."]){
+      assert.equal(criticalDiagnostic(fixture,extra).literalEquivalent,false);
+    }
+    assert.equal(criticalDiagnostic(fixture,"No, 5 mg.").literalEquivalent,true);
   }
 });
 
@@ -383,7 +390,7 @@ function syntheticPcmBounds(pcm){
            const text=rows.map(r=>r.text).join(" ");
            // Diagnostic metadata only. Never log the transcript, response body, key, token or raw exception.
            const critical=criticalDiagnostic(fixture,text);
-           const accepted=result.ok===true&&rows.length>0&&critical.orderedMeaning;
+           const accepted=result.ok===true&&rows.length>0&&critical.orderedMeaning&&critical.literalEquivalent;
            const languageAccepted=rows.length>0&&rows.every(r=>fixture.language.test(r.language));
            const roleAccepted=rows.length>0&&rows.every(r=>r.role===f.expected[i].role);
            const engineCodes=["timeout","cancelled","provider-response","provider-rate-limit","provider-unavailable","provider-rejected","capture-permission","identity-lost","invalid-window","speaker-attribution","backlog","sequence-gap","transport-error"];

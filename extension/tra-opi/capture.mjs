@@ -2,6 +2,11 @@
 // No getUserMedia, tabCapture, track.stop(), replaceTrack or modification of call audio.
 import {createOpiSession} from "./engine.mjs";
 import {createRelayClient,sessionTokenValid} from "./relay-client.mjs";
+// The worklet transfers its derivative WAV to this document. Only that owned
+// buffer is erased; the engine makes its own bounded queue copy synchronously.
+function eraseWorkletWindow({data}){
+  if(data?.type==="window"&&data.wav instanceof ArrayBuffer)try{new Uint8Array(data.wav).fill(0);}catch{}
+}
 
 export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy,send,onChange,workletUrl,
   AudioContextImpl=globalThis.AudioContext,AudioWorkletNodeImpl=globalThis.AudioWorkletNode,MediaStreamImpl=globalThis.MediaStream,startupTimeoutMs=5000}){
@@ -31,7 +36,7 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   const clock=()=>Math.max(0,Math.round((ctx?.currentTime||0)*1000));
   function detach(id,recordTail=true){
     const lane=nodes.get(id);if(!lane)return;
-    nodes.delete(id);lane.work.port.onmessage=null;
+    nodes.delete(id);lane.work.port.onmessage=eraseWorkletWindow;
     try{lane.work.removeEventListener?.("processorerror",lane.processorFailed);}catch{}
     if(recordTail&&!lane.flushed)session.reportTail(id,lane.lastEnd,Math.max(lane.lastEnd,lane.cutoff??clock()));
     lane.resolveFlush?.(false);
@@ -53,18 +58,31 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     const work=new AudioWorkletNodeImpl(ctx,"msi-opi-pcm-window",{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],processorOptions:{source:s.id,originFrame:0}});
     const source=ctx.createMediaStreamSource(new MediaStreamImpl([s.track]));
     const silent=ctx.createGain();silent.gain.value=0;
-    const lane={source,work,silent,lastEnd:clock(),flushed:false,cutoff:null,resolveFlush:null};
+    const lane={source,work,silent,lastEnd:clock(),flushed:false,cutoff:null,resolveFlush:null,workSequence:0};
     nodes.set(s.id,lane);
     lane.processorFailed=()=>{if(!closed&&nodes.get(s.id)===lane)stop("capture-permission");};
     work.addEventListener?.("processorerror",lane.processorFailed);
-    work.port.onmessage=({data})=>{
-      if(closed||nodes.get(s.id)!==lane)return;
-      if(data?.type==="error"){stop("identity-lost");return;}
-      if(data?.type==="flushed"){lane.flushed=true;lane.resolveFlush?.(true);return;}
-      if(data?.type!=="window")return;
-      if(!refresh()||nodes.get(s.id)!==lane)return;
-      const sequence=seq.get(s.id)+1;seq.set(s.id,sequence);lane.lastEnd=Math.max(lane.lastEnd,Number(data.endMs)||0);
-      void session.enqueue({...binding,source:s.id,sequence,startMs:data.startMs,endMs:data.endMs,wav:data.wav});
+    work.port.onmessage=event=>{
+      const {data}=event;
+      try{
+        if(closed||nodes.get(s.id)!==lane)return;
+        if(data?.type==="error"){stop(data.code==="backlog"?"backlog":"identity-lost");return;}
+        if(data?.type==="flushed"){lane.flushed=true;lane.resolveFlush?.(true);return;}
+        if(data?.type!=="window")return;
+        if(!refresh()||nodes.get(s.id)!==lane)return;
+        if(data.source!==s.id||data.sequence!==lane.workSequence+1){stop("identity-lost");return;}
+        lane.workSequence=data.sequence;
+        const sequence=seq.get(s.id)+1;seq.set(s.id,sequence);lane.lastEnd=Math.max(lane.lastEnd,Number(data.endMs)||0);
+        const pending=session.enqueue({...binding,source:s.id,sequence,startMs:data.startMs,endMs:data.endMs,wav:data.wav});
+        // Acknowledge ownership transfer, not provider completion. A stalled
+        // document cannot accumulate worklet messages; a full engine queue
+        // stops only the derivative session rather than burdening the call.
+        work.port.postMessage({type:"ack",sequence:data.sequence});
+        void pending.then(result=>{
+          if(!closed&&["backlog","invalid-window","sequence-gap"].includes(result.code))stop(result.code);
+        },()=>{if(!closed)stop("capture-permission");});
+      }catch{stop("capture-permission");}
+      finally{eraseWorkletWindow(event);}
     };
     try{source.connect(work);work.connect(silent);silent.connect(ctx.destination);}catch(e){detach(s.id);throw e;}
     // Independent zero-gain safety barrier; no change to the original call output.

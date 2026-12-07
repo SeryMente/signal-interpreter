@@ -130,3 +130,45 @@ jobs:
             dist/SignalInterpreter-*.zip.sha256
           if-no-files-found: error
           retention-days: 14
+
+  # Restore the previously approved two-window diagnostic on the consolidated
+  # candidate only. Do not use the synthetic/package PASS as real ASR evidence.
+  provider-acceptance:
+    name: TRA approved synthetic Groq acceptance
+    needs: package
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'ocp/consolidacion/si-0.10.62-tra-r33-20261207' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: tra-provider-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Declare exact-SHA approval required
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA != github.event.pull_request.head.sha }}
+        run: echo 'TRA_GROQ_SYNTHETIC_ACCEPTANCE=NOT_RUN_EXACT_SHA_APPROVAL_REQUIRED'
+      - name: Checkout only the approved PR head (never the synthetic merge ref)
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and approval before provider access
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        env:
+          TRA_GROQ_APPROVED_SHA: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA }}
+          TRA_GROQ_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$TRA_GROQ_APPROVED_SHA" = "$TRA_GROQ_HEAD_SHA"
+          test "$(git rev-parse HEAD)" = "$TRA_GROQ_HEAD_SHA"
+      - name: Install approved synthetic speech generator
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+      - name: Real Groq bilingual acceptance (two synthetic windows only)
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        env:
+          MSI_GROQ_API_KEY: ${{ secrets.MSI_GROQ_API_KEY }}
+          TRA_GROQ_APPROVED_SHA: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA }}
+          TRA_GROQ_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node --test --test-name-pattern='^real Groq synthetic functional' tools/tra-opi/relay.test.mjs
