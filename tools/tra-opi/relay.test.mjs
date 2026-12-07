@@ -298,11 +298,57 @@ test("synthetic content diagnostics preserve meaning across whitespace and separ
   }
 });
 
+// A focused test-only comparison uses exactly the same English waveform.
+// Shift it inside the already padded fixed PCM window, never truncate speech.
+function shiftSyntheticPcm(pcm,leadingMs){
+  assert.ok(pcm instanceof Uint8Array&&pcm.byteLength===WAV_BYTES-44,"fixed PCM length");
+  assert.ok(Number.isInteger(leadingMs)&&leadingMs>=0&&leadingMs<=500,"bounded synthetic shift");
+  const offset=leadingMs*32; // 16 kHz, mono, signed 16-bit PCM
+  assert.ok(offset===0||pcm.subarray(pcm.length-offset).every(b=>b===0),"synthetic shift would truncate nonzero audio");
+  const shifted=new Uint8Array(pcm.length);
+  shifted.set(pcm.subarray(0,pcm.length-offset),offset);
+  return shifted;
+}
+function syntheticPcmBounds(pcm){
+  let first=null,last=null;
+  for(let i=0;i<pcm.length;i+=2)if(pcm[i]!==0||pcm[i+1]!==0){if(first===null)first=i/2;last=i/2;}
+  return {firstNonzeroFrame:first,lastNonzeroFrame:last};
+}
+test("onset diagnostic preserves every nonzero PCM sample and rejects truncation",()=>{
+  const src=new Uint8Array(WAV_BYTES-44);
+  src.set([1,2,3,4,5,6],64);
+  const shifted=shiftSyntheticPcm(src,350),offset=350*32;
+  assert.equal(shifted.byteLength,src.byteLength);
+  assert.ok(shifted.subarray(0,offset).every(b=>b===0));
+  assert.deepEqual(shifted.subarray(offset),src.subarray(0,src.length-offset));
+  assert.deepEqual(syntheticPcmBounds(shifted),{firstNonzeroFrame:32+5600,lastNonzeroFrame:34+5600});
+  assert.deepEqual(syntheticPcmBounds(src),{firstNonzeroFrame:32,lastNonzeroFrame:34});
+  assert.deepEqual(shiftSyntheticPcm(src,0),src);
+  src[src.length-1]=1;
+  assert.throws(()=>shiftSyntheticPcm(src,350),/truncate nonzero audio/);
+  src.fill(0);shifted.fill(0);
+});
+function selectSyntheticFixtures(mode){
+  if(mode==="acceptance")return syntheticFixtures.map((f,i)=>({...f,label:i===0?"EN":"ES",leadingMs:0}));
+  if(mode==="en-onset-diagnostic")return [0,350].map(leadingMs=>({...syntheticFixtures[0],label:leadingMs?"EN_LEAD_350":"EN_BASELINE",leadingMs}));
+  throw Error("unrecognized synthetic test mode");
+}
+test("focused onset mode does not replace the bilingual acceptance plan",()=>{
+  const normal=selectSyntheticFixtures("acceptance"),pair=selectSyntheticFixtures("en-onset-diagnostic");
+  assert.deepEqual(normal.map(f=>f.label),["EN","ES"]);
+  assert.deepEqual(pair.map(f=>f.label),["EN_BASELINE","EN_LEAD_350"]);
+  assert.equal(pair[0].phrase,pair[1].phrase);
+  assert.equal(pair[0].voice,pair[1].voice);
+  assert.equal(pair[0].meaning,pair[1].meaning);
+  assert.deepEqual(pair.map(f=>f.leadingMs),[0,350]);
+  assert.throws(()=>selectSyntheticFixtures("other"));
+});
+
  // This branch is never registered by the ordinary synthetic suite. It is
  // activated only in the existing provider job after exact-SHA approval.
  // No call recording, microphone, user speech, persistent file, or extra service.
  if(process.env.TRA_GROQ_APPROVED_SHA!==undefined||process.env.TRA_GROQ_HEAD_SHA!==undefined){
-   test("real Groq synthetic functional EN/ES through the existing HTTP boundary",{timeout:85000},async()=>{
+   test("real Groq synthetic functional through the existing HTTP boundary",{timeout:85000},async()=>{
      const head=process.env.TRA_GROQ_HEAD_SHA,approval=process.env.TRA_GROQ_APPROVED_SHA;
      assert.ok(/^[a-f0-9]{40}$/.test(head||"")&&approval===head,"exact SHA approval required");
      const key=process.env.MSI_GROQ_API_KEY;
@@ -310,15 +356,31 @@ test("synthetic content diagnostics preserve meaning across whitespace and separ
      const {execFileSync}=await import("node:child_process");
      const f=await signedAcceptanceFixture((url,init)=>globalThis.fetch(url,init),async()=>key);
      const failures=[];
+     const mode=process.env.TRA_GROQ_FIXTURE_MODE??"acceptance";
+     const fixtures=selectSyntheticFixtures(mode);
+     let baseline;
+     const synthesize=fixture=>{
+       let speech,pcm;
+       try{
+         speech=execFileSync("espeak-ng",["-v",fixture.voice,"-s","140","--stdout",fixture.phrase],{maxBuffer:1024*1024,timeout:10000,stdio:["ignore","pipe","ignore"]});
+         pcm=execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i","pipe:0","-ac","1","-ar","16000","-f","s16le","-t","6.5","-af","apad","pipe:1"],{input:speech,maxBuffer:512*1024,timeout:10000,stdio:["pipe","pipe","ignore"]});
+         assert.equal(pcm.byteLength,WAV_BYTES-44,"fixed PCM length");
+         assert.ok(pcm.some(b=>b!==0),"synthetic speech required");
+         return pcm;
+       }catch(e){pcm?.fill(0);throw e;}finally{speech?.fill(0);}
+     };
      try{
-       for(let i=0;i<syntheticFixtures.length;i++){
-         const fixture=syntheticFixtures[i],w=f.packet(i);
-         let speech,pcm;
+       if(mode==="en-onset-diagnostic"){
+         console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=NOT_RUN_EN_ONSET_DIAGNOSTIC");
+         baseline=synthesize(fixtures[0]);
+         // Preflight the shifted input before consuming either authorized request.
+         shiftSyntheticPcm(baseline,350).fill(0);
+       }
+       for(let i=0;i<fixtures.length;i++){
+         const fixture=fixtures[i],w=f.packet(i);
+         let pcm;
          try{
-           speech=execFileSync("espeak-ng",["-v",fixture.voice,"-s","140","--stdout",fixture.phrase],{maxBuffer:1024*1024,timeout:10000,stdio:["ignore","pipe","ignore"]});
-           pcm=execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i","pipe:0","-ac","1","-ar","16000","-f","s16le","-t","6.5","-af","apad","pipe:1"],{input:speech,maxBuffer:512*1024,timeout:10000,stdio:["pipe","pipe","ignore"]});
-           assert.equal(pcm.byteLength,WAV_BYTES-44,"fixed PCM length");
-           assert.ok(pcm.some(b=>b!==0),"synthetic speech required");
+           pcm=baseline?shiftSyntheticPcm(baseline,fixture.leadingMs):synthesize(fixture);
            new Uint8Array(w.wav,44).set(pcm);
            const start=performance.now(),result=await f.session.enqueue(w);
            const elapsed=Math.round(performance.now()-start);
@@ -330,21 +392,26 @@ test("synthetic content diagnostics preserve meaning across whitespace and separ
            const languageAccepted=rows.length>0&&rows.every(r=>fixture.language.test(r.language));
            const roleAccepted=rows.length>0&&rows.every(r=>r.role===f.expected[i].role);
            const engineCodes=["timeout","cancelled","provider-response","provider-rate-limit","provider-unavailable","provider-rejected","capture-permission","identity-lost","invalid-window","speaker-attribution","backlog","sequence-gap","transport-error"];
-           console.log("TRA_GROQ_SYNTHETIC_DIAGNOSTIC="+JSON.stringify({window:i===0?"EN":"ES",providerAttempts:f.providerCalls(),providerHttpStatuses:f.providerStatuses(),engineCode:result.ok===true?"ok":engineCodes.includes(result.code)?result.code:"unknown",rows:rows.length,criticalContent:accepted,criticalChecks:critical,language:languageAccepted,role:roleAccepted,elapsedMs:elapsed}));
+           console.log("TRA_GROQ_SYNTHETIC_DIAGNOSTIC="+JSON.stringify({window:fixture.label,mode,leadingMs:fixture.leadingMs,pcmBounds:syntheticPcmBounds(pcm),providerAttempts:f.providerCalls(),providerHttpStatuses:f.providerStatuses(),engineCode:result.ok===true?"ok":engineCodes.includes(result.code)?result.code:"unknown",rows:rows.length,criticalContent:accepted,criticalChecks:critical,language:languageAccepted,role:roleAccepted,elapsedMs:elapsed}));
            // Do not spend another window if the transport/authority failed.
            // A successful provider/engine response with a fidelity mismatch may
            // still be followed by the one independently approved other-language
            // fixture, so an EN lexical failure cannot hide ES evidence.
            assert.ok(result.ok===true&&f.providerCalls()===i+1,"synthetic transport failed; remaining window not submitted");
-           if(!accepted||!languageAccepted||!roleAccepted)failures.push(i===0?"EN":"ES");
-           else console.log("TRA_GROQ_SYNTHETIC_"+(i===0?"EN":"ES")+"=PASS; signed_dialogue_ms="+elapsed);
+           if(!accepted||!languageAccepted||!roleAccepted)failures.push(fixture.label);
+           else console.log("TRA_GROQ_SYNTHETIC_"+fixture.label+"=PASS; signed_dialogue_ms="+elapsed);
          }finally{
-           speech?.fill(0);pcm?.fill(0);new Uint8Array(w.wav).fill(0);
+           pcm?.fill(0);new Uint8Array(w.wav).fill(0);
          }
        }
        assert.equal(f.providerCalls(),2);
-       assert.equal(failures.length,0,"synthetic acceptance failed: "+failures.join(","));
-       console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=PASS; CALL_AUDIO_SENT=0");
-     }finally{f.close();}
+       if(mode==="en-onset-diagnostic"){
+         console.log("TRA_GROQ_ONSET_DIAGNOSTIC=COMPLETE; failed_cases="+(failures.join(",")||"NONE")+"; CALL_AUDIO_SENT=0");
+         assert.equal(failures.length,0,"synthetic onset diagnostic failed: "+failures.join(","));
+       }else{
+         assert.equal(failures.length,0,"synthetic acceptance failed: "+failures.join(","));
+         console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=PASS; CALL_AUDIO_SENT=0");
+       }
+     }finally{baseline?.fill(0);f.close();}
    });
  }
