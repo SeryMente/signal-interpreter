@@ -12,20 +12,16 @@
     telemetryHeartbeatSeconds: 30,
     soundEnabled: true,
     volume: 0.8,
-    transcriptionAvailable: true,
-    transcriptionEnabled: true,
-    groqModel: "whisper-large-v3-turbo",
+    transcriptionAvailable: false,
+    transcriptionEnabled: false,
     opiRatePerMinute: 0.20,
     vriRatePerMinute: 0.25,
     currency: "USD",
     billingRule: "pro_rata_by_second_assumed",
     overlayEnabled: true,
     overlaysGlobalEnabled: true,
+    quickAutoAnswerWidgetEnabled: true,
     overlayCompact: true,
-    liveCaptionOverlayEnabled: true,
-    liveCaptionOverlayScope: "source-only",
-    liveCaptionInterpreterEnabled: false,
-    liveCaptionBilingualTabEnabled: false,
     usdMxnRate: null,
     exchangeRateDate: null,
     exchangeRateUpdatedAt: null
@@ -44,12 +40,14 @@
     $("status").textContent = text;
     $("status").style.color = error ? "#ff8b8b" : "#76d7a5";
   }
-  function save(patch) {
-    config = Object.assign({}, config, patch);
-    chrome.storage.local.set({ effectifConfig: config }, function () {
-      render();
-      status("Configuración guardada");
-    });
+  async function save(patch) {
+    try {
+      var result = await chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_CONFIG_PATCH", patch: patch });
+      if (!result || !result.ok) throw new Error("preference-write-failed");
+      var stored = await chrome.storage.local.get(["effectifConfig"]);
+      config = Object.assign({}, config, stored.effectifConfig || {});
+      render(); status("Configuración guardada");
+    } catch (_) { status("No se pudo guardar la configuración", true); render(); }
   }
   function localDay(value) {
     var date = value ? new Date(value) : new Date();
@@ -139,7 +137,7 @@
   }
 
   function render() {
-    $("enabled").checked = presenceState.armed === true;
+    $("enabled").checked = presenceState.armed === true && config.autoAnswerEnabled === true;
     $("presenceIdleSeconds").value = String(config.presenceIdleSeconds || "");
     var presenceReason = String(presenceState.reason || "confirmation-required");
     var presenceReasonLabels = {
@@ -164,19 +162,15 @@
     $("telemetryMaxEvents").value = String(config.telemetryMaxEvents || 250000);
     $("telemetryHeartbeatSeconds").value = String(config.telemetryHeartbeatSeconds || 30);
     $("overlayEnabled").checked = !!config.overlayEnabled;
-    if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").checked = config.overlaysGlobalEnabled !== false;
-    if ($("captionOverlayEnabled")) $("captionOverlayEnabled").checked = config.liveCaptionOverlayEnabled !== false;
-    if ($("captionOverlayScope")) $("captionOverlayScope").value = config.liveCaptionOverlayScope === "all-tabs" ? "all-tabs" : "source-only";
-    if ($("captionInterpreterEnabled")) { $("captionInterpreterEnabled").checked = false; $("captionInterpreterEnabled").disabled = true; }
-    if ($("captionBilingualTabEnabled")) { $("captionBilingualTabEnabled").checked = false; $("captionBilingualTabEnabled").disabled = true; }
+    if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").checked = config.overlaysGlobalEnabled !== false && config.quickAutoAnswerWidgetEnabled !== false && config.overlayEnabled !== false;
+    if ($("quickAutoAnswerWidgetEnabled")) $("quickAutoAnswerWidgetEnabled").checked = config.quickAutoAnswerWidgetEnabled !== false;
+    if ($("transcriptionStatus")) $("transcriptionStatus").textContent = "Desactivada temporalmente";
     $("volume").value = String(config.volume);
     $("volumeValue").textContent = Math.round(config.volume * 100) + "%";
-    $("groqModel").value = config.groqModel || "whisper-large-v3-turbo";
     var loginUsernameInput = $("cloudInterpreterUsername");
     if (loginUsernameInput && document.activeElement !== loginUsernameInput) {
       loginUsernameInput.value = cloudInterpreterLoginUsername;
     }
-    $("groqStatus").textContent = "Live Caption nativo · sin captura de audio";
     if ($("telemetryVersion")) $("telemetryVersion").textContent = BUILD_LABEL;
     $("sessionTimer").textContent = duration(state.sessionStartedAt);
     $("onlineTimer").textContent = duration(state.onlineStartedAt);
@@ -282,27 +276,10 @@
     }catch(error){ status("MIC ERR · permanece silenciado",true); }
     finally{ button.disabled=false; renderMicrophone(); }
   });
-  if ($("captionInterpreterEnabled")) $("captionInterpreterEnabled").addEventListener("change", function () {
-    save({ liveCaptionInterpreterEnabled: false });
-  });
-  if ($("captionBilingualTabEnabled")) $("captionBilingualTabEnabled").addEventListener("change", function () {
-    save({ liveCaptionBilingualTabEnabled: false });
-  });
 
-  var youtubeCaptionCaptureButton = $("youtubeCaptionCapture");
-  var youtubeCaptionCaptureHelp = $("youtubeCaptionCaptureHelp");
-  var youtubeCaptionCapturePending = false;
-  function refreshYoutubeCaptionCaptureButton() {
-    if (youtubeCaptionCaptureButton) youtubeCaptionCaptureButton.hidden = true;
-    if (youtubeCaptionCaptureHelp) youtubeCaptionCaptureHelp.hidden = true;
-  }
-
-  refreshYoutubeCaptionCaptureButton();
-  if($("openLab"))$("openLab").onclick=function(){chrome.tabs.create({url:chrome.runtime.getURL("extension/ui/lab.html")});};
 
   var openTranscript=$("openTranscript");
   if(openTranscript)openTranscript.addEventListener("click",function(){chrome.tabs.query({active:true,currentWindow:true}).then(function(tabs){var tab=tabs&&tabs[0];if(!tab)throw new Error("No hay pestaña activa.");return chrome.runtime.sendMessage({type:"OPEN_SIGNAL_LIVE_WINDOW",tabId:tab.id,sourceUrl:tab.url||"",sourceTitle:tab.title||""});}).catch(function(){status("No se pudo abrir el historial",true);});});
-  $("groqModel").addEventListener("change",function(){save({groqModel:this.value});});
   var loginUsernameInput = $("cloudInterpreterUsername");
   if (loginUsernameInput) loginUsernameInput.addEventListener("change", function () {
     cloudInterpreterLoginUsername = String(this.value || "").trim() || DEFAULT_CLOUD_INTERPRETER_LOGIN_USERNAME;
@@ -320,18 +297,29 @@
       var result = await chrome.runtime.sendMessage({ type: enabled ? "SIGNAL_PRESENCE_ARM" : "SIGNAL_PRESENCE_PAUSE", idleSeconds: seconds });
       if (!result || !result.ok) { status("Elige un límite y confirma con el equipo activo. No se habilitó el contestador.", true); return; }
       presenceState = result.state;
-      save({ autoAnswerEnabled: enabled, presenceIdleSeconds: seconds });
+      var stored = await chrome.storage.local.get(["effectifConfig"]);
+      config = Object.assign({}, config, stored.effectifConfig || {});
+      status(enabled && presenceState.armed === true && config.autoAnswerEnabled === true ? "Auto-Answer activo" : "Auto-Answer pausado");
     } catch (_) { presenceState = { armed: false }; status("No se verificó presencia; automático bloqueado", true); }
     finally { this.disabled = false; render(); }
   });
   $("presenceIdleSeconds").addEventListener("change", async function () {
-    await chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_PAUSE" });
-    presenceState = { armed: false };
-    save({ autoAnswerEnabled: false, presenceIdleSeconds: Number(this.value) || null });
+    try {
+      var result = await chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_IDLE_SET", idleSeconds: Number(this.value) });
+      if (!result || !result.ok) throw new Error("idle-policy-write-failed");
+      presenceState = result.state || { armed: false };
+      var stored = await chrome.storage.local.get(["effectifConfig"]);
+      config = Object.assign({}, config, stored.effectifConfig || {});
+      status(result.confirmationRequired ? "Nuevo límite: confirma Auto-Answer antes de tomar llamadas" : "Límite sin cambios", result.confirmationRequired === true);
+    } catch (_) { status("No se pudo cambiar el límite", true); }
+    finally { render(); }
   });
   chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_STATUS" }).then(function (result) { presenceState = result && result.state || { armed: false }; render(); }).catch(function () {});
   chrome.storage.onChanged.addListener(function (changes, area) {
-    if (area === "local" && changes.signalPresenceGuard) { presenceState = changes.signalPresenceGuard.newValue || { armed: false }; render(); }
+    if (area !== "local") return;
+    if (changes.effectifConfig) config = Object.assign({}, config, changes.effectifConfig.newValue || {});
+    if (changes.signalPresenceGuard) presenceState = changes.signalPresenceGuard.newValue || { armed: false };
+    if (changes.effectifConfig || changes.signalPresenceGuard) render();
   });
   $("observation").addEventListener("change", function () { save({ observationEnabled: this.checked }); });
   $("networkTelemetryEnabled").addEventListener("change", function () { save({ networkTelemetryEnabled: this.checked }); });
@@ -341,9 +329,11 @@
   $("telemetryMaxEvents").addEventListener("change", function () { save({ telemetryMaxEvents: Math.max(1000, Math.min(1000000, Number(this.value) || 250000)) }); });
   $("telemetryHeartbeatSeconds").addEventListener("change", function () { save({ telemetryHeartbeatSeconds: Math.max(10, Math.min(300, Number(this.value) || 30)) }); });
   $("overlayEnabled").addEventListener("change", function () { save({ overlayEnabled: this.checked }); });
-  if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").addEventListener("change", function () { save({ overlaysGlobalEnabled: this.checked }); });
-  if ($("captionOverlayEnabled")) $("captionOverlayEnabled").addEventListener("change", function () { save({ liveCaptionOverlayEnabled: this.checked }); });
-  if ($("captionOverlayScope")) $("captionOverlayScope").addEventListener("change", function () { save({ liveCaptionOverlayScope: this.value === "all-tabs" ? "all-tabs" : "source-only" }); });
+  if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").addEventListener("change", function () {
+    if (this.checked) save({ overlaysGlobalEnabled: true, quickAutoAnswerWidgetEnabled: true, overlayEnabled: true });
+    else save({ overlaysGlobalEnabled: false });
+  });
+  if ($("quickAutoAnswerWidgetEnabled")) $("quickAutoAnswerWidgetEnabled").addEventListener("change", function () { save({ quickAutoAnswerWidgetEnabled: this.checked }); });
   $("volume").addEventListener("input", function () {
     config.volume = Number(this.value);
     $("volumeValue").textContent = Math.round(config.volume * 100) + "%";
@@ -514,11 +504,11 @@
       var stored=await new Promise(function(resolve){chrome.storage.local.get(["signalObservationSyncState"],resolve);});
       var syncState=stored.signalObservationSyncState||{};
       var history=info.publishHistory||{};
-       relayMomentState.automatic=history.lastAutomaticPublishAt||syncState.lastAutomaticPublishAt||null;
-       relayMomentState.manual=history.lastManualPublishAt||syncState.lastManualPublishAt||null;
+       relayMomentState.automatic=history.lastAutomaticPublishAt||(syncState.destination==='google-drive'?syncState.lastAutomaticPublishAt:null)||null;
+       relayMomentState.manual=history.lastManualPublishAt||(syncState.destination==='google-drive'?syncState.lastManualPublishAt:null)||null;
        relayMomentState.model=info.modelContextAccess&&info.modelContextAccess.accessedAt||null;
-       if($("githubSyncStatus")) $("githubSyncStatus").textContent=info.reachable ? "Relay operativo" : "Relay no disponible";
-       if($("githubAuthInfo")) $("githubAuthInfo").textContent=info.reachable ? "Chrome → Vercel → GitHub Actions · "+info.repository : String(info.error||"No se pudo contactar al relay");
+       if($("githubSyncStatus")) $("githubSyncStatus").textContent=info.observationError ? "Drive: sincronización pendiente" : (info.reachable ? "Drive: última escritura verificada" : (info.connected ? "Drive vinculado" : "Drive sin vincular"));
+       if($("githubAuthInfo")) $("githubAuthInfo").textContent=info.connected ? "Google Drive vinculado" : String(info.error||"Google Drive sin vincular");
        renderRelayMomentLabels();
       if($("lastModelContextAccess")) $("lastModelContextAccess").textContent=formatMoment(info.modelContextAccess&&info.modelContextAccess.accessedAt,"No registrado");
     } catch(error) {
@@ -534,7 +524,7 @@
     var button=this; button.disabled=true; status("Publicando observabilidad pendiente…");
     try{
       var response=await new Promise(function(resolve){ chrome.runtime.sendMessage({type:"SIGNAL_OBSERVATION_SYNC_NOW"},function(result){ if(chrome.runtime.lastError) resolve({ok:false,error:chrome.runtime.lastError.message}); else resolve(result||{ok:false,error:"Sin respuesta del worker"}); }); });
-      if(response&&response.ok) status("Observabilidad aceptada · "+Number(response.summary&&response.summary.eventsTotal||0)+" eventos");
+      if(response&&response.ok) status(response.skipped==="clean"?"Observabilidad al día":response.skipped?"Sincronización diferida: "+response.skipped:"Observabilidad aceptada · "+Number(response.summary&&response.summary.eventsTotal||0)+" eventos");
       else status("No se pudo publicar: "+String(response&&response.error||"relay no disponible"),true);
     }catch(error){status("No se pudo publicar: "+String(error),true);}
     finally{button.disabled=false; await renderRelayStatus();}
@@ -584,7 +574,6 @@
   try {
     chrome.runtime.sendMessage({type:"RECONCILE_PLATFORM_TELEMETRY",trigger:"popup-open"}, function(){ loadPopupState(); });
   } catch (_) { loadPopupState(); }
-  chrome.runtime.sendMessage({type:"SIGNAL_CAPTION_RETRY_ACTIVE_CALL"}).catch(function(){});
   setTimeout(loadPopupState, 750);
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local") return;
@@ -592,7 +581,7 @@
     if (changes.cloudInterpreterLoginUsername) cloudInterpreterLoginUsername = String(changes.cloudInterpreterLoginUsername.newValue || "").trim() || DEFAULT_CLOUD_INTERPRETER_LOGIN_USERNAME;
     if (changes.effectifState) state = changes.effectifState.newValue || {};
     if (changes.effectifPlatformMirror) mirror = changes.effectifPlatformMirror.newValue || {};
-    if (changes.signalObservationSyncState) renderRelayStatus();
+    if (changes.signalObservationSyncState || changes.siDriveDeveloperBindingV1 || changes.siDriveLastObservationV1) renderRelayStatus();
     if (changes.effectifLastEvent && changes.effectifLastEvent.newValue) {
       var last = changes.effectifLastEvent.newValue;
       $("last").textContent = new Date(last.timestamp).toLocaleTimeString() + " â€” " + last.action;
