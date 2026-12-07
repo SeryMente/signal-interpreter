@@ -3,6 +3,19 @@
 import { PROFILE, validateWav } from "../../extension/tra-opi/engine.mjs";
 import { windowMetadata, readBounded } from "../../extension/tra-opi/relay-client.mjs";
 const error=(code,retryAfterMs)=>Object.assign(new Error(code),{code,retryAfterMs});
+// R30: the identical EN waveform recovered negation when moved 350 ms
+// from the start. Add provider-only silence; never discard captured samples,
+// delay capture, change the logical window, or modify the authorized WAV.
+export const PROVIDER_LEAD_MS=350;
+const LEAD_BYTES=PROFILE.sampleRate*2*PROVIDER_LEAD_MS/1000;
+const PROVIDER_WINDOW_MS=PROFILE.windowMs+PROVIDER_LEAD_MS;
+function providerWav(wav){
+  const header=wav.slice(0,44),v=new DataView(header);
+  v.setUint32(4,wav.byteLength+LEAD_BYTES-8,true);
+  v.setUint32(40,wav.byteLength-44+LEAD_BYTES,true);
+  // Blob takes its own snapshot; do not create an additional full PCM buffer.
+  return new Blob([header,new Uint8Array(LEAD_BYTES),new Uint8Array(wav,44)],{type:"audio/wav"});
+}
 function cancelBody(body){try{if(body&&!body.locked)void body.cancel().catch(()=>{});}catch{}}
 // A trusted server authorization must attest the exact current binding, not
 // merely return a generic approval boolean. Expiry is checked on every use.
@@ -30,7 +43,7 @@ export function createGroqTransport({getCredential,authorize,fetchImpl=globalThi
     // The policy may have changed while obtaining the secret.
     await check();
     const form=new FormData();
-    form.set("file",new Blob([w.wav],{type:"audio/wav"}),"window.wav");
+    form.set("file",providerWav(w.wav),"window.wav");
     form.set("model",PROFILE.model);form.set("temperature","0");form.set("response_format","verbose_json");form.append("timestamp_granularities[]","segment");
     // Match the literal, automatic-language Dialogo profile: no prompt, no translation.
     let response;
@@ -50,10 +63,13 @@ export function createGroqTransport({getCredential,authorize,fetchImpl=globalThi
     if(!data||!Array.isArray(data.segments)||typeof data.text!=="string"||data.model&&data.model!==PROFILE.model)throw error("provider-response");
     const segments=[];
     for(const s of data.segments){
-      if(typeof s?.text!=="string"||!Number.isFinite(s.start)||!Number.isFinite(s.end)||s.start<0||s.end<=s.start||s.end>6.5)throw error("provider-response");
+      if(typeof s?.text!=="string"||!Number.isFinite(s.start)||!Number.isFinite(s.end)||s.start<0||s.end<=s.start||s.end>PROVIDER_WINDOW_MS/1000)throw error("provider-response");
       const text=s.text.trim();if(!text)continue;
-      const startMs=w.startMs+Math.round(s.start*1000),endMs=Math.min(w.endMs,w.startMs+Math.round(s.end*1000));
-      // A provider segment starting solely in padding is never silently treated as speech.
+      // Convert provider time back to the original authorized capture timeline.
+      // A segment spanning the prefix is clipped to capture start; text wholly
+      // inside either padding region is invalid, not invented at a boundary.
+      const startMs=w.startMs+Math.max(0,Math.round(s.start*1000)-PROVIDER_LEAD_MS);
+      const endMs=Math.min(w.endMs,w.startMs+Math.round(s.end*1000)-PROVIDER_LEAD_MS);
       if(startMs>=w.endMs||endMs<=startMs)throw error("provider-response");
       segments.push({startMs,endMs,text,language:typeof data.language==="string"?data.language:"unknown"});
     }

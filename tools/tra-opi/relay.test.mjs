@@ -4,12 +4,13 @@ import {createOpiSession,PROFILE,ROLE} from "../../extension/tra-opi/engine.mjs"
 import {createRelayClient,createRelayPreflight,sameStart,WAV_BYTES,readBounded} from "../../extension/tra-opi/relay-client.mjs";
 import {createOpiGrantAuthority} from "./grant-authority.mjs";
 import {randomBytes} from "node:crypto";
-import {createGroqTransport} from "./groq-transport.mjs";
+import {createGroqTransport,PROVIDER_LEAD_MS} from "./groq-transport.mjs";
 import {startAuthorizedOpiCapture} from "../../extension/tra-opi/capture.mjs";
 import {createOpiRelayHandler} from "./relay-handler.mjs";
 const origin="chrome-extension://ldpbjhobnfgmhdoehehdmnbhhjckebmj", endpoint="https://relay.invalid/opi";
 const token="synthetic_session_token_only",binding={sessionId:"test-session",callId:"test-call",tabId:9,explicitStart:true};
 const permit={captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,zeroDataRetention:true,quotaConfirmed:true};
+const PROVIDER_BYTES=WAV_BYTES+11200;
 function window(source="remote",extra={}){
  const wav=new ArrayBuffer(WAV_BYTES),v=new DataView(wav),tag=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
  tag(0,"RIFF");v.setUint32(4,WAV_BYTES-8,true);tag(8,"WAVE");tag(12,"fmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);tag(36,"data");v.setUint32(40,WAV_BYTES-44,true);
@@ -20,7 +21,7 @@ function pair(options={}){
  const handler=createOpiRelayHandler({allowedOrigin:origin,
    authorizeSession:async({token:t,binding:b})=>{permitReads++;return valid&&t===token&&b.sessionId===binding.sessionId&&b.callId===binding.callId&&b.tabId===binding.tabId&&["mic","remote"].includes(b.source)?{...permit,binding:{...b,...options.bindingOverride},expiresAt:Date.now()+(options.expired?-1:60000),...options.permitOverride}:null;},
    getCredential:async()=>{secretReads++;if(options.revokeOnKey)valid=false;return options.missingKey?null:"mock_provider_secret";},
-   fetchImpl:async(url,init)=>{requests++;if(options.revokeOnResponse)valid=false;assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");assert.equal(init.headers.Authorization,"Bearer mock_provider_secret");assert.equal(init.body.get("model"),PROFILE.model);assert.equal(init.body.get("file").size,WAV_BYTES);return new Response(JSON.stringify({text:"No, 5 mg.",language:"en",segments:[{start:0,end:.4,text:"No, 5 mg."}]}));}
+   fetchImpl:async(url,init)=>{requests++;if(options.revokeOnResponse)valid=false;assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");assert.equal(init.headers.Authorization,"Bearer mock_provider_secret");assert.equal(init.body.get("model"),PROFILE.model);assert.equal(init.body.get("file").size,PROVIDER_BYTES);return new Response(JSON.stringify({text:"No, 5 mg.",language:"en",segments:[{start:.35,end:.75,text:"No, 5 mg."}]}));}
  });
  const client=createRelayClient({endpoint,getSessionToken:async()=>options.token??token,fetchImpl:async(url,init)=>{
    assert.equal(url,endpoint);assert.notEqual(init.headers.Authorization,"Bearer mock_provider_secret");
@@ -179,6 +180,48 @@ test("abort cancels a stalled response and wipes received bytes",async()=>{
  await assert.rejects(()=>pending,e=>e.code==="cancelled");
  assert.ok(chunk.every(v=>v===0));assert.equal(cancelled,true);
 });
+test("provider-only 350 ms prefix preserves every PCM sample and original binding/timeline",async()=>{
+ const w=window("remote",{startMs:6000,endMs:12500,sequence:2});
+ const original=new Uint8Array(w.wav);
+ // Include both boundary samples and a deterministic nonzero tail: dropping
+ // any tail to fit the old provider duration must fail this regression.
+ for(let i=44;i<original.length;i++)original[i]=(i%251)+1;
+ const before=original.slice(),bindings=[];
+ const send=createGroqTransport({authorize:async b=>{bindings.push({...b});return {...permit,binding:b,expiresAt:Date.now()+60000};},
+   getCredential:async()=>"fixture-key",fetchImpl:async(_url,init)=>{
+     const file=init.body.get("file"),bytes=new Uint8Array(await file.arrayBuffer()),v=new DataView(bytes.buffer);
+     try{
+       assert.equal(PROVIDER_LEAD_MS,350);
+       assert.equal(bytes.byteLength,PROVIDER_BYTES);
+       assert.equal(v.getUint32(4,true),PROVIDER_BYTES-8);
+       assert.equal(v.getUint32(40,true),PROVIDER_BYTES-44);
+       assert.deepEqual(bytes.subarray(8,40),before.subarray(8,40));
+       assert.ok(bytes.subarray(44,44+11200).every(b=>b===0));
+       assert.deepEqual(bytes.subarray(44+11200),before.subarray(44));
+       assert.deepEqual(original,before);
+       return new Response(JSON.stringify({text:"No. Five milligrams.",language:"en",segments:[
+         {start:.2,end:.75,text:"No."},{start:.85,end:6.85,text:"Five milligrams."}]}));
+     }finally{bytes.fill(0);}
+   }});
+ try{
+   const result=await send(w);
+   assert.deepEqual(result.segments.map(s=>[s.startMs,s.endMs,s.text]),[[6000,6400,"No."],[6500,12500,"Five milligrams."]]);
+   assert.ok(bindings.length>=3);
+   for(const b of bindings)assert.deepEqual(b,{sessionId:w.sessionId,callId:w.callId,tabId:w.tabId,source:w.source,sequence:2,startMs:6000,endMs:12500});
+   assert.deepEqual(original,before);
+ }finally{before.fill(0);original.fill(0);}
+});
+test("provider timestamp mapping rejects text wholly in padding or beyond the extended WAV",async()=>{
+ const w=window("remote",{startMs:1000,endMs:2000});
+ for(const segment of [{start:0,end:.35},{start:1.35,end:1.8},{start:1,end:6.851}]){
+   const send=createGroqTransport({authorize:async b=>({...permit,binding:b,expiresAt:Date.now()+60000}),getCredential:async()=>"fixture-key",
+     fetchImpl:async()=>new Response(JSON.stringify({text:"No.",language:"en",segments:[{...segment,text:"No."}]}))});
+   await assert.rejects(()=>send(w),e=>e.code==="provider-response");
+ }
+ const send=createGroqTransport({authorize:async b=>({...permit,binding:b,expiresAt:Date.now()+60000}),getCredential:async()=>"fixture-key",
+   fetchImpl:async()=>new Response(JSON.stringify({text:"No.",language:"en",segments:[{start:.95,end:1.5,text:"No."}]}))});
+ assert.deepEqual((await send(w)).segments.map(s=>[s.startMs,s.endMs]),[[1600,2000]]);
+});
 test("server Groq transport cancels stalled provider response after request abort",async()=>{
  const chunk=new TextEncoder().encode('{"text":"fixture');
  const controller=new AbortController();let cancelled=false,entered;
@@ -250,9 +293,9 @@ async function signedAcceptanceFixture(fetchProvider,getCredential){
 }
 test("signed synthetic provider acceptance preserves distinct verified remote roles and exact allowance",async()=>{
  const f=await signedAcceptanceFixture(async(_url,init,n)=>{
-   assert.equal(init.body.get("file").size,WAV_BYTES);
+   assert.equal(init.body.get("file").size,PROVIDER_BYTES);
    const text=n===1?"No, 5 mg.":"No, cinco miligramos.";
-   return new Response(JSON.stringify({text,language:n===1?"en":"es",segments:[{start:0,end:.4,text}]}));
+   return new Response(JSON.stringify({text,language:n===1?"en":"es",segments:[{start:.35,end:.75,text}]}));
  },async()=>"fixture-key");
  try{
    for(let i=0;i<2;i++){const w=f.packet(i);try{assert.equal((await f.session.enqueue(w)).ok,true);}finally{new Uint8Array(w.wav).fill(0);}}
@@ -298,52 +341,12 @@ test("synthetic content diagnostics preserve meaning across whitespace and separ
   }
 });
 
-// A focused test-only comparison uses exactly the same English waveform.
-// Shift it inside the already padded fixed PCM window, never truncate speech.
-function shiftSyntheticPcm(pcm,leadingMs){
-  assert.ok(pcm instanceof Uint8Array&&pcm.byteLength===WAV_BYTES-44,"fixed PCM length");
-  assert.ok(Number.isInteger(leadingMs)&&leadingMs>=0&&leadingMs<=500,"bounded synthetic shift");
-  const offset=leadingMs*32; // 16 kHz, mono, signed 16-bit PCM
-  assert.ok(offset===0||pcm.subarray(pcm.length-offset).every(b=>b===0),"synthetic shift would truncate nonzero audio");
-  const shifted=new Uint8Array(pcm.length);
-  shifted.set(pcm.subarray(0,pcm.length-offset),offset);
-  return shifted;
-}
+// Report input bounds without recording the audio or recognized text.
 function syntheticPcmBounds(pcm){
   let first=null,last=null;
   for(let i=0;i<pcm.length;i+=2)if(pcm[i]!==0||pcm[i+1]!==0){if(first===null)first=i/2;last=i/2;}
   return {firstNonzeroFrame:first,lastNonzeroFrame:last};
 }
-test("onset diagnostic preserves every nonzero PCM sample and rejects truncation",()=>{
-  const src=new Uint8Array(WAV_BYTES-44);
-  src.set([1,2,3,4,5,6],64);
-  const shifted=shiftSyntheticPcm(src,350),offset=350*32;
-  assert.equal(shifted.byteLength,src.byteLength);
-  assert.ok(shifted.subarray(0,offset).every(b=>b===0));
-  assert.deepEqual(shifted.subarray(offset),src.subarray(0,src.length-offset));
-  assert.deepEqual(syntheticPcmBounds(shifted),{firstNonzeroFrame:32+5600,lastNonzeroFrame:34+5600});
-  assert.deepEqual(syntheticPcmBounds(src),{firstNonzeroFrame:32,lastNonzeroFrame:34});
-  assert.deepEqual(shiftSyntheticPcm(src,0),src);
-  src[src.length-1]=1;
-  assert.throws(()=>shiftSyntheticPcm(src,350),/truncate nonzero audio/);
-  src.fill(0);shifted.fill(0);
-});
-function selectSyntheticFixtures(mode){
-  if(mode==="acceptance")return syntheticFixtures.map((f,i)=>({...f,label:i===0?"EN":"ES",leadingMs:0}));
-  if(mode==="en-onset-diagnostic")return [0,350].map(leadingMs=>({...syntheticFixtures[0],label:leadingMs?"EN_LEAD_350":"EN_BASELINE",leadingMs}));
-  throw Error("unrecognized synthetic test mode");
-}
-test("focused onset mode does not replace the bilingual acceptance plan",()=>{
-  const normal=selectSyntheticFixtures("acceptance"),pair=selectSyntheticFixtures("en-onset-diagnostic");
-  assert.deepEqual(normal.map(f=>f.label),["EN","ES"]);
-  assert.deepEqual(pair.map(f=>f.label),["EN_BASELINE","EN_LEAD_350"]);
-  assert.equal(pair[0].phrase,pair[1].phrase);
-  assert.equal(pair[0].voice,pair[1].voice);
-  assert.equal(pair[0].meaning,pair[1].meaning);
-  assert.deepEqual(pair.map(f=>f.leadingMs),[0,350]);
-  assert.throws(()=>selectSyntheticFixtures("other"));
-});
-
  // This branch is never registered by the ordinary synthetic suite. It is
  // activated only in the existing provider job after exact-SHA approval.
  // No call recording, microphone, user speech, persistent file, or extra service.
@@ -356,9 +359,7 @@ test("focused onset mode does not replace the bilingual acceptance plan",()=>{
      const {execFileSync}=await import("node:child_process");
      const f=await signedAcceptanceFixture((url,init)=>globalThis.fetch(url,init),async()=>key);
      const failures=[];
-     const mode=process.env.TRA_GROQ_FIXTURE_MODE??"acceptance";
-     const fixtures=selectSyntheticFixtures(mode);
-     let baseline;
+     const fixtures=syntheticFixtures.map((f,i)=>({...f,label:i===0?"EN":"ES"}));
      const synthesize=fixture=>{
        let speech,pcm;
        try{
@@ -370,17 +371,11 @@ test("focused onset mode does not replace the bilingual acceptance plan",()=>{
        }catch(e){pcm?.fill(0);throw e;}finally{speech?.fill(0);}
      };
      try{
-       if(mode==="en-onset-diagnostic"){
-         console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=NOT_RUN_EN_ONSET_DIAGNOSTIC");
-         baseline=synthesize(fixtures[0]);
-         // Preflight the shifted input before consuming either authorized request.
-         shiftSyntheticPcm(baseline,350).fill(0);
-       }
        for(let i=0;i<fixtures.length;i++){
          const fixture=fixtures[i],w=f.packet(i);
          let pcm;
          try{
-           pcm=baseline?shiftSyntheticPcm(baseline,fixture.leadingMs):synthesize(fixture);
+           pcm=synthesize(fixture);
            new Uint8Array(w.wav,44).set(pcm);
            const start=performance.now(),result=await f.session.enqueue(w);
            const elapsed=Math.round(performance.now()-start);
@@ -392,7 +387,7 @@ test("focused onset mode does not replace the bilingual acceptance plan",()=>{
            const languageAccepted=rows.length>0&&rows.every(r=>fixture.language.test(r.language));
            const roleAccepted=rows.length>0&&rows.every(r=>r.role===f.expected[i].role);
            const engineCodes=["timeout","cancelled","provider-response","provider-rate-limit","provider-unavailable","provider-rejected","capture-permission","identity-lost","invalid-window","speaker-attribution","backlog","sequence-gap","transport-error"];
-           console.log("TRA_GROQ_SYNTHETIC_DIAGNOSTIC="+JSON.stringify({window:fixture.label,mode,leadingMs:fixture.leadingMs,pcmBounds:syntheticPcmBounds(pcm),providerAttempts:f.providerCalls(),providerHttpStatuses:f.providerStatuses(),engineCode:result.ok===true?"ok":engineCodes.includes(result.code)?result.code:"unknown",rows:rows.length,criticalContent:accepted,criticalChecks:critical,language:languageAccepted,role:roleAccepted,elapsedMs:elapsed}));
+           console.log("TRA_GROQ_SYNTHETIC_DIAGNOSTIC="+JSON.stringify({window:fixture.label,mode:"acceptance",providerLeadMs:PROVIDER_LEAD_MS,inputPcmBounds:syntheticPcmBounds(pcm),providerAttempts:f.providerCalls(),providerHttpStatuses:f.providerStatuses(),engineCode:result.ok===true?"ok":engineCodes.includes(result.code)?result.code:"unknown",rows:rows.length,criticalContent:accepted,criticalChecks:critical,language:languageAccepted,role:roleAccepted,elapsedMs:elapsed}));
            // Do not spend another window if the transport/authority failed.
            // A successful provider/engine response with a fidelity mismatch may
            // still be followed by the one independently approved other-language
@@ -405,13 +400,8 @@ test("focused onset mode does not replace the bilingual acceptance plan",()=>{
          }
        }
        assert.equal(f.providerCalls(),2);
-       if(mode==="en-onset-diagnostic"){
-         console.log("TRA_GROQ_ONSET_DIAGNOSTIC=COMPLETE; failed_cases="+(failures.join(",")||"NONE")+"; CALL_AUDIO_SENT=0");
-         assert.equal(failures.length,0,"synthetic onset diagnostic failed: "+failures.join(","));
-       }else{
-         assert.equal(failures.length,0,"synthetic acceptance failed: "+failures.join(","));
-         console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=PASS; CALL_AUDIO_SENT=0");
-       }
-     }finally{baseline?.fill(0);f.close();}
+       assert.equal(failures.length,0,"synthetic acceptance failed: "+failures.join(","));
+       console.log("TRA_GROQ_SYNTHETIC_ACCEPTANCE=PASS; CALL_AUDIO_SENT=0");
+     }finally{f.close();}
    });
  }
