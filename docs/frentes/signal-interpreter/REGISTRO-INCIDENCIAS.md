@@ -217,3 +217,14 @@ Ninguna incidencia P0 puede declararse cerrada por ausencia de eventos, por tene
 
 La protección administrativa estricta de `main` permanece desactivada hasta superar esa compuerta. No se concede bypass a `1interprete1` ni a `github-actions[bot]`. El Release permanente `v0.10.53` no forma parte del cambio.
 
+
+
+## Verificación RDC de fila4 — 2026-12-02
+
+El operador informó que esta candidata contestó llamadas correctamente. Auditoría de archivos realizada por RDC, sin operar la GUI de Chrome ni reiniciar procesos: manifest 0.10.54; 53 archivos locales copiados y cotejados mediante SHA-256. Los cinco archivos de identidad contienen únicamente 0.10.54. Inventario: 52 entradas, cero discrepancias. Sintaxis: 25/25 JavaScript. Pruebas disponibles: 7/8 correctas; verify-release-package.mjs falla en línea 116 porque falta tools/microphone-global-toggle-test.mjs en el paquete local. Esta aceptación de uso del operador no equivale a seis checks de CI aprobados.
+
+El widget cubre /profile y sus subrutas appointments/statistics, con selector idle 1/3/5/10 minutos, ocultación y supresión durante llamada. /logs está excluido; no existe local-version-watcher.js. No se encontró registro de carga de Signal Interpreter en los archivos de preferencias de Chrome consultados; la versión actualmente cargada no está verificada.
+
+Mic Guard local es idéntico a main. El paquete local desactiva transcripción y omite Live Caption/native; esta sincronización conserva intactos extension/live-caption-* y bridge/windows-uia/ del repositorio. El verificador de la candidata exige ausencia de esos componentes y del workflow native-caption-host.yml: hay incompatibilidad pendiente entre el paquete local y el contrato de CI vigente, que requiere compile-and-protocol-smoke-test. No se modifica ni se elimina esa protección para obtener verde.
+
+Estado de entrega: candidata preservada para revisión; merge y Release bloqueados hasta success en scope-guard, version-consistency, package, package-integrity, audit y compile-and-protocol-smoke-test. No se declara nueva versión estable. v0.10.53 permanece como fallback histórico. Pendientes: resolver integridad/completitud del paquete y compatibilidad de CI, autorrecarga local ausente, alcance /logs no implementado, comprobar hot grant/notificaciones en la implementación concreta y carga de Chrome por el operador. INC-002/INC-006/INC-007 y Groq dual P1 no se consideran cerrados por esta subida.
