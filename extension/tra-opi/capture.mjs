@@ -19,6 +19,8 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   const session=createOpiSession({binding,sources:input.map(({track,...s})=>s),getPolicy:read,send,onChange:s=>{if(s.state==="stopped")cleanup();onChange?.(s);}});
   let ctx=null,unsub=null,watch=null,closed=false,started=false,finishing=false,finishPromise=null,startStage="track-listeners",attachFailed=false;
   const trackEnded=()=>stop("identity-lost");
+  const silentSink=()=>{try{return ctx?.sinkId?.type==="none";}catch{return false;}};
+  const sinkChanged=()=>{if(!silentSink())stop("capture-permission");};
   const startupDeadline=Math.max(1,Math.min(10000,Number(startupTimeoutMs)||5000));
   async function boundedStart(promise){
     let timer;
@@ -41,7 +43,7 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     if(watch!==null)clearInterval(watch);
     try{unsub?.();}catch{}
     for(const s of input){s.track.removeEventListener("ended",trackEnded);detach(s.id);}
-    if(ctx)try{Promise.resolve(ctx.close()).catch(()=>{});}catch{}
+    if(ctx){try{ctx.removeEventListener?.("sinkchange",sinkChanged);}catch{}try{Promise.resolve(ctx.close()).catch(()=>{});}catch{}}
   }
   function stop(reason="cancelled"){session.stop(reason);cleanup();}
   function attach(s){
@@ -65,6 +67,7 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
   }
   function refresh(){
     if(closed)return false;
+    if(ctx&&!silentSink()){stop("capture-permission");return false;}
     let p;try{p=read();}catch{p=null;}
     if(!p||!session.check()){stop("identity-lost");return false;}
     if(!started)return true;
@@ -105,6 +108,9 @@ export async function startOpiCapture({binding,sources,getPolicy,subscribePolicy
     // Chrome >=116: an independent silent sink has a render clock even without a physical output device.
     // The zero-gain barrier remains in place and no call track or output is modified.
     startStage="audio-context";ctx=new AudioContextImpl({sampleRate:16000,latencyHint:"interactive",sinkId:{type:"none"}});
+    // A constructor request is not proof: refuse a physical/default sink before attaching any track.
+    if(!silentSink())throw Error("silent sink unavailable");
+    ctx.addEventListener?.("sinkchange",sinkChanged);
     if(ctx.sampleRate!==16000)throw Error("16 kHz unavailable");
     startStage="worklet-module";await boundedStart(ctx.audioWorklet.addModule(workletUrl));if(!refresh())throw Error("capture revoked");
     startStage="attach-tracks";started=true;if(!refresh())throw Error("capture revoked");

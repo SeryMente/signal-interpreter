@@ -93,7 +93,7 @@ test("browser handoff checks track identities, does not capture muted mic, detac
  let p={...good(),microphoneAllowed:false,trackIds:{mic:"M",remote:"R"}},listener,context,created=[];
  class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";this.stops=0;}stop(){this.stops++;}}
  const mic=new Track("M"),remote=new Track("R");
- class AC{constructor(){context=this;this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(stream){return {stream,connect(){},disconnect(){this.disconnected=true;}};}createGain(){return {gain:{value:1},connect(){},disconnect(){}};}async close(){this.closed=true;}}
+ class AC{constructor(){context=this;this.sinkId={type:"none"};this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(stream){return {stream,connect(){},disconnect(){this.disconnected=true;}};}createGain(){return {gain:{value:1},connect(){},disconnect(){}};}async close(){this.closed=true;}}
  class WN{constructor(_,__,opts){this.id=opts.processorOptions.source;this.port={postMessage:m=>{this.last=m;}};created.push(this);}connect(){}disconnect(){this.disconnected=true;}}
  class MS{constructor(tracks){this.tracks=tracks;}}
  const options={binding,sources:[{...sources[0],track:mic},{...sources[1],track:remote}],getPolicy:()=>p,subscribePolicy:f=>{listener=f;return()=>{listener=null;}},send:async w=>response(w),workletUrl:"test-worklet.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:MS};
@@ -112,7 +112,7 @@ test("provider cannot silently return incomplete text",async()=>{
 test("operator finish flushes only while authorized and does not stop original tracks",async()=>{
  let p={...good(),trackIds:{mic:"M",remote:"R"}},nodes=[],sourceNodes=[],gainNodes=[],sent=0,ended=0,ctx;
  class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";}stop(){ended++;}}
- class AC{constructor(){ctx=this;this.sampleRate=16000;this.currentTime=2;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(){const n={connect(){},disconnect(){this.disconnected=true;}};sourceNodes.push(n);return n;}createGain(){const n={gain:{value:1},connect(){},disconnect(){}};gainNodes.push(n);return n;}async close(){this.closed=true;}}
+ class AC{constructor(){ctx=this;this.sinkId={type:"none"};this.sampleRate=16000;this.currentTime=2;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(){const n={connect(){},disconnect(){this.disconnected=true;}};sourceNodes.push(n);return n;}createGain(){const n={gain:{value:1},connect(){},disconnect(){}};gainNodes.push(n);return n;}async close(){this.closed=true;}}
  class WN{constructor(_,__,opts){this.id=opts.processorOptions.source;this.port={postMessage:m=>{if(m.type==="flush")queueMicrotask(()=>{this.port.onmessage?.({data:{type:"window",startMs:0,endMs:2000,wav:audio()}});this.port.onmessage?.({data:{type:"flushed"}});});}};nodes.push(this);}connect(){}disconnect(){}}
  const cap=await startOpiCapture({binding,sources:[{...sources[0],track:new Track("M")},{...sources[1],track:new Track("R")}],getPolicy:()=>p,subscribePolicy:()=>()=>{},send:async w=>{sent++;return response(w);},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{}});
  assert.ok(gainNodes.every(n=>n.gain.value===0));const final=await cap.finish();
@@ -144,10 +144,31 @@ test("capture startup is bounded and fails closed on a suspended worklet or audi
  for(const stage of ["worklet-module","audio-resume"]){
    let ctx,unsubscribed=false,sends=0;
    const forever=()=>new Promise(()=>{});
-   class AC{constructor(opts){ctx=this;assert.deepEqual(opts.sinkId,{type:"none"});this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:stage==="worklet-module"?forever:async()=>{}};}resume(){return stage==="audio-resume"?forever():Promise.resolve();}createMediaStreamSource(){return {connect(){},disconnect(){}};}createGain(){return {gain:{value:1},connect(){},disconnect(){}};}async close(){this.closed=true;}}
+   class AC{constructor(opts){ctx=this;assert.deepEqual(opts.sinkId,{type:"none"});this.sinkId={type:"none"};this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:stage==="worklet-module"?forever:async()=>{}};}resume(){return stage==="audio-resume"?forever():Promise.resolve();}createMediaStreamSource(){return {connect(){},disconnect(){}};}createGain(){return {gain:{value:1},connect(){},disconnect(){}};}async close(){this.closed=true;}}
    class WN{constructor(){this.port={postMessage(){}};}connect(){}disconnect(){}}
    await assert.rejects(()=>startOpiCapture({binding,sources:[{...sources[0],track:mic},{...sources[1],track:remote}],getPolicy:()=>p,subscribePolicy:()=>()=>{unsubscribed=true;},send:async()=>{sends++;},workletUrl:"test.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:class{},startupTimeoutMs:10}),e=>e.message==="capture-permission"&&e.stage===stage);
    assert.equal(ctx.closed,true);assert.equal(unsubscribed,true);assert.equal(sends,0);
  }
  assert.equal(mic.stops+remote.stops,0);
+});
+
+
+test("TRN-11: reject unverified silent sink before connecting tracks, and revoke only ASR if sink changes",async()=>{
+ class Track extends EventTarget{constructor(id){super();this.id=id;this.kind="audio";this.readyState="live";this.enabled=true;this.muted=false;this.stops=0;}stop(){this.stops++;}}
+ const mic=new Track("M"),remote=new Track("R");
+ const p={...good(),trackIds:{mic:"M",remote:"R"}};
+ for(const initial of [undefined,"","physical-output",{type:"none"}]){
+   let ctx,attached=0,sends=0,unsubscribed=false,disconnects=0;
+   class AC extends EventTarget{constructor(opts){super();ctx=this;assert.deepEqual(opts.sinkId,{type:"none"});this.sinkId=initial;this.sampleRate=16000;this.currentTime=0;this.destination={};this.audioWorklet={addModule:async()=>{}};}async resume(){}createMediaStreamSource(stream){attached++;assert.ok([mic,remote].includes(stream.tracks[0]));return {connect(){},disconnect(){disconnects++;}};}createGain(){return {gain:{value:1},connect(){assert.equal(this.gain.value,0);},disconnect(){}};}async close(){this.closed=true;}}
+   class WN{constructor(){this.port={postMessage(){}};}connect(){}disconnect(){}}
+   class MS{constructor(tracks){this.tracks=tracks;}}
+   const opts={binding,sources:[{...sources[0],track:mic},{...sources[1],track:remote}],getPolicy:()=>p,subscribePolicy:()=>()=>{unsubscribed=true;},send:async()=>{sends++;},workletUrl:"fixture.js",AudioContextImpl:AC,AudioWorkletNodeImpl:WN,MediaStreamImpl:MS};
+   if(initial?.type!=="none"){
+     await assert.rejects(()=>startOpiCapture(opts),e=>e.message==="capture-permission"&&e.stage==="audio-context");assert.equal(attached,0);
+   }else{
+     const cap=await startOpiCapture(opts);try{assert.equal(attached,2);ctx.sinkId="physical-output";ctx.dispatchEvent(new Event("sinkchange"));assert.equal(cap.snapshot().state,"stopped");assert.equal(disconnects,2);}finally{cap.clear();}
+   }
+   assert.equal(ctx.closed,true);assert.equal(unsubscribed,true);assert.equal(sends,0);
+   for(const track of [mic,remote]){assert.equal(track.stops,0);assert.equal(track.enabled,true);assert.equal(track.muted,false);assert.equal(track.readyState,"live");}
+ }
 });
