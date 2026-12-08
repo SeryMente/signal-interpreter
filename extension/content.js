@@ -111,12 +111,12 @@
   var revokedAuthorizationRequestId = null;
   chrome.storage.local.get(["signalPresenceGuard"]).then(function (stored) {
     presenceState = stored.signalPresenceGuard || { armed: false };
-    if (runtimeMarker.active) autoAnswer("presence-load");
+    if (runtimeMarker.active) { autoAnswer("presence-load"); try { syncPageFavicon(); } catch (_) {} }
   }).catch(function () { presenceState = { armed: false }; });
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local" || !changes.signalPresenceGuard) return;
     presenceState = changes.signalPresenceGuard.newValue || { armed: false };
-    if (runtimeMarker.active) autoAnswer("presence-change");
+    if (runtimeMarker.active) { autoAnswer("presence-change"); try { syncPageFavicon(); } catch (_) {} }
   });
   var route = location.pathname;
   var callRouteId = null;
@@ -482,8 +482,12 @@
       (location.pathname === AUTHORIZED_PROFILE_PATH || location.pathname === AUTHORIZED_PROFILE_PATH + "/");
   }
   function readAvailabilityState() {
-    var controls = Array.from(document.querySelectorAll("button,[role='button'],[aria-label],[title],[data-testid]"))
-      .filter(visibleElement).slice(0, 320);
+    var candidates = document.querySelectorAll("button,[role='button'],[aria-label],[title],[data-testid]");
+    var controls = [];
+    // Same first 320 visible controls, without layout reads for the unused tail.
+    for (var i = 0; i < candidates.length && controls.length < 320; i += 1) {
+      if (visibleElement(candidates[i])) controls.push(candidates[i]);
+    }
     var signals = controls.map(function (element) {
       return normalized([
         element.getAttribute("aria-label") || "",
@@ -497,13 +501,13 @@
     if (/(?:click to go online|you are offline|go online|status[:\s]+offline|offline status)/i.test(text)) return "offline";
     return "unknown";
   }
-  function syncPageFavicon() {
+  function syncPageFavicon(availability) {
     var existing = document.querySelector("link[" + PAGE_FAVICON_MARKER + "]");
     if (!isAuthorizedProfilePage()) {
       if (existing) existing.remove();
       return;
     }
-    var availability = readAvailabilityState();
+    if (availability === undefined) availability = readAvailabilityState();
     var status = !config.autoAnswerEnabled || !presenceState.armed ? "disabled" : availability === "online" ? "active" : availability === "offline" ? "offline" : "waiting";
     var colors = { active: "#22c55e", waiting: "#f59e0b", offline: "#6b7280", disabled: "#ef4444" };
     var color = colors[status];
@@ -515,10 +519,14 @@
       existing.setAttribute(PAGE_FAVICON_MARKER, "1");
       (document.head || document.documentElement).appendChild(existing);
     }
-    existing.href = href;
+    // Avoid self-induced mutations when the favicon already represents this state.
+    if (existing.getAttribute("href") !== href) existing.href = href;
   }
   function autoAnswerReadiness() {
-    var availability = readAvailabilityState();
+    // Always fresh for the pre- and post-authorization checks.
+    return readinessFromAvailability(readAvailabilityState());
+  }
+  function readinessFromAvailability(availability) {
     var authorizedProfile = isAuthorizedProfilePage();
     var presenceArmed = presenceState.armed === true;
     var configEnabled = config.autoAnswerEnabled === true;
@@ -980,7 +988,7 @@
   }
   async function autoAnswer() {
     var trigger=typeof arguments[0]==="string"?arguments[0]:"unknown";
-    syncPageFavicon();
+    // No cosmetic availability scan before looking for the incoming offer.
     if (currentCallId() || (!config.observationEnabled && !config.autoAnswerEnabled)) {
       clearAuthorizationRetry(incomingAttemptId);
       return;
@@ -1299,8 +1307,8 @@
       }, "error");
     }
   }
-  function emitAutoAnswerReadiness(reason) {
-    var snapshot = autoAnswerReadiness();
+  function emitAutoAnswerReadiness(reason, availability) {
+    var snapshot = availability === undefined ? autoAnswerReadiness() : readinessFromAvailability(availability);
     emit("AUTO_ANSWER_READINESS", {
       ready: snapshot.ready,
       attemptId: incomingAttemptId || null,
@@ -1328,8 +1336,9 @@
   }
   function detectAvailability() {
     var next = readAvailabilityState();
-    syncPageFavicon();
-    emitAutoAnswerReadiness("availability");
+    // Share only this synchronous observation; never reuse it for the grant or click.
+    try { syncPageFavicon(next); } catch (_) {}
+    emitAutoAnswerReadiness("availability", next);
     if (next !== "unknown" && next !== lastAvailability) {
       lastAvailability = next;
       if (next === "offline") chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_END" }).catch(function () {});
@@ -2519,9 +2528,8 @@
         else if (record.type === "characterData") mutationAggregate.textChanges += 1;
       });
       trackRoute("mutation");
-      detectAvailability();
-      syncPageFavicon();
       autoAnswer("mutation");
+      detectAvailability();
       mediaSnapshot("mutation");
       mapScreen("mutation");
       schedulePlatformMirror("mutation");
@@ -2544,9 +2552,8 @@
     emit("OBSERVER_STARTED", { autoAnswerEnabled: config.autoAnswerEnabled });
     emitIntegrity("startup");
     trackRoute("start");
-    detectAvailability();
-    syncPageFavicon();
     autoAnswer("observer-start");
+    detectAvailability();
     mapScreen("start");
     schedulePlatformMirror("start");
     renderOverlay();
@@ -2583,9 +2590,8 @@
     else stopOverlayActivationWatchdog(!earningsOverlayEnabled() ? (config.overlaysGlobalEnabled === false ? "global-overlays-hidden" : "preference-disabled") : "host-mismatch");
     if (isTarget() && (config.autoAnswerEnabled || config.observationEnabled)) start();
     else stop("disabled-or-host-mismatch");
-    detectAvailability();
-    syncPageFavicon();
     autoAnswer("config-apply");
+    detectAvailability();
     renderOverlay();
     syncCallMicrophoneReminder();
     if (!isTarget() || !config.autoAnswerEnabled || currentCallId()) { if (answerWatchdog) { clearTimeout(answerWatchdog); answerWatchdog = null; } }
