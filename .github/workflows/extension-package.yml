@@ -139,7 +139,7 @@ jobs:
     needs: package
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'ocp/consolidacion/si-0.10.62-tra-r33-20261207' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     concurrency:
       group: tra-provider-${{ github.event.pull_request.head.sha }}
       cancel-in-progress: false
@@ -166,11 +166,41 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install approved synthetic speech generator
-        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+      # Credential-free preflight on this consolidation branch, including when
+      # provider approval is absent. Keep the identical generator and PCM profile.
+      - name: Verify synthetic fixture preparation without provider access
+        shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+          set -euo pipefail
+          missing=()
+          for tool in espeak-ng ffmpeg; do
+            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+          done
+          if (( ${#missing[@]} )); then
+            test "$(lsb_release -cs)" = noble
+            sources="$(mktemp --suffix=.list)"
+            trap 'rm -f "$sources"' EXIT
+            # Use signed official Ubuntu archives rather than the slow EC2 mirror.
+            keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+            test -r "$keyring"
+            printf '%s\n' \
+              "deb [signed-by=$keyring] https://archive.ubuntu.com/ubuntu noble main universe" \
+              "deb [signed-by=$keyring] https://archive.ubuntu.com/ubuntu noble-updates main universe" \
+              "deb [signed-by=$keyring] https://security.ubuntu.com/ubuntu noble-security main universe" > "$sources"
+            opts=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o Acquire::https::Timeout=15)
+            sudo timeout 120s apt-get "${opts[@]}" -o APT::Update::Error-Mode=any update -qq
+            sudo timeout 300s apt-get "${opts[@]}" install -y --no-install-recommends "${missing[@]}"
+          fi
+          espeak-ng --version
+          ffmpeg -version
+          verify_fixture() {
+            espeak-ng -v "$1" -s 140 --stdout "$2" |
+              ffmpeg -hide_banner -loglevel error -i pipe:0 -ac 1 -ar 16000 -f s16le -t 6.5 -af apad pipe:1 |
+              python3 -c 'import sys; pcm=sys.stdin.buffer.read(); assert len(pcm)==208000 and any(pcm)'
+          }
+          verify_fixture en-us 'No. Five milligrams.'
+          verify_fixture es 'No. Cinco miligramos.'
+          echo 'TRA_FIXTURE_PREPARATION=PASS; CALL_AUDIO_SENT=0'
       - name: Real Groq bilingual acceptance (two synthetic windows only)
         if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
         env:
