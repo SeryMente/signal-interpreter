@@ -9,23 +9,30 @@ const meta={...context,sources:sources.map(s=>({id:s.id,kind:s.kind,trackId:s.tr
 const event=()=>{const set=new Set();return {addListener:f=>set.add(f),fire:m=>{for(const f of [...set])f(m);}};};
 function fixture(options={}){
  let captured=0,resolved=0,cleared=0,closed=false,listener,capOptions,valid=true;
+ let heldStart=null,markStart;
+ const startObserved=new Promise(resolve=>{markStart=resolve;});
+ const heldChecks=[];
  const events=[],messages=[],snapshots=[],onMessage=event(),onDisconnect=event();
  const lease={binding:meta,sessionId:"session-A",expiresAt:Date.now()+60000,captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,
   zeroDataRetention:true,quotaConfirmed:true,sources:meta.sources.map((s,i)=>({...s,sourceVerified:true,roleVerified:true,role:["INTÉRPRETE","CLIENTE","LEP"][i]}))};
+ const replyStart=m=>onMessage.fire({id:m.id,ok:true,lease:options.badLease?{...lease,binding:{...meta,documentId:"other"}}:lease,microphoneAllowed:true});
+ const replyCheck=m=>onMessage.fire({id:m.id,ok:true,microphoneAllowed:true,expiresAt:lease.expiresAt});
  const port={name:PORT,onMessage,onDisconnect,disconnect(){if(closed)return;closed=true;onDisconnect.fire();},postMessage(m){
    messages.push(m);if(m.op==="cancel")return;
    queueMicrotask(()=>{
      if(closed)return;
      if(m.op==="availability")onMessage.fire({id:m.id,ok:true,configured:options.configured!==false,grantAvailable:options.grant!==false,active:false});
-     else if(m.op==="start")onMessage.fire({id:m.id,ok:true,lease:options.badLease?{...lease,binding:{...meta,documentId:"other"}}:lease,microphoneAllowed:true});
-     else if(m.op==="check")onMessage.fire({id:m.id,ok:true,microphoneAllowed:true,expiresAt:lease.expiresAt});
+     else if(m.op==="start"){if(options.deferStart){heldStart=m;markStart();}else replyStart(m);}
+     else if(m.op==="check"){if(options.deferChecks)heldChecks.push(m);else replyCheck(m);}
      else if(m.op==="window")onMessage.fire({id:m.id,ok:true,data:{sessionId:"session-A",source:m.window.source,sequence:m.window.sequence,model:"whisper-large-v3",segments:[]}});
    });
  }};
  const args={explicitStart:true,openPort:()=>port,resolveSources:async()=>{resolved++;return {ok:true,context,sources};},sourceStillCurrent:()=>valid,
    subscribeState:fn=>{listener=fn;return()=>{listener=null;};},workletUrl:"fixture.js",onSnapshot:s=>snapshots.push(s),onStop:r=>events.push(r),
    captureImpl:async opts=>{captured++;capOptions=opts;return {clear(){cleared++;},snapshot:()=>({state:"active",rows:[],gaps:[]}),assignRole:()=>true};}};
- return {args,messages,events,snapshots,counts:()=>({captured,resolved,cleared,closed}),opts:()=>capOptions,changeState:m=>listener?.(m,"local"),invalidate:()=>{valid=false;},revoke:()=>onMessage.fire({event:"revoked",reasonCode:"capture-permission"})};
+ return {args,messages,events,snapshots,counts:()=>({captured,resolved,cleared,closed}),opts:()=>capOptions,changeState:m=>listener?.(m,"local"),invalidate:()=>{valid=false;},revoke:()=>onMessage.fire({event:"revoked",reasonCode:"capture-permission"}),
+   startObserved,releaseStart:()=>{assert.ok(heldStart);const m=heldStart;heldStart=null;replyStart(m);},
+   pendingChecks:()=>heldChecks.length,releaseCheck:()=>{assert.ok(heldChecks.length);replyCheck(heldChecks.shift());}};
 }
 function audio(){
  const b=new ArrayBuffer(WAV_BYTES),v=new DataView(b),tag=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
@@ -56,4 +63,50 @@ test("identity loss and external abort purge the session without late publicatio
  const f=fixture(),abort=new AbortController();const session=await startDocumentOpiSession({...f.args,signal:abort.signal});
  try{f.invalidate();assert.equal(f.opts().getPolicy(),null);abort.abort();assert.equal(session.snapshot(),null);assert.equal(f.counts().cleared,1);assert.equal(f.snapshots.at(-1),null);}
  finally{session.stop();}
+});
+
+function localMicState(muted){
+ return {effectifState:{newValue:{...context,callSourceTabId:context.tabId,microphoneMuted:muted,
+   microphoneOutputMuted:muted,microphoneMuteStatus:"applied",microphoneOutputStatus:"applied",
+   microphoneOutputSenderCount:1,microphoneOutputTrackCount:1}}};
+}
+test("MIC revoked during asynchronous startup cannot be restored by a stale grant",async()=>{
+ const f=fixture({deferStart:true});
+ const pending=startDocumentOpiSession(f.args);
+ await f.startObserved;
+ f.changeState(localMicState(true));
+ f.releaseStart();
+ const session=await pending;
+ try{
+   assert.equal(f.opts().getPolicy().microphoneAllowed,false);
+   const w={...f.opts().binding,source:"mic",sequence:1,startMs:0,endMs:6500,wav:audio()};
+   await assert.rejects(()=>f.opts().send(w),/capture-permission/);
+   assert.equal((await f.opts().send({...w,source:"remote-1"})).source,"remote-1");
+   assert.deepEqual(f.messages.filter(m=>m.op==="window").map(m=>m.window.source),["remote-1"]);
+ }finally{session.stop();}
+});
+test("stale broker MIC check cannot override mute or authorize an unmute until a fresh check",async t=>{
+ t.mock.timers.enable({apis:["setInterval"]});
+ const f=fixture({deferChecks:true}),session=await startDocumentOpiSession(f.args);
+ const flush=()=>new Promise(resolve=>setImmediate(resolve));
+ const tick=async()=>{t.mock.timers.tick(750);await flush();assert.equal(f.pendingChecks(),1);};
+ try{
+   assert.equal(f.opts().getPolicy().microphoneAllowed,true);
+   await tick();
+   f.changeState(localMicState(true));
+   assert.equal(f.opts().getPolicy().microphoneAllowed,false);
+   f.releaseCheck();await flush();
+   assert.equal(f.opts().getPolicy().microphoneAllowed,false);
+   await tick();
+   f.changeState(localMicState(false));
+   assert.equal(f.opts().getPolicy().microphoneAllowed,false);
+   f.releaseCheck();await flush();
+   assert.equal(f.opts().getPolicy().microphoneAllowed,false);
+   await tick();
+   f.releaseCheck();await flush();
+   assert.equal(f.opts().getPolicy().microphoneAllowed,true);
+   // Unrelated updates to effectifState must not interrupt an attested lane.
+   f.changeState(localMicState(false));
+   assert.equal(f.opts().getPolicy().microphoneAllowed,true);
+ }finally{session.stop();t.mock.timers.reset();}
 });
