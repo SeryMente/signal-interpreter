@@ -170,11 +170,11 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
   incomingAttemptId:null,lastAvailability:'',routeTemplate:()=>'/profile/<ID>',location:{origin:'https://example.invalid',pathname:'/profile/fixture'},RUNTIME_VERSION:'fixture',
   emit:(action,payload)=>emitted.push({action,payload}),setInterval:()=>1,clearInterval(){}};
  vm.createContext(ctx);vm.runInContext(helpers+';this.detect=detectAvailability;this.readiness=autoAnswerReadiness;this.read=readAvailabilityState;',ctx);
- assert.equal(ctx.detect(),'online');assert.equal(scans,1);assert.equal(visibleReads,639);assert.equal(writes,1);
+ assert.equal(ctx.detect(),'online');assert.equal(scans,1);assert.equal(visibleReads,1,'complete online match avoids unused layout reads');assert.equal(writes,1);
  assert.equal(ctx.detect(),'online');assert.equal(scans,2);assert.equal(writes,1,'unchanged favicon is not written again');
  assert.equal(emitted.filter(e=>e.action==='AUTO_ANSWER_READINESS').length,2,'readiness evidence retained');
  assert.equal(emitted.filter(e=>e.action==='AVAILABILITY_STATE').length,1,'state transitions retained');
- status='offline';assert.equal(ctx.detect(),'offline');assert.equal(end,1);assert.equal(writes,2);
+ status='offline';const beforeOffline=visibleReads;assert.equal(ctx.detect(),'offline');assert.equal(visibleReads-beforeOffline,639,'offline still examines the entire bounded visible set');assert.equal(end,1);assert.equal(writes,2);
  assert.equal(ctx.readiness().ready,false,'fresh offline check blocks');assert.equal(scans,4);
  status='unknown';assert.equal(ctx.readiness().ready,false,'unknown remains fail closed');
  status='online';ctx.presenceState.armed=false;assert.equal(ctx.readiness().ready,false,'presence remains required');
@@ -193,4 +193,44 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
  assert.ok(obs.indexOf('autoAnswer("mutation")')<obs.indexOf('mapScreen("mutation")'));
  assert.ok(!obs.includes('syncPageFavicon()'));
  console.log('P0_LIGHTWEIGHT=PASS (bounded equivalent scan, single observation, unchanged favicon, offline/unknown/guard transitions, fresh checks, priority)');
+}
+
+
+/* EXT-018 follow-up: differential stable-DOM proof against the prior exact algorithm. */
+{
+ const src=fs.readFileSync('extension/content.js','utf8').replace(/\r\n/g,'\n');
+ const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);assert.ok(i>=0&&j>i);return src.slice(i,j);};
+ const actual=cut('  function readAvailabilityState() {','  function syncPageFavicon(');
+ const currentButton=cut('    var button = Array.from(incomingDialog.querySelectorAll','    var signature = modality');
+ const normalize=v=>String(v||'').replace(/\s+/g,' ').trim();
+ const oldRead=(elements,visible)=>{const controls=[];for(let i=0;i<elements.length&&controls.length<320;i++)if(visible(elements[i]))controls.push(elements[i]);const text=controls.map(e=>normalize([e.getAttribute('aria-label')||'',e.getAttribute('title')||'',e.getAttribute('data-testid')||'',e.textContent||''].join(' '))).filter(Boolean).join(' ');
+  if(/(?:click to go offline|you are online|go offline|status[:\s]+online|online status)/i.test(text))return 'online';if(/(?:click to go online|you are offline|go online|status[:\s]+offline|offline status)/i.test(text))return 'offline';return 'unknown';};
+ const el=(label,visible=true,title='',testid='',text='')=>({visible,textContent:text,getAttribute:k=>({'aria-label':label,title,'data-testid':testid})[k]??null});
+ let list=[],layout=0;const ctx={Array,normalized:normalize,document:{querySelectorAll:()=>list},visibleElement:e=>{layout++;return e.visible;},incomingDialog:{querySelectorAll:()=>list}};
+ vm.createContext(ctx);vm.runInContext(actual+';this.read=readAvailabilityState;',ctx);
+ const choose=new vm.Script(currentButton+';this.selection=button;');
+ let count=0,buttons=0;
+ function check(elements){list=elements;layout=0;const ref=oldRead(list, e=>e.visible);const result=ctx.read();assert.equal(result,ref,'stable DOM availability equivalence case '+count);count++;return {result,layout};}
+ const blank=()=>el('other');const blanks=n=>Array.from({length:n},blank);
+ assert.deepEqual(check([el('You are online'),...blanks(9999)]),{result:'online',layout:1});
+ assert.deepEqual(check([...blanks(319),el('You are online'),el('offline status')]),{result:'online',layout:320});
+ assert.deepEqual(check([...blanks(320),el('You are online')]),{result:'unknown',layout:320});
+ assert.equal(check([el('You are offline'),el('Go offline')]).result,'online','original online precedence preserved');
+ assert.equal(check([el('You are'),el('online')]).result,'online','cross-control positive phrase retained');
+ assert.equal(check([el('status:'),el(''),el('offline')]).result,'offline','cross-control negative phrase retained');
+ assert.equal(check([el('You are online',false),el('You are offline')]).result,'offline');
+ assert.equal(check([el('You are offline',false),el('unknown')]).result,'unknown');
+ assert.equal(check([el('',true,'status:', 'online','')]).result,'online');
+ let seed=20261208;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
+ const phrases=['','other','status:','online','offline','Click to go','go offline','go online','You are','online status','offline status','  YOU   ARE ONLINE  ','hidden','status','\tOnline','Status : OFFLINE'];
+ for(let k=0;k<512;k++){const n=rand(801);const controls=Array.from({length:n},()=>el(phrases[rand(phrases.length)],rand(5)!==0,phrases[rand(phrases.length)],'',phrases[rand(phrases.length)]));check(controls);}
+ function compareButtons(elements){list=elements;layout=0;const ref=list.filter(e=>e.visible).find(e=>/^Connect$/i.test(normalize(e.getAttribute('aria-label')||e.textContent||'')))||null;choose.runInContext(ctx);assert.equal(ctx.selection,ref);buttons++;return layout;}
+ assert.equal(compareButtons([el('Connect'),...blanks(9999)]),1);
+ assert.equal(compareButtons([...blanks(9999),el('Connect')]),1);
+ assert.equal(compareButtons(blanks(10000)),0);
+ const hidden=el('Connect',false),first=el(' Connect '),second=el('Connect');first.disabled=true;
+ assert.equal(compareButtons([hidden,first,second]),2);assert.equal(ctx.selection,first,'disabled first visible match must not be replaced');
+ assert.equal(compareButtons([el('Other',true,'','', 'Connect'),el('',true,'','','CONNECT')]),1);
+ for(let k=0;k<256;k++){const n=rand(301);compareButtons(Array.from({length:n},()=>el(['Connect',' CONNECT ','Other','', 'Disconnect'][rand(5)],rand(3)!==0,'','',rand(2)?'Connect':'Other')));}
+ console.log(JSON.stringify({result:'P0_EARLY_EXIT_PASS',availabilityCases:count,buttonCases:buttons,layoutReadsFirstOnline10000:1,layoutReadsLastConnect10000:1,layoutReadsNoConnect10000:0,guardsUnchanged:true,synthetic:true}));
 }
