@@ -120,7 +120,7 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
  try{
    ctx=await chromium.launchPersistentContext(profile,{channel:"chromium",headless:true,args:["--disable-extensions-except="+root,"--load-extension="+root,"--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost","--autoplay-policy=no-user-gesture-required"]});
    await ctx.route(/^https?:\/\//,r=>r.request().url()===fixtureUrl?
-     r.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>TRA synthetic isolated fixture</title><main>Controlled fixture</main>"}):r.abort("blockedbyclient"));
+     r.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>TRA synthetic isolated fixture</title><main>Controlled fixture <button type='button'>End call</button><span>00:01</span></main>"}):r.abort("blockedbyclient"));
    // Use a positively identified packaged extension document for privileged
    // fixture administration. An arbitrary serviceworker event can refer to a
    // Chromium component rather than this extension.
@@ -133,6 +133,15 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
      const current=(await chrome.storage.local.get("effectifConfig")).effectifConfig||{};
      await chrome.storage.local.set({signalLabLock:true,effectifConfig:{...current,autoAnswerEnabled:false,transcriptionEnabled:false}});
    });
+   // Wait for the actual extension startup before entering the synthetic call.
+   // An initial lab lock suppresses ordinary EFFECTIF_EVENT handling; release
+   // it BEFORE navigation so the real route event/telemetry can attest the call.
+   // Never fabricate or rewrite effectifState to make a source check pass.
+   await control.waitForFunction(async()=>{
+     const {effectifState:s,effectifConfig:c}=await chrome.storage.local.get(["effectifState","effectifConfig"]);
+     return !!s&&s.callId==null&&s.callStartedAt==null&&c?.autoAnswerEnabled===false&&c?.transcriptionEnabled===false;
+   },{},{timeout:20000});
+   await control.evaluate(()=>chrome.storage.local.set({signalLabLock:false}));
    const page=await ctx.newPage();await page.goto(fixtureUrl);
    await page.waitForFunction(()=>window.__SIGNAL_INTERPRETER_MAIN_MIC_GUARD_V1__?.active===true,{},{timeout:15000});
    const ids=await page.evaluate(async()=>{
@@ -147,11 +156,15 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
    });
    const tabId=await control.evaluate(async u=>(await chrome.tabs.query({})).find(t=>t.url===u)?.id,fixtureUrl);
    assert.ok(Number.isSafeInteger(tabId));
-   await control.evaluate(async tabId=>{
-     const state=(await chrome.storage.local.get("effectifState")).effectifState||{};
-     await chrome.storage.local.set({signalLabLock:false,effectifState:{...state,callId:"tra-r37-fixture",callStartedAt:new Date().toISOString(),callSourceTabId:tabId,
-       pendingCallEnd:null,microphoneMuted:true,microphoneOutputMuted:true}});
-   },tabId);
+   // Require the background's own call attestation and fail-closed MIC.
+   // The intercepted fixture is the only allowed platform document; no real
+   // route, device, provider, or privileged state mutation is involved.
+   await control.waitForFunction(async tabId=>{
+     const {effectifState:s,signalLabLock:locked}=await chrome.storage.local.get(["effectifState","signalLabLock"]);
+     return locked===false&&s?.callId==="tra-r37-fixture"&&s.callSourceTabId===tabId&&
+       typeof s.callStartedAt==="string"&&Number.isFinite(Date.parse(s.callStartedAt))&&
+       !s.pendingCallEnd&&s.microphoneMuted===true&&s.microphoneOutputMuted===true;
+   },tabId,{timeout:20000});
    const inspect=()=>control.evaluate(async tabId=>{
      const [{result}]=await chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:async()=>{
        if(!globalThis.SignalOpiCallDocument)return {ok:false,reasonCode:"adapter-missing"};
@@ -164,6 +177,14 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
    },tabId);
    let result;
    for(let i=0;i<30;i++){result=await inspect();if(result?.ok)break;await new Promise(r=>setTimeout(r,150));}
+   if(!result?.ok){
+     const flags=await control.evaluate(async tabId=>{
+       const {effectifState:s,signalLabLock:locked}=await chrome.storage.local.get(["effectifState","signalLabLock"]);
+       return {labLocked:locked===true,callMatches:s?.callId==="tra-r37-fixture",tabMatches:s?.callSourceTabId===tabId,
+         startValid:typeof s?.callStartedAt==="string"&&Number.isFinite(Date.parse(s.callStartedAt)),pendingEnd:!!s?.pendingCallEnd};
+     },tabId);
+     console.log("TRA_FIXTURE_ATTESTATION_FLAGS="+JSON.stringify(flags));
+   }
    assert.equal(result?.ok,true,"packaged adapter: "+(result?.reasonCode||"no-response"));
    assert.equal(result.callId,"tra-r37-fixture");assert.equal(result.tabId,tabId);assert.ok(result.documentId);
    assert.equal(result.captureAuthorized,false);assert.equal(result.rolesVerified,false);assert.equal(result.micAllowed,false);
