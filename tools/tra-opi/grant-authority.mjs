@@ -1,10 +1,10 @@
 // Server-only capability issuer/validator. No default trust, persistence or public issue endpoint.
 import {createHmac,timingSafeEqual,randomUUID} from "node:crypto";
-import {startMetadata,normalizeLease,sameLeaseAuthority,sessionTokenValid,windowMetadata} from "../../extension/tra-opi/relay-client.mjs";
+import {startMetadata,normalizeLease,sameLeaseAuthority,sessionTokenValid,windowMetadata,MAX_GRANT_LIFETIME_MS} from "../../extension/tra-opi/relay-client.mjs";
 const deny=()=>Object.assign(Error("capture-permission"),{code:"capture-permission"});
-export function createOpiGrantAuthority({signingKey,readAuthority,now=Date.now,maxLifetimeMs=900000}){
+export function createOpiGrantAuthority({signingKey,readAuthority,now=Date.now,maxLifetimeMs=MAX_GRANT_LIFETIME_MS}){
   if(!(signingKey instanceof Uint8Array)||signingKey.byteLength<32||typeof readAuthority!=="function"||
-    typeof now!=="function"||!Number.isSafeInteger(maxLifetimeMs)||maxLifetimeMs<1000||maxLifetimeMs>3600000)throw Error("trusted authority prerequisites required");
+    typeof now!=="function"||!Number.isSafeInteger(maxLifetimeMs)||maxLifetimeMs<1000||maxLifetimeMs>MAX_GRANT_LIFETIME_MS)throw Error("trusted authority prerequisites required");
   const key=Buffer.from(signingKey);
   const sign=body=>createHmac("sha256",key).update(body).digest();
   function checkSignal(signal){if(signal?.aborted)throw deny();}

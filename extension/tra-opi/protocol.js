@@ -6,6 +6,7 @@ const PROFILE = Object.freeze({model:"whisper-large-v3",sampleRate:16000,frames:
 const ROLE = Object.freeze({interpreter:"INTÉRPRETE",client:"CLIENTE",lep:"LEP",unknown:"POR IDENTIFICAR"});
 const fail=code=>Object.assign(new Error(code),{code});
 const WAV_BYTES=44+PROFILE.frames*2;
+const MAX_GRANT_LIFETIME_MS=900000;
 function windowMetadata(w){
   const id=x=>typeof x==="string"&&x.length>0&&x.length<=160;
   const int=Number.isSafeInteger;
@@ -158,9 +159,11 @@ function createRelayPreflight({endpoint,getSessionToken,fetchImpl=root.fetch}){
     if(!response.ok){cancelBody(response.body);throw fail([401,403].includes(response.status)?"capture-permission":"provider-unavailable");}
     let lease;try{lease=await readJsonBounded(response.body,8192,signal);}catch{throw fail(signal?.aborted?"cancelled":"provider-response");}
     if(signal?.aborted)throw fail("cancelled");
-    return normalizeLease(lease,meta);
+    const now=Date.now(),normalized=normalizeLease(lease,meta,now);
+    if(normalized.expiresAt-now>MAX_GRANT_LIFETIME_MS)throw fail("capture-permission");
+    return normalized;
   };
 }
-root.SignalOpiProtocol=Object.freeze({PROFILE,ROLE,WAV_BYTES,validateWav,windowMetadata,sessionTokenValid,readBounded,startMetadata,
+root.SignalOpiProtocol=Object.freeze({PROFILE,ROLE,WAV_BYTES,MAX_GRANT_LIFETIME_MS,validateWav,windowMetadata,sessionTokenValid,readBounded,startMetadata,
   normalizeLease,sameStart,sameLeaseAuthority,createRelayClient,createRelayPreflight});
 })(globalThis);

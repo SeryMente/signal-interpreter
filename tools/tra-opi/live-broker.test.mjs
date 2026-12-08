@@ -37,7 +37,7 @@ async function fixture(configured=true,options={}){
    return response;};
  let inspections=0;
  const broker=B.createOpiLiveBroker({endpoint:configured?endpoint:null,readContext:async()=>{sourceReads++;await options.beforeRead?.();return {...current};},
-  inspectTopology:async()=>{sourceReads++;await options.beforeInspect?.(++inspections);return {ok:true,context:{...current},topology:liveTopology};},fetchImpl});
+  inspectTopology:async()=>{sourceReads++;await options.beforeInspect?.(++inspections);return {ok:true,context:{...current},topology:liveTopology};},fetchImpl,now:options.now||Date.now});
  const grant=await authority.issueGrant(binding,{ttlMs:60000});
  return {broker,grant,newGrant:()=>authority.issueGrant(binding,{ttlMs:60000}),setContext:v=>{current={...current,...v};},setTopology:v=>{liveTopology={...liveTopology,...v};},revoke:()=>{allowed=false;},
    counts:()=>({network,preflights,uploads,sourceReads,secretReads})};
@@ -140,4 +140,73 @@ test("a cancelled session check cannot revoke a replacement session",{timeout:50
    assert.equal((await p.request("check",{sessionId:active.lease.sessionId})).ok,true);
    assert.equal(f.counts().network,0);
  }finally{held.resolve();p.disconnect();}
+});
+
+test("lease expiring during final start inspection cannot activate capture or retain the tab",async()=>{
+ let clock=Date.now(),expiresAt;
+ const f=await fixture(true,{now:()=>clock,beforeInspect:async n=>{if(n===2)clock=expiresAt;}}),p=mockPort();
+ expiresAt=f.grant.expiresAt;f.broker.attach(p.port);
+ try{
+   assert.equal(f.broker.installGrant(17,f.grant.token).ok,true);
+   const result=await p.request("start",{explicitStart:true,binding});
+   assert.equal(result.ok,false);assert.equal(result.reasonCode,"capture-permission");
+   assert.equal(Object.hasOwn(result,"lease"),false);
+   assert.equal(f.broker.status(17).active,false);assert.equal(f.broker.status(17).grantAvailable,false);
+   assert.equal(f.counts().network,0);assert.equal(f.counts().uploads,0);
+ }finally{p.disconnect();}
+});
+test("lease expiring while a context check is in flight revokes only the ASR session",async()=>{
+ let clock=Date.now(),expiresAt,expire=false;
+ const f=await fixture(true,{now:()=>clock,beforeRead:async()=>{if(expire)clock=expiresAt;}}),p=mockPort();
+ expiresAt=f.grant.expiresAt;f.broker.attach(p.port);
+ try{
+   f.broker.installGrant(17,f.grant.token);
+   const start=await p.request("start",{explicitStart:true,binding});assert.equal(start.ok,true);
+   expire=true;
+   const result=await p.request("check",{sessionId:start.lease.sessionId});
+   assert.equal(result.ok,false);assert.equal(result.reasonCode,"capture-permission");
+   assert.equal(f.broker.status(17).active,false);
+   assert.deepEqual(p.events,[{event:"revoked",reasonCode:"capture-permission"}]);
+   assert.equal(f.counts().network,0);assert.equal(f.counts().uploads,0);
+ }finally{p.disconnect();}
+});
+test("unavailable context read fails closed immediately without a follow-up window",async()=>{
+ let unavailable=false;
+ const f=await fixture(true,{beforeRead:async()=>{if(unavailable)throw Error("fixture-read-failed");}}),p=mockPort();
+ f.broker.attach(p.port);
+ try{
+   f.broker.installGrant(17,f.grant.token);
+   const start=await p.request("start",{explicitStart:true,binding});assert.equal(start.ok,true);
+   unavailable=true;
+   const result=await p.request("check",{sessionId:start.lease.sessionId});
+   assert.equal(result.ok,false);assert.equal(result.reasonCode,"identity-lost");
+   assert.equal(f.broker.status(17).active,false);
+   assert.deepEqual(p.events,[{event:"revoked",reasonCode:"identity-lost"}]);
+   assert.equal(f.counts().network,0);
+ }finally{p.disconnect();}
+});
+test("expiry during the last upload or publication check denies audio or discards late text",async()=>{
+ for(const expiryInspection of [4,5]){
+   let clock=Date.now(),expiresAt;
+   const f=await fixture(true,{now:()=>clock,beforeInspect:async n=>{if(n===expiryInspection)clock=expiresAt;}}),p=mockPort();
+   expiresAt=f.grant.expiresAt;f.broker.attach(p.port);
+   try{
+     f.broker.installGrant(17,f.grant.token);
+     const start=await p.request("start",{explicitStart:true,binding});assert.equal(start.ok,true);
+     const result=await p.request("window",win(start.lease.sessionId));
+     assert.equal(result.ok,false);assert.ok(["capture-permission","cancelled"].includes(result.reasonCode));
+     assert.equal(Object.hasOwn(result,"data"),false);assert.equal(f.broker.status(17).active,false);
+     assert.deepEqual(p.events,[{event:"revoked",reasonCode:"capture-permission"}]);
+     assert.equal(f.counts().uploads,expiryInspection===4?0:1);
+     assert.equal(f.counts().network,expiryInspection===4?0:1); // mock provider only
+   }finally{p.disconnect();}
+ }
+});
+test("unused installed grant expires at the exact fifteen-minute boundary",async()=>{
+ let clock=Date.now();
+ const f=await fixture(true,{now:()=>clock});
+ assert.equal(f.broker.installGrant(17,f.grant.token).ok,true);
+ clock+=P.MAX_GRANT_LIFETIME_MS-1;assert.equal(f.broker.status(17).grantAvailable,true);
+ clock++;assert.equal(f.broker.status(17).grantAvailable,false);
+ assert.equal(f.counts().network,0);
 });

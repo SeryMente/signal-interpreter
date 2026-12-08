@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {createOpiGrantAuthority} from "./grant-authority.mjs";
 import {createOpiRelayHandler} from "./relay-handler.mjs";
-import {createRelayClient,createRelayPreflight,WAV_BYTES} from "../../extension/tra-opi/relay-client.mjs";
+import {createRelayClient,createRelayPreflight,WAV_BYTES,MAX_GRANT_LIFETIME_MS} from "../../extension/tra-opi/relay-client.mjs";
 const origin="chrome-extension://ldpbjhobnfgmhdoehehdmnbhhjckebmj",endpoint="https://relay.invalid/opi";
 const binding={callId:"call-A",tabId:17,documentId:"doc-A",callStartedAt:"2026-12-06T20:00:00Z",
  sources:[{id:"mic",kind:"microphone",trackId:"M"},{id:"remote-1",kind:"remote",trackId:"A"},{id:"remote-2",kind:"remote",trackId:"B"}]};
@@ -52,4 +52,21 @@ test("authority cannot issue from request booleans alone or missing proof",async
  const a=createOpiGrantAuthority({signingKey:randomBytes(32),readAuthority:async()=>({captureAuthorized:true})});
  await assert.rejects(()=>a.issueGrant(binding),/capture-permission/);
  assert.throws(()=>createOpiGrantAuthority({signingKey:new Uint8Array(3),readAuthority:async()=>null}));
+});
+
+test("OPI grant lifetime is capped at fifteen minutes; issuer and client fail closed",async()=>{
+ const clock=Date.now(),readAuthority=async({binding:b})=>({binding:b,expiresAt:clock+3600000,
+  captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,zeroDataRetention:true,quotaConfirmed:true,
+  sources:binding.sources.map((s,i)=>({...s,sourceVerified:true,roleVerified:true,role:["INTÉRPRETE","CLIENTE","LEP"][i]}))});
+ assert.equal(MAX_GRANT_LIFETIME_MS,900000);
+ assert.throws(()=>createOpiGrantAuthority({signingKey:randomBytes(32),readAuthority,maxLifetimeMs:MAX_GRANT_LIFETIME_MS+1}));
+ const a=createOpiGrantAuthority({signingKey:randomBytes(32),readAuthority,now:()=>clock});
+ await assert.rejects(()=>a.issueGrant(binding,{ttlMs:MAX_GRANT_LIFETIME_MS+1}),/capture-permission/);
+ const g=await a.issueGrant(binding);
+ assert.equal(g.expiresAt,clock+MAX_GRANT_LIFETIME_MS);
+ const lease=await a.authorizeStart({token:g.token,binding});
+ assert.equal(lease.expiresAt,g.expiresAt);
+ const pre=createRelayPreflight({endpoint,getSessionToken:()=>g.token,fetchImpl:async()=>
+   new Response(JSON.stringify({...lease,expiresAt:Date.now()+MAX_GRANT_LIFETIME_MS+60000}))});
+ await assert.rejects(()=>pre(binding),e=>e.code==="capture-permission");
 });

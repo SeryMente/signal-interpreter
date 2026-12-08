@@ -12,7 +12,7 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
  const grants=new Map(),active=new Map(),connections=new Set();
  function status(tabId){
    const grant=grants.get(tabId);
-   if(grant&&now()-grant.installedAt>900000)grants.delete(tabId);
+   if(grant&&now()-grant.installedAt>=P.MAX_GRANT_LIFETIME_MS)grants.delete(tabId);
    return {ok:true,configured:!!url,grantAvailable:grants.has(tabId),active:active.has(tabId)};
  }
  function installGrant(tabId,token){
@@ -60,9 +60,15 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
        let r;try{r=await inspectTopology(sender);if(!P.sameStart(bindingFrom(r),s.lease.binding))throw fail("identity-lost");}
        catch{if(session!==s)throw fail("cancelled");invalidate("identity-lost");throw fail("identity-lost");}
        c=r.context;
-     }else c=await readContext(sender);
+     }else {
+       try{c=await readContext(sender);}
+       catch{if(session!==s)throw fail("cancelled");invalidate("identity-lost");throw fail("identity-lost");}
+     }
      // An old asynchronous operation must never revoke a replacement session.
      if(session!==s)throw fail("cancelled");
+     // The lease can expire during an asynchronous identity check, including
+     // the last check before upload or publication. Never use the stale result.
+     if(s.lease.expiresAt<=now()){invalidate("capture-permission");throw fail("capture-permission");}
      if(!sameContext(s.lease.binding,c)){invalidate("identity-lost");throw fail("identity-lost");}
      if(source==="mic"&&c.microphoneAllowed!==true)throw Object.assign(fail("capture-permission"),{localMicrophonePaused:true});
      return {session:s,context:c};
@@ -94,8 +100,11 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
        if(meta.tabId!==tabId||!P.sameStart(meta,m.binding)||r.controller.signal.aborted)throw fail("identity-lost");
        const pre=P.createRelayPreflight({endpoint:url,getSessionToken:()=>grant.token,fetchImpl});
        const lease=await pre(meta,{signal:r.controller.signal});
+       const issuedNow=now();
+       if(lease.expiresAt<=issuedNow||lease.expiresAt-issuedNow>P.MAX_GRANT_LIFETIME_MS)throw fail("capture-permission");
        const after=await inspectTopology(sender);
        if(closed||generation!==epoch||r.controller.signal.aborted||!P.sameStart(bindingFrom(after),meta))throw fail("identity-lost");
+       if(lease.expiresAt<=now())throw fail("capture-permission");
        session={lease,token:grant.token,relay:P.createRelayClient({endpoint:url,getSessionToken:()=>grant.token,fetchImpl,checkUpload:async(meta)=>{await current({topology:true,source:meta.source});}})};
        lanes.clear();for(const s of lease.sources)lanes.set(s.id,{pending:false,last:null,attempts:0,success:false});
        return {lease,microphoneAllowed:after.context.microphoneAllowed===true};
