@@ -469,3 +469,44 @@ test("TRN-11 derivative WAV ownership is erased on acceptance, revocation and st
  }
  assert.deepEqual(sent,[42]);assert.equal(context.closed,true);assert.equal(mic.stops+remote.stops,0);assert.equal(cap.snapshot().state,"stopped");
 });
+
+test("mixed-language segments within one window preserve literal chronology and independent roles",async()=>{
+ const segments=[
+  {startMs:100,endMs:900,text:"No, 12.5 mg.",language:"en"},
+  {startMs:950,endMs:1900,text:"Muchas gracias por esperar.",language:"es"},
+  {startMs:1950,endMs:2400,text:"ZXQV 123",language:"unknown"}
+ ];
+ const s=setup({send:async w=>({...response(w),segments})});
+ assert.equal((await s.enqueue(window("remote"))).ok,true);
+ const rows=s.snapshot().rows;
+ assert.deepEqual(rows.map(({startMs,endMs,text,language})=>({startMs,endMs,text,language})),segments);
+ assert.ok(rows.every(r=>r.role===ROLE.unknown&&r.speakerId===null));
+ assert.equal(s.assignRole(rows[0].id,ROLE.client),true);
+ assert.deepEqual(s.snapshot().rows.map(r=>r.role),[ROLE.client,ROLE.unknown,ROLE.unknown]);
+ assert.deepEqual(s.snapshot().rows.map(r=>r.text),segments.map(r=>r.text));
+});
+test("one synthetic Groq response with code-switching retains all literal text without role inference",async()=>{
+ const phrases=["No, 12.5 mg.","Muchas gracias por esperar.","ZXQV 123"];
+ const providerSegments=[{start:.45,end:1.25,text:phrases[0]},
+  {start:1.3,end:2.25,text:phrases[1]},{start:2.3,end:2.75,text:phrases[2]}];
+ let calls=0;
+ const authorize=async meta=>({captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,
+  zeroDataRetention:true,quotaConfirmed:true,binding:{...meta},expiresAt:Date.now()+60000});
+ const tx=createGroqTransport({getCredential:async()=>"synthetic-only",authorize,
+  fetchImpl:async(url,init)=>{
+   calls++;
+   assert.equal(url,"https://api.groq.com/openai/v1/audio/transcriptions");
+   assert.equal(init.body.has("language"),false);
+   assert.equal(init.body.has("prompt"),false);
+   return new Response(JSON.stringify({text:phrases.join(" "),language:"en",segments:providerSegments}),{status:200});
+  }});
+ const s=setup({send:tx});
+ assert.equal((await s.enqueue(window("remote"))).ok,true);
+ assert.equal(calls,1);
+ const rows=s.snapshot().rows;
+ assert.deepEqual(rows.map(r=>r.text),phrases);
+ assert.deepEqual(rows.map(r=>[r.startMs,r.endMs]),[[100,900],[950,1900],[1950,2400]]);
+ assert.ok(rows.every(r=>r.role===ROLE.unknown&&r.speakerId===null));
+ // The provider supplied only a window-wide language label. This fixture
+ // certifies literal content and identity separation, not per-segment LID.
+});
