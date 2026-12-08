@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import {webcrypto} from "node:crypto";
 
 // Report every independent contract, then fail closed. Labels are source-only, never data.
 const failures=[];let checks=0;
@@ -132,7 +133,72 @@ check("baseline:118 assert.ok(content.includes(\"presenceReason\"));",()=>{asser
 check("baseline:119 assert.ok(content.includes('if (readinessTimer) { clearInterval(readinessTimer); readinessTimer = null; }'));",()=>{assert.ok(content.includes('if (readinessTimer) { clearInterval(readinessTimer); readinessTimer = null; }'));});
 check("baseline:120 assert.ok(background.includes('event.action === \"INCOMING_DIALOG_CLOSED\") markIncomingDialogClosed(event)'));",()=>{assert.ok(background.includes('event.action === "INCOMING_DIALOG_CLOSED") markIncomingDialogClosed(event)'));});
 check("baseline:121 assert.ok(background.includes('INCOMING_ATTEMPT_ANSWERED'));",()=>{assert.ok(background.includes('INCOMING_ATTEMPT_ANSWERED'));});
-check("baseline:122 assert.ok(background.includes('record(\"MISSED_CALL_CLASSIFIED\", missed'));",()=>{assert.ok(background.includes('record("MISSED_CALL_CLASSIFIED", missed'));});
+// OBS-08 and OBS-003/05: only a dated official notice is a missed call.
+// Do not treat an unconfirmed attempt as an official loss.
+const mcSource=read("extension/missed-call-observation.js");
+check("baseline:122 official dated notice and independent unconfirmed attempt",()=>{
+  assert.ok(background.includes('record("INCOMING_ATTEMPT_UNCONFIRMED", missed'));
+  assert.ok(!background.includes('record("MISSED_CALL_CLASSIFIED", missed'));
+  assert.ok(background.includes("SignalMissedCallObservation.createMonitor"));
+  assert.ok(background.includes("missedCallMonitor.receive(message.report,sender)"));
+  assert.ok(mcSource.includes('event("MISSED_CALL_OFFICIAL_OBSERVED",r.payload'));
+  assert.ok(mcSource.includes("Object.values(s.notices).filter(x=>x.confirmed)"));
+  assert.ok(mcSource.includes("st.missedCalls=records.length"));
+});
+checks++;
+try{
+  const box={crypto:webcrypto,TextEncoder,URL,console};box.self=box;
+  vm.runInNewContext(mcSource,box);
+  const obs=box.SignalMissedCallObservation;
+  const state={effectifState:{totalCalls:13,missedCalls:4},effectifEvents:[]};
+  const port={runtime:{id:"fixture-extension"},storage:{local:{
+    async get(keys){return structuredClone(Object.fromEntries(keys.map(k=>[k,state[k]])));},
+    async set(data){Object.assign(state,structuredClone(data));}
+  }}};
+  const monitor=obs.createMonitor({
+    chrome:port,
+    append(e,done){const row={...e,sequence:state.effectifEvents.length+1};state.effectifEvents.push(row);done(row);},
+    async mutate(fn){fn(state.effectifState);return structuredClone(state.effectifState);}
+  });
+  const url="https://app.cloudinterpreter.com/profile/synthetic-account";
+  const sender={id:port.runtime.id,tab:{id:7,url},frameId:0,url};
+  const report=(reportId,notices,status="OBSERVED_NO_NOTICE")=>({
+    reportId,pageId:"fixture-page-01",screen:"PROFILE",revision:obs.REV,
+    observedAt:new Date().toISOString(),method:"poll",scanScope:"DOCUMENT",
+    scanComplete:true,scanError:false,unresolved:0,mainRuntimeActive:true,
+    mutationActive:true,pollActive:true,pollGapMs:10,notices,status
+  });
+  const official=()=>state.effectifEvents.filter(e=>e.action==="MISSED_CALL_OFFICIAL_OBSERVED");
+  assert.equal(obs.stamp("Missed Call"),null);
+  assert.equal(obs.stamp("Connect timeout 2026-12-08 08:00"),null);
+  assert.equal(obs.stamp("Missed Calls 2026-12-08 08:00"),null);
+  assert.equal(obs.stamp("Missed Call 2026-02-30 08:00"),null);
+  await monitor.receive(report("fixture-empty-01",[]),sender);
+  assert.equal(state.effectifState.missedCalls,0);
+  assert.equal(state.effectifState.missedLegacy.count,4);
+  assert.equal(official().length,0);
+  const attempt={action:"INCOMING_ATTEMPT_UNCONFIRMED",timestamp:new Date().toISOString(),sequence:state.effectifEvents.length+1,payload:{attemptId:"fixture-attempt-01"},tabId:7};
+  state.effectifEvents.push(attempt);
+  await monitor.observe(attempt);
+  assert.equal(state.effectifState.missedCalls,0);
+  assert.equal(official().length,0);
+  await monitor.receive(report("fixture-invalid-01",[{stampText:"not-a-dated-notice",surface:"SEMANTIC"}],"NOTICE_VISIBLE"),sender);
+  assert.equal(official().length,0);
+  const parsed=obs.stamp("Missed Call 2026-12-08 08:15:20");
+  assert.ok(parsed);
+  const notice={...parsed,surface:"SEMANTIC",nativeId:"fixture-notice-01"};
+  await assert.rejects(monitor.receive(report("fixture-untrusted-01",[notice],"NOTICE_VISIBLE"),{...sender,frameId:1}),/untrusted-observer-report/);
+  assert.equal(official().length,0);
+  await monitor.receive(report("fixture-positive-01",[notice],"NOTICE_VISIBLE"),sender);
+  assert.equal(state.effectifState.missedCalls,1);
+  assert.equal(official().length,1);
+  assert.equal(official()[0].payload.official,true);
+  assert.equal(state.effectifState.dailyMissedCalls["2026-12-08"],1);
+  assert.equal(state.effectifState.totalCalls,13,"not redefining statistics denominator");
+  await monitor.receive(report("fixture-duplicate-01",[notice],"NOTICE_VISIBLE"),sender);
+  assert.equal(state.effectifState.missedCalls,1);
+  assert.equal(official().length,1);
+}catch(e){console.error("OFFICIAL_NOTICE_SYNTHETIC_ERROR",e?.message);failures.push("baseline:122a official notice behavior: absence, invalid date, unconfirmed, untrusted, positive, duplicate");}
 check("baseline:123 assert.ok(observationSync.includes(\"callLifecycleCritical\"));",()=>{assert.ok(observationSync.includes("callLifecycleCritical"));});
 check("baseline:124 assert.ok(observationSync.includes(\"var callLifecycleReason = reason === \\\"call-lifecycle\\\"\"));",()=>{assert.ok(observationSync.includes("var callLifecycleReason = reason === \"call-lifecycle\""));});
 check("baseline:125 assert.ok(observationSync.includes(\"!callLifecycleReason\"));",()=>{assert.ok(observationSync.includes("!callLifecycleReason"));});
