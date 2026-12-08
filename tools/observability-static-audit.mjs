@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 
 // Report every independent contract, then fail closed. Labels are source-only, never data.
 const failures=[];let checks=0;
@@ -68,7 +69,9 @@ check("baseline:57 assert.ok(background.includes('importScripts(\"presence-guard
 check("baseline:58 assert.ok(background.includes('alarm.name===\"signal-observation-sync\"'));",()=>{assert.ok(background.includes('alarm.name==="signal-observation-sync"'));});
 check("baseline:59 assert.ok(background.includes('alarm.name===\"signal-observation-sync-retry\"'));",()=>{assert.ok(background.includes('alarm.name==="signal-observation-sync-retry"'));});
 check("baseline:60 assert.ok(background.includes('SignalObservationSync.flush(\"startup\"'));",()=>{assert.ok(background.includes('SignalObservationSync.flush("startup"'));});
-check("baseline:61 assert.ok(background.includes('SignalObservationSync.flush(\"alarm\"'));",()=>{assert.ok(background.includes('SignalObservationSync.flush("alarm"'));});
+check("baseline:61 automatic alarm flush with same checkpoint drain",()=>{assert.ok(background.includes('SignalObservationSync.flushAutomatic("alarm"'));});
+check("baseline:61a automatic single-flight coalesces",()=>{assert.ok(observationSync.includes("if(automaticFlight)return automaticFlight"));});
+check("baseline:61b automatic flush delegates to serialized checkpoint path",()=>{assert.ok(observationSync.includes("var run=flush(reason);automaticFlight=run;"));assert.ok(observationSync.includes("flushAutomatic:requestAutomaticFlush"));assert.ok(observationSync.includes("flushThroughInternal(target,state.pendingCheckpointReason"));});
 check("baseline:62 assert.ok(content.includes(\"PLATFORM_INTEGRITY_CHECK\"));",()=>{assert.ok(content.includes("PLATFORM_INTEGRITY_CHECK"));});
 check("baseline:63 assert.ok(background.includes(\"readOfficialStatsViaTrpc\"));",()=>{assert.ok(background.includes("readOfficialStatsViaTrpc"));});
 check("baseline:64 assert.ok(background.includes(\"SignalCaptionBridge\"));",()=>{assert.ok(background.includes("SignalCaptionBridge"));});
@@ -258,9 +261,9 @@ check("baseline:232 assert.ok(platformScreenshot.includes(\"EFFECTIF_SCREENSHOT_
 check("baseline:233 assert.ok(platformScreenshot.includes(\"EFFECTIF_SCREENSHOT_RESTORE\"));",()=>{assert.ok(platformScreenshot.includes("EFFECTIF_SCREENSHOT_RESTORE"));});
 check("baseline:234 assert.ok(platformScreenshot.includes(\"base64:b64\"));",()=>{assert.ok(platformScreenshot.includes("base64:b64"));});
 check("baseline:235 assert.equal(platformScreenshot.includes(\"imageBase64:b64\"),false);",()=>{assert.equal(platformScreenshot.includes("imageBase64:b64"),false);});
-check("baseline:236 assert.ok(relay.includes(\"SCREENSHOT_ENDPOINT\"));",()=>{assert.ok(relay.includes("SCREENSHOT_ENDPOINT"));});
-check("baseline:237 assert.ok(relay.includes(\"endpoint:SCREENSHOT_ENDPOINT\"));",()=>{assert.ok(relay.includes("endpoint:SCREENSHOT_ENDPOINT"));});
-check("baseline:238 assert.ok(relay.includes(\"screenshot.base64\"));",()=>{assert.ok(relay.includes("screenshot.base64"));});
+check("baseline:236 screenshot upload denies pending privacy review",()=>{assert.match(relay,/async function uploadScreenshot\(\)\{fail\("screenshots-disabled-pending-privacy-review"\);\}/);});
+check("baseline:237 no active screenshot destination",()=>{assert.ok(relay.includes("screenshotEndpoint:null"));});
+check("baseline:238 early denial before capture or transfer",()=>{assert.match(platformScreenshot,/async function captureActive\(reason\)\{\s*return \{ok:true,skipped:"screenshots-disabled-pending-privacy-review",results:\[\]\};/);assert.match(platformScreenshot,/function start\(\)\{\s*try\{chrome\.alarms\.clear\(ALARM_NAME\);\}catch\(_\)\{\}\s*\}/);});
 check("baseline:239 assert.equal(relay.match(/async function uploadScreenshot\\(/g)?.length||0,1);",()=>{assert.equal(relay.match(/async function uploadScreenshot\(/g)?.length||0,1);});
 check("baseline:240 assert.ok(screenshotRelay.includes(\"createHash\"));",()=>{assert.ok(screenshotRelay.includes("createHash"));});
 check("baseline:241 assert.ok(screenshotRelay.includes(\"computedHash\"));",()=>{assert.ok(screenshotRelay.includes("computedHash"));});
@@ -345,6 +348,22 @@ check("baseline:317 assert.equal(relay.includes(\"com.signalinterpreter.captionh
 check("baseline:321 assert.equal(/getUserMedia|MediaRecorder|createMediaStreamSource/.test(offscreen),false);",()=>{assert.equal(/getUserMedia|MediaRecorder|createMediaStreamSource/.test(offscreen),false);});
 check("baseline:322 assert.ok(offscreen.includes('captureScope:\"transcription-temporarily-disabled\"'));",()=>{assert.ok(offscreen.includes('captureScope:"transcription-temporarily-disabled"'));});
 
+// Synthetic negative test: deny all privileged APIs; no actual capture, tab, network, or storage.
+checks++;
+try {
+  let privileged=0,cleared=0;
+  const forbid=()=>{privileged++;throw new Error("unexpected privileged operation");};
+  const root={chrome:{tabs:{query:forbid,captureVisibleTab:forbid,sendMessage:forbid},storage:{local:{get:forbid,set:forbid}},alarms:{clear(){cleared++;},create:forbid}},fetch:forbid,console};
+  root.self=root;vm.runInNewContext(platformScreenshot,root);
+  const api=root.SignalPlatformScreenshot;
+  api.configure({record:forbid,relay:{uploadScreenshot:forbid}});
+  api.start();
+  for(const result of [await api.captureActive("manual"),await api.request("alarm")]){
+    assert.equal(result.skipped,"screenshots-disabled-pending-privacy-review");
+    assert.equal(result.results.length,0);
+  }
+  assert.equal(cleared,1);assert.equal(privileged,0);
+}catch(_){failures.push("baseline:238a synthetic screenshot denial before privileged calls");}
 console.log("OBSERVABILITY_STATIC_COUNTS="+JSON.stringify({checks,passed:checks-failures.length,failed:failures.length}));
 for(const label of failures)console.error("OBSERVABILITY_STATIC_FAIL "+label);
 assert.equal(failures.length,0,"Independent observability contracts failed; no PASS emitted");
