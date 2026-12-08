@@ -1,10 +1,11 @@
 {
   "schemaVersion": 1,
-  "purpose": "Cumulative 0.10.63 candidate: preserve OBS/Auto-Answer, carry TRA R33 and port read-only call identity; provider unconfigured, no live capture. Preserve all mandatory gates.",
+  "purpose": "Cumulative 0.10.63 candidate: preserve OBS/Auto-Answer, carry TRA R33 and port read-only call identity; provider unconfigured, no live capture. Preserve all mandatory gates. R53: restore OBS compatibility tests only, preserving every independent control and no runtime/payload changes.",
   "allowedPaths": [
     ".github/sprint-scope.json",
     ".github/workflows/extension-package.yml",
     ".github/workflows/native-caption-host.yml",
+    ".github/workflows/observability-audit.yml",
     "INSTALAR.ps1",
     "INSTRUCCIONES-ENTREGA.txt",
     "PREPARAR-Y-CARGAR.cmd",
@@ -48,10 +49,25 @@
     "tools/autoanswer-latency-regression-test.mjs",
     "tools/autoanswer-profile-overlay-regression-test.mjs",
     "tools/autoanswer-runtime-guard-test.mjs",
+    "tools/bundled-lab-sample-test.mjs",
+    "tools/call-caption-runtime-test.mjs",
+    "tools/call-export-runtime-test.mjs",
+    "tools/caption-language-spans-test.mjs",
     "tools/ci-autocontestador-latency.mjs",
+    "tools/cloud-login-bootstrap-test.mjs",
     "tools/dashboard-navigation-test.mjs",
+    "tools/earnings-overlay-tests.mjs",
+    "tools/hotload-active-call-test.mjs",
+    "tools/hotload-caption-runtime-test.mjs",
+    "tools/installer-inventory-shape-test.mjs",
+    "tools/live-caption-bridge-tests.mjs",
+    "tools/live-caption-core-test.mjs",
+    "tools/live-caption-static-audit.mjs",
+    "tools/live-reader-native-caption-regression-test.mjs",
+    "tools/microphone-feedback-test.mjs",
     "tools/microphone-preflight-test.mjs",
     "tools/observability-call-lifecycle-sync-test.mjs",
+    "tools/observability-static-audit.mjs",
     "tools/overlay-activation-regression-test.mjs",
     "tools/overlay-global-toggle-regression-test.mjs",
     "tools/pipeline-hotkey-consistency-test.mjs",
@@ -89,7 +105,7 @@
     ],
     "approver": "Interprete (operador)",
     "approvedAt": "2026-12-04T18:30:00-06:00",
-    "approvalReference": "SeryMente/Language#13 comment 7428336118; explicit OBS-009/16 authorization, 49 paths including the identified 11 critical paths; run 47434901273",
-    "reason": "Autorización expresa de integración aislada de OBS-009/16, incluyendo las 11 rutas críticas identificadas, conservando todos los controles obligatorios. No merge, instalación o despliegue. Operador 07/12/2026 solicita consolidar la versión más actual y resolver de extremo a extremo. Se conserva el conjunto crítico exacto previamente autorizado; se adapta el vínculo de documento en background/manifest y se alinea versión del instalador, sin nuevas capacidades de audio activo ni cambios a las protecciones."
+    "approvalReference": "SeryMente/Language#13 comment 7428336118; explicit OBS-009/16 authorization, 49 paths including the identified 11 critical paths; run 47434901273; TRA R53, operator literal 2026-12-08: COnsdierat previamente auotirzado por mi parte (after explanation of R50 exact 17 files).",
+    "reason": "Autorización expresa de integración aislada de OBS-009/16, incluyendo las 11 rutas críticas identificadas, conservando todos los controles obligatorios. No merge, instalación o despliegue. Operador 07/12/2026 solicita consolidar la versión más actual y resolver de extremo a extremo. Se conserva el conjunto crítico exacto previamente autorizado; se adapta el vínculo de documento en background/manifest y se alinea versión del instalador, sin nuevas capacidades de audio activo ni cambios a las protecciones. Interprete 08/12/2026 authorizes precisely the R50 OBS compatibility plan (17 paths, including this declaration); no change to critical paths, no self-applied label, no production approval."
   }
 }

@@ -48,9 +48,16 @@ jobs:
           node --check tools/pipeline-hotkey-consistency-test.mjs
           node --check tools/overlay-global-toggle-regression-test.mjs
           node --check tools/call-earnings-baseline-tests.mjs
-          node --check extension/live-caption-core.js
-          node --check extension/live-caption-bridge.js
-          node --check extension/live-caption-overlay.js
+          node --check extension/transcription-disabled.js
+          node --check extension/tra-opi/protocol.js
+          node --check extension/tra-opi/live-broker.js
+          node --check extension/tra-opi/live-controller.mjs
+          node --check extension/tra-opi/source-context.js
+          node --check extension/tra-opi/call-document.js
+          node --check extension/tra-opi/capture.mjs
+          node --check extension/tra-opi/engine.mjs
+          node --check extension/tra-opi/pcm-worklet.js
+          node --check extension/tra-opi/relay-client.mjs
           node --check extension/youtube-caption-adapter.js
           node --check extension/ui/popup.js
           node --check extension/ui/microphone-preflight.js
@@ -94,7 +101,7 @@ jobs:
         run: node tools/observability-screenshot-relay-test.mjs
       - name: Cloud login bootstrap unit test
         run: node tools/cloud-login-bootstrap-test.mjs
-      - name: Hotload caption reinjection runtime regression
+      - name: Protected-call hotload and safe-profile recovery regression
         run: node tools/hotload-caption-runtime-test.mjs
       - name: Hotload during active call unit test
         run: node tools/hotload-active-call-test.mjs
@@ -156,17 +163,17 @@ jobs:
         run: node tools/call-caption-runtime-test.mjs
       - name: Automatic call export and privacy runtime regression
         run: node tools/call-export-runtime-test.mjs
-      - name: Live Caption core unit test
+      - name: OPI literal dialogue and retired core isolation test
         run: node tools/live-caption-core-test.mjs
-      - name: Live Caption Native Messaging bridge transition test
+      - name: Retired native bridge isolation and OPI grant/session transition test
         run: node tools/live-caption-bridge-tests.mjs
       - name: Live Caption offscreen preview lifecycle test
         run: node tools/live-caption-offscreen-tests.mjs
       - name: Longitudinal microphone and overlays regression
         run: node tools/signal-interpreter-longitudinal-regression-test.mjs
-      - name: Native caption reader privacy regression
+      - name: Historical reader and ephemeral OPI privacy regression
         run: node tools/live-reader-native-caption-regression-test.mjs
-      - name: Live Caption static audit
+      - name: Retired native caption and OPI static safety audit
         run: node tools/live-caption-static-audit.mjs
       - name: Observability static audit
         run: node tools/observability-static-audit.mjs
