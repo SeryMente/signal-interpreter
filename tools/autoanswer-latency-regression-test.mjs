@@ -153,3 +153,44 @@ changed.h.chrome.tabs.query=async()=>[{id:9,url:call}];
 assert.equal((await changed.h.guard.authorize({modality:'OPI',requestId:'racing-preflight'},changed.h.sender)).error,'call-already-open','in-flight stale result cannot recreate proof');
 
 console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'sender, expiry, single-use, invalidation, stale-proof, route, lock, lab, API failure'}));
+
+
+/* SI-AUTO-EXT-018: use actual packaged availability helpers, no Chrome or real calls. */
+{
+ const src=fs.readFileSync('extension/content.js','utf8').replace(/\r\n/g,'\n');
+ const section=(a,b)=>{const start=src.indexOf(a),end=src.indexOf(b,start+1);assert.ok(start>=0&&end>start);return src.slice(start,end);};
+ const helpers=section('  function readAvailabilityState()','  function postAuthorizationRevalidationFailureCodes(')
+   +section('  function emitAutoAnswerReadiness(','  function mediaSnapshot(');
+ let scans=0,visibleReads=0,writes=0,end=0,status='online',link=null,emitted=[];
+ const controls=Array.from({length:1000},(_,i)=>({visible:i%2===0,getAttribute:key=>key==='aria-label'&&i===0?(status==='online'?'You are online':status==='offline'?'You are offline':'Other'):null,textContent:''}));
+ const ctx={Array,String,Number,encodeURIComponent,config:{autoAnswerEnabled:true},presenceState:{armed:true,generation:2,reason:'explicit-availability'},labSafetyLock:false,
+  isAuthorizedProfilePage:()=>true,normalized:s=>String(s).trim(),visibleElement:x=>{visibleReads++;return x.visible},PAGE_FAVICON_MARKER:'si-favicon',
+  document:{querySelector:()=>link,querySelectorAll:()=>{scans++;return controls},createElement:()=>{let value='';return {setAttribute(){},getAttribute:k=>k==='href'?value:null,set href(v){writes++;value=v;},get href(){return value;},remove(){link=null;}}},head:{appendChild:x=>link=x}},
+  chrome:{runtime:{sendMessage:m=>{if(m.type==='SIGNAL_PRESENCE_END')end++;return Promise.resolve({ok:true});}}},
+  incomingAttemptId:null,lastAvailability:'',routeTemplate:()=>'/profile/<ID>',location:{origin:'https://example.invalid',pathname:'/profile/fixture'},RUNTIME_VERSION:'fixture',
+  emit:(action,payload)=>emitted.push({action,payload}),setInterval:()=>1,clearInterval(){}};
+ vm.createContext(ctx);vm.runInContext(helpers+';this.detect=detectAvailability;this.readiness=autoAnswerReadiness;this.read=readAvailabilityState;',ctx);
+ assert.equal(ctx.detect(),'online');assert.equal(scans,1);assert.equal(visibleReads,639);assert.equal(writes,1);
+ assert.equal(ctx.detect(),'online');assert.equal(scans,2);assert.equal(writes,1,'unchanged favicon is not written again');
+ assert.equal(emitted.filter(e=>e.action==='AUTO_ANSWER_READINESS').length,2,'readiness evidence retained');
+ assert.equal(emitted.filter(e=>e.action==='AVAILABILITY_STATE').length,1,'state transitions retained');
+ status='offline';assert.equal(ctx.detect(),'offline');assert.equal(end,1);assert.equal(writes,2);
+ assert.equal(ctx.readiness().ready,false,'fresh offline check blocks');assert.equal(scans,4);
+ status='unknown';assert.equal(ctx.readiness().ready,false,'unknown remains fail closed');
+ status='online';ctx.presenceState.armed=false;assert.equal(ctx.readiness().ready,false,'presence remains required');
+ ctx.presenceState.armed=true;ctx.labSafetyLock=true;assert.equal(ctx.readiness().ready,false,'lab lock remains required');
+ ctx.labSafetyLock=false;ctx.config.autoAnswerEnabled=false;assert.equal(ctx.readiness().ready,false,'disabled remains required');
+ ctx.config.autoAnswerEnabled=true;assert.equal(ctx.readiness().ready,true);
+ // New observation always reads the current DOM; no cached status crosses an await.
+ status='offline';assert.equal(ctx.readiness().ready,false);
+ const hot=section('  async function autoAnswer() {','  function emitAutoAnswerReadiness(');
+ assert.ok(!hot.includes('syncPageFavicon('),'no cosmetic scan in the acceptance path');
+ assert.equal((hot.match(/\bautoAnswerReadiness\(\)/g)||[]).length,2,'fresh checks on both sides of authorization');
+ assert.ok(hot.includes('SIGNAL_PRESENCE_AUTHORIZE')&&hot.includes('SIGNAL_PRESENCE_VALIDATE'));
+ const obs=section('    observer = new MutationObserver(function (records) {','    observer.observe(document.documentElement,');
+ assert.ok(obs.indexOf('trackRoute("mutation")')<obs.indexOf('autoAnswer("mutation")'));
+ assert.ok(obs.indexOf('autoAnswer("mutation")')<obs.indexOf('detectAvailability()'));
+ assert.ok(obs.indexOf('autoAnswer("mutation")')<obs.indexOf('mapScreen("mutation")'));
+ assert.ok(!obs.includes('syncPageFavicon()'));
+ console.log('P0_LIGHTWEIGHT=PASS (bounded equivalent scan, single observation, unchanged favicon, offline/unknown/guard transitions, fresh checks, priority)');
+}
