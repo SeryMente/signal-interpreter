@@ -501,19 +501,17 @@
   }
 
   function renderRelayMomentLabels() {
-    if ($("lastAutomaticPublish")) $("lastAutomaticPublish").textContent = formatMoment(relayMomentState.automatic, "Nunca registrada");
-    if ($("lastManualPublish")) $("lastManualPublish").textContent = formatMoment(relayMomentState.manual, "Nunca registrada");
+    if ($("lastAutomaticPublish")) $("lastAutomaticPublish").textContent = formatMoment(relayMomentState.automatic, "Sin evidencia verificada");
+    if ($("lastManualPublish")) $("lastManualPublish").textContent = formatMoment(relayMomentState.manual, "Sin evidencia verificada");
     if ($("lastModelContextAccess")) $("lastModelContextAccess").textContent = formatMoment(relayMomentState.model, "No registrado");
   }
 
   async function renderRelayStatus() {
     try {
       var info=await SignalObservabilityRelay.getStatus();
-      var stored=await new Promise(function(resolve){chrome.storage.local.get(["signalObservationSyncState"],resolve);});
-      var syncState=stored.signalObservationSyncState||{};
       var history=info.publishHistory||{};
-       relayMomentState.automatic=history.lastAutomaticPublishAt||(syncState.destination==='google-drive'?syncState.lastAutomaticPublishAt:null)||null;
-       relayMomentState.manual=history.lastManualPublishAt||(syncState.destination==='google-drive'?syncState.lastManualPublishAt:null)||null;
+       relayMomentState.automatic=history.lastAutomaticPublishAt||null;
+       relayMomentState.manual=history.lastManualPublishAt||null;
        relayMomentState.model=info.modelContextAccess&&info.modelContextAccess.accessedAt||null;
        if($("githubSyncStatus")) $("githubSyncStatus").textContent=info.observationError ? "Drive: sincronización pendiente" : (info.reachable ? "Drive: última escritura verificada" : (info.connected ? "Drive vinculado" : "Drive sin vincular"));
        if($("githubAuthInfo")) $("githubAuthInfo").textContent=info.connected ? "Google Drive vinculado" : String(info.error||"Google Drive sin vincular");
@@ -589,7 +587,7 @@
     if (changes.cloudInterpreterLoginUsername) cloudInterpreterLoginUsername = String(changes.cloudInterpreterLoginUsername.newValue || "").trim() || DEFAULT_CLOUD_INTERPRETER_LOGIN_USERNAME;
     if (changes.effectifState) state = changes.effectifState.newValue || {};
     if (changes.effectifPlatformMirror) mirror = changes.effectifPlatformMirror.newValue || {};
-    if (changes.signalObservationSyncState || changes.siDriveDeveloperBindingV1 || changes.siDriveLastObservationV1) renderRelayStatus();
+    if (changes.signalObservationSyncState || changes.siDriveDeveloperBindingV1 || changes.siDriveLastObservationV1 || changes.siDriveVerifiedHistoryV1 || changes.siDriveLastVerifiedPublication_automatic || changes.siDriveLastVerifiedPublication_manual) renderRelayStatus();
     if (changes.effectifLastEvent && changes.effectifLastEvent.newValue) {
       var last = changes.effectifLastEvent.newValue;
       $("last").textContent = new Date(last.timestamp).toLocaleTimeString() + " â€” " + last.action;

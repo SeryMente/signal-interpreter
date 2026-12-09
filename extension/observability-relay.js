@@ -8,7 +8,7 @@ const DRIVE="https://www.googleapis.com/drive/v3";
 const UPLOAD="https://www.googleapis.com/upload/drive/v3";
 const USERINFO="https://openidconnect.googleapis.com/v1/userinfo";
 const BIND="siDriveDeveloperBindingV1";
-const FIELDS="id,name,parents,mimeType,trashed,ownedByMe,shared,appProperties,sha256Checksum,createdTime,modifiedTime";
+const FIELDS="id,name,parents,mimeType,trashed,ownedByMe,shared,appProperties,sha256Checksum,createdTime,modifiedTime,size";
 const PREF_REPLICA="siDriveSettingsReplicaV2", PREF_PENDING="siDriveSettingsPendingV2", HEALTH="siDriveAutoSyncHealthV2", AUTO_ALARM="si-drive-autosync-v2";
 const FOLDER="application/vnd.google-apps.folder";
 const ISO=()=>new Date().toISOString();
@@ -557,7 +557,14 @@ function uploadBatch(batch){
     if(!r||r.verified!==true||r.sha256!==digest||!r.fileId)fail("projection-receipt-mismatch");
     const delta=r.remoteCreatedAt&&safe.createdAt?Date.parse(r.remoteCreatedAt)-Date.parse(safe.createdAt):null;
     const remoteTimestampDeltaMs=Number.isFinite(delta)?delta:null;
-    await set("siDriveLastObservationV1",{subject:s.subject,fileId:r.fileId,sha256:r.sha256,at:r.relayReceivedAt,remoteCreatedAt:r.remoteCreatedAt,remoteTimestampDeltaMs,...(safe.taxonomyVersion?{taxonomyVersion:safe.taxonomyVersion,summary:safe.summary}:{})});
+    const last={subject:s.subject,fileId:r.fileId,sha256:r.sha256,at:r.relayReceivedAt,remoteCreatedAt:r.remoteCreatedAt,remoteTimestampDeltaMs,...(safe.taxonomyVersion?{taxonomyVersion:safe.taxonomyVersion,summary:safe.summary}:{})};
+    const kind=publicationKind(safe.trigger),receipt={kind,fileId:r.fileId,batchId:safe.batchId,sha256:r.sha256,at:r.remoteCreatedAt};
+    const writes={siDriveLastObservationV1:last};
+    if(verifiedPublication(receipt)){
+      const key="siDriveLastVerifiedPublication_"+kind,prior=await get(key);
+      writes[key]={subject:s.subject,verifiedAt:r.relayReceivedAt,receipt:newerPublication(prior?.subject===s.subject?prior.receipt:null,receipt)};
+    }
+    await chrome.storage.local.set(writes);
     return {...r,batchId:safe.batchId,remoteTimestampDeltaMs,membership};
   });ioQueue=run.catch(()=>{});return run;
 }
@@ -716,7 +723,7 @@ async function automaticSync(){
     if(!b)await session();
     const r=await syncSettings();
     if(r?.deferred)await updateHealth({lastAttemptAt:ISO(),deferred:r.deferred});
-    else if(r?.verified)await updateHealth({lastAttemptAt:ISO(),lastSettingsAt:ISO(),error:null,deferred:null});
+    else if(r?.verified){await updateHealth({lastAttemptAt:ISO(),lastSettingsAt:ISO(),error:null,deferred:null});refreshHistory().catch(()=>{});}
   }catch(e){await updateHealth({lastAttemptAt:ISO(),error:String(e?.message||e).slice(0,140)}).catch(()=>{});}
   finally{autoRunning=false;}
 }
@@ -728,12 +735,123 @@ function armAutomatic(){
   Promise.resolve().then(async()=>{if(!chrome.alarms?.get||!await chrome.alarms.get(AUTO_ALARM))chrome.alarms?.create(AUTO_ALARM,{delayInMinutes:1,periodInMinutes:1});}).catch(()=>{});
   Promise.resolve().then(async()=>{const h=await get(HEALTH);if(!h?.lastAttemptAt||Date.now()-Date.parse(h.lastAttemptAt)>=30000)await automaticSync();}).catch(()=>{});
 }
+// Drive-only publication history and model context receipts. No credentials or event bodies in cache.
+const HISTORY="siDriveVerifiedHistoryV1",HISTORY_ATTEMPT="siDriveHistoryAttemptV1",MAX_HISTORY_BYTES=8*1024*1024;
+const publicationKind=t=>t==="manual"?"manual":typeof t==="string"&&/^(?:scheduled|startup|alarm|retry|critical|event-threshold|event-window|call-answered|call-ended|call-lifecycle|runtime-start|runtime-startup|heartbeat|periodic|automatic)$/.test(t)?"automatic":null;
+const digestOk=x=>typeof x==="string"&&/^[a-f0-9]{64}$/i.test(x);
+const driveId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{10,128}$/.test(x);
+const batchIdOk=x=>typeof x==="string"&&/^batch-[a-f0-9-]{36}$/i.test(x);
+const contextIdOk=x=>typeof x==="string"&&/^context-[a-f0-9-]{36}$/i.test(x);
+function verifiedPublication(x){return !!(x&&driveId(x.fileId)&&digestOk(x.sha256)&&batchIdOk(x.batchId)&&timestamp(x.at)&&["automatic","manual"].includes(x.kind));}
+function newerPublication(a,b){if(!verifiedPublication(a))return verifiedPublication(b)?b:null;if(!verifiedPublication(b))return a;return Date.parse(a.at)>=Date.parse(b.at)?a:b;}
+async function historyGuard(s){const st=await get("effectifState");if(!st||activeCall(st))fail("history-deferred-active-or-unknown-call");await stillBound(s);}
+async function historyReq(s,url,options){await historyGuard(s);const v=await req(s.token,url,options);await historyGuard(s);return v;}
+async function historyFolder(s,kind,parent){
+  if(parent&&!driveId(parent))fail("history-parent-invalid");
+  const q="trashed = false and appProperties has { key='siFolder' and value='"+kind+"' }"+(parent?" and '"+parent+"' in parents":"");
+  const r=await historyReq(s,DRIVE+"/files?spaces=drive&pageSize=2&fields="+encodeURIComponent("nextPageToken,incompleteSearch,files("+FIELDS+")")+"&q="+encodeURIComponent(q));
+  if(r.incompleteSearch||r.nextPageToken||!Array.isArray(r.files)||r.files.length>1)fail("history-folder-ambiguous");
+  return r.files.length?checkFolder(r.files[0],kind,parent):null;
+}
+async function existingEventsFolder(s){
+  const root=await historyFolder(s,"root-v1",null);if(!root)return null;
+  const obs=await historyFolder(s,"observability-v1",root);if(!obs)return null;
+  return historyFolder(s,"events-v1",obs);
+}
+function historyMeta(f,parent,kind){
+  if(!privateFile(f)||!driveId(f.id)||f.mimeType!=="application/json"||f.parents?.length!==1||f.parents[0]!==parent||f.appProperties?.siKind!==kind||!digestOk(f.sha256Checksum)||!timestamp(f.createdTime)||!Number.isSafeInteger(Number(f.size))||Number(f.size)<2||Number(f.size)>MAX_HISTORY_BYTES)fail("history-record-identity");
+  return f;
+}
+async function checkedHistoryJson(s,f,parent,kind){
+  historyMeta(f,parent,kind);
+  const raw=await historyReq(s,DRIVE+"/files/"+encodeURIComponent(f.id)+"?alt=media",{raw:true});
+  if(new TextEncoder().encode(raw).length!==Number(f.size)||await hash(raw)!==f.sha256Checksum.toLowerCase())fail("history-record-digest");
+  return JSON.parse(raw);
+}
+async function historyList(s,parent,kind,pageSize,pageToken,logicalId){
+  if(!driveId(parent)||!["observation-v1","model-context-access-v1","model-context-read-v1"].includes(kind))fail("history-query");
+  if(logicalId&&!contextIdOk(logicalId)&&!/^context-[a-f0-9-]{36}-ack$/i.test(logicalId))fail("history-logical-id");
+  const q="'"+parent+"' in parents and trashed = false and appProperties has { key='siKind' and value='"+kind+"' }"+(logicalId?" and appProperties has { key='logicalId' and value='"+logicalId+"' }":"");
+  const r=await historyReq(s,DRIVE+"/files?spaces=drive&pageSize="+pageSize+"&orderBy=createdTime%20desc&fields="+encodeURIComponent("nextPageToken,incompleteSearch,files("+FIELDS+")")+"&q="+encodeURIComponent(q)+(pageToken?"&pageToken="+encodeURIComponent(pageToken):""));
+  if(r.incompleteSearch||!Array.isArray(r.files)||r.files.length>pageSize||r.nextPageToken&&(typeof r.nextPageToken!=="string"||r.nextPageToken.length>2048||r.nextPageToken===pageToken))fail("history-list-incomplete");
+  const ids=new Set();for(let i=0;i<r.files.length;i++){const f=historyMeta(r.files[i],parent,kind);if(ids.has(f.id)||i&&Date.parse(f.createdTime)>Date.parse(r.files[i-1].createdTime))fail("history-list-order");ids.add(f.id);}
+  return r;
+}
+function checkSourceBatch(b,f){if(!["signal-interpreter-drive-observation-batch/v1","signal-interpreter-drive-observation-batch/v3"].includes(b?.schema)||!batchIdOk(b.batchId)||b.batchId!==f.appProperties.logicalId||!Array.isArray(b.events)||b.events.length<1||b.events.length>200)fail("history-source-batch");return b;}
+async function historyById(s,id,parent,kind,sha){if(!driveId(id)||!digestOk(sha))fail("history-source-id");const f=await historyReq(s,DRIVE+"/files/"+encodeURIComponent(id)+"?fields="+encodeURIComponent(FIELDS));if(f.id!==id||f.sha256Checksum?.toLowerCase()!==sha.toLowerCase())fail("history-source-digest");return {file:f,body:await checkedHistoryJson(s,f,parent,kind)};}
+async function readModelContextAccess(s,parent){
+  const r=await historyList(s,parent,"model-context-access-v1",2,null,null);
+  if(!r.files.length){if(r.nextPageToken)fail("history-context-incomplete");return null;}
+  const f=r.files[0],ack=await checkedHistoryJson(s,f,parent,"model-context-access-v1"),subjectSha256=await hash(s.subject);
+  if(ack?.schema!=="observability-model-context-access/v2"||ack.actor!=="constructor-model"||ack.action!=="context-enrichment"||ack.acknowledged!==true||ack.subjectSha256!==subjectSha256||!contextIdOk(ack.readId)||f.appProperties.logicalId!==ack.readId+"-ack"||!driveId(ack.readFileId)||!digestOk(ack.readSha256))fail("history-context-ack");
+  const unique=await historyList(s,parent,"model-context-access-v1",2,null,ack.readId+"-ack");
+  if(unique.nextPageToken||unique.files.length!==1||unique.files[0].id!==f.id)fail("history-context-duplicate");
+  const proof=await historyById(s,ack.readFileId,parent,"model-context-read-v1",ack.readSha256),p=proof.body;
+  if(p?.schema!=="observability-model-context-read/v1"||p.readId!==ack.readId||proof.file.appProperties.logicalId!==p.readId||p.subjectSha256!==subjectSha256||!driveId(p.sourceFileId)||!digestOk(p.sourceSha256)||!batchIdOk(p.sourceBatchId)||Date.parse(proof.file.createdTime)>Date.parse(f.createdTime))fail("history-context-proof");
+  if(ack.sourceFileId!==p.sourceFileId||ack.sourceSha256!==p.sourceSha256||ack.sourceBatchId!==p.sourceBatchId)fail("history-context-source");
+  const source=await historyById(s,p.sourceFileId,parent,"observation-v1",p.sourceSha256);checkSourceBatch(source.body,source.file);
+  if(source.body.batchId!==p.sourceBatchId||Date.parse(source.file.createdTime)>Date.parse(proof.file.createdTime))fail("history-context-source-time");
+  return {accessedAt:proof.file.createdTime,acknowledgedAt:f.createdTime,actor:ack.actor,action:ack.action,sourceBatchId:p.sourceBatchId,sourceSha256:p.sourceSha256,receiptFileId:f.id,receiptSha256:f.sha256Checksum.toLowerCase(),verified:true};
+}
+let historyFlight=null;
+async function refreshHistoryOnce(){
+  const b=await get(BIND),st=await get("effectifState"),now=Date.now();
+  if(!b?.enabled||!b.subject||!st||activeCall(st))return {ok:false,deferred:"active-or-unverified"};
+  const last=await get(HISTORY_ATTEMPT),old=await get(HISTORY);
+  const cadence=old?.subject===b.subject&&!old.scan&&["VERIFIED_SCAN","NO_VERIFIED_HISTORY"].includes(old.state)?300000:60000;
+  if(last?.subject===b.subject&&Number.isFinite(last.at)&&now>=last.at&&now-last.at<cadence)return {ok:true,deferred:"bounded-cadence"};
+  // Persist attempt before network, so worker suspension cannot restart a request storm.
+  await set(HISTORY_ATTEMPT,{subject:b.subject,at:now});
+  let prior=old?.subject===b.subject?old:null;
+  try{
+    const s=await session();await historyGuard(s);const parent=await existingEventsFolder(s);
+    if(!parent){await historyGuard(s);await set(HISTORY,{subject:s.subject,at:ISO(),state:"NO_VERIFIED_HISTORY",automatic:null,manual:null,model:null,scan:null,contextState:"NO_VERIFIED_RECEIPT"});return {ok:true};}
+    if(prior?.parent!==parent)prior=null;
+    // One bounded page per existing idle tick. Persist cursor across worker suspension.
+    const resume=prior?.scan,validResume=resume&&resume.pages<256&&typeof resume.token==="string"&&resume.token.length<=2048;
+    const scan=validResume?{...resume}:{token:null,pages:0,found:{automatic:null,manual:null},lastAt:null,unknown:false};
+    const r=await historyList(s,parent,"observation-v1",4,scan.token,null);
+    let previous=scan.lastAt;
+    for(const f of r.files){
+      if(previous&&Date.parse(f.createdTime)>Date.parse(previous))fail("history-page-order");previous=f.createdTime;
+      const p=checkSourceBatch(await checkedHistoryJson(s,f,parent,"observation-v1"),f),kind=publicationKind(p.trigger);
+      if(!kind){scan.unknown=true;continue;}
+      const value={kind,fileId:f.id,batchId:p.batchId,sha256:f.sha256Checksum.toLowerCase(),at:f.createdTime};
+      scan.found[kind]=newerPublication(scan.found[kind],value);
+    }
+    const done=!!(scan.found.automatic&&scan.found.manual)||!r.nextPageToken;
+    const nextScan=done||scan.pages>=255?null:{token:r.nextPageToken,pages:scan.pages+1,found:scan.found,lastAt:previous,unknown:scan.unknown};
+    let model=null,contextState="NO_VERIFIED_RECEIPT";
+    try{model=await readModelContextAccess(s,parent);if(model)contextState="VERIFIED";}catch(_){contextState="UNVERIFIED";}
+    await historyGuard(s);
+    const result={subject:s.subject,parent,at:ISO(),state:done&&!scan.unknown?"VERIFIED_SCAN":"PARTIAL_SCAN",automatic:done&&!scan.unknown?scan.found.automatic:newerPublication(prior?.automatic,scan.found.automatic),manual:done&&!scan.unknown?scan.found.manual:newerPublication(prior?.manual,scan.found.manual),model,contextState,scan:nextScan};
+    await set(HISTORY,result);return {ok:true,state:result.state,contextState};
+  }catch(e){
+    // Fail closed on account changes, failed search or tampered evidence. Do not
+    // publish a false "never" or promote an old unverified local timestamp.
+    const current=await get(BIND);
+    if(current?.enabled&&current.subject===b.subject&&!activeCall(await get("effectifState")))await set(HISTORY,{subject:b.subject,parent:prior?.parent||null,at:ISO(),state:"UNVERIFIED",automatic:null,manual:null,model:null,contextState:"UNVERIFIED",scan:null});
+    return {ok:false,error:"history-unverified"};
+  }
+}
+function refreshHistory(){if(historyFlight)return historyFlight;historyFlight=refreshHistoryOnce().finally(()=>{historyFlight=null;});return historyFlight;}
+
 async function getStatus(){
   const b=await get(BIND), last=await get("siDriveLastObservationV1"), folder=await get("siDriveFolderV1_root-v1"), health=await get(HEALTH)||{};
   const sync=await get("signalObservationSyncState")||{};
   const connected=!!(configReady()&&b?.enabled&&b.subject);
   const observationError=connected&&sync.lastError?"observation-sync-pending":null;
-  return {configured:configReady(),connected,reachable:connected&&last?.subject===b.subject&&!observationError,observationError,pendingObservationCount:Number(sync.pendingCount)||0,lastObservationAttemptAt:sync.lastAttemptAt||null,role:connected?"DEVELOPER":"UNBOUND",email:connected?b.email:null,repository:"Google Drive",mode:"direct-drive-developer-auto-v2",lastSettingsAt:health.lastSettingsAt||null,settingsSyncError:health.error||null,settingsDeferred:health.deferred||null,folderId:connected&&folder?.subject===b.subject?folder.id:null,lastObservationAt:connected&&last?.subject===b.subject?last.at:null,error:connected?null:(configReady()?"Vincula tu cuenta Developer":"Falta configurar el cliente OAuth y la cuenta Developer")};
+  const cached=await get(HISTORY), history=connected&&cached?.subject===b.subject?cached:null;
+  const localAutomatic=await get("siDriveLastVerifiedPublication_automatic"),localManual=await get("siDriveLastVerifiedPublication_manual");
+  function eligibleLocal(x){
+    if(!connected||x?.subject!==b.subject||!verifiedPublication(x.receipt)||!timestamp(x.verifiedAt)||history?.state==="UNVERIFIED")return null;
+    if(history&&["VERIFIED_SCAN","NO_VERIFIED_HISTORY"].includes(history.state)&&!(Date.parse(x.verifiedAt)>Date.parse(history.at)))return null;
+    return x.receipt;
+  }
+  const automatic=newerPublication(history?.automatic,eligibleLocal(localAutomatic)),manual=newerPublication(history?.manual,eligibleLocal(localManual));
+  const publishHistory={lastAutomaticPublishAt:automatic?.at||null,lastManualPublishAt:manual?.at||null,status:history?.state||"UNVERIFIED",verifiedAt:history?.at||null,automatic,manual};
+  const modelContextAccess=history?.contextState==="VERIFIED"?history.model:null;
+  return {publishHistory,modelContextAccess,modelContextAccessState:history?.contextState||"UNVERIFIED",configured:configReady(),connected,reachable:connected&&last?.subject===b.subject&&!observationError,observationError,pendingObservationCount:Number(sync.pendingCount)||0,lastObservationAttemptAt:sync.lastAttemptAt||null,role:connected?"DEVELOPER":"UNBOUND",email:connected?b.email:null,repository:"Google Drive",mode:"direct-drive-developer-auto-v2",lastSettingsAt:health.lastSettingsAt||null,settingsSyncError:health.error||null,settingsDeferred:health.deferred||null,folderId:connected&&folder?.subject===b.subject?folder.id:null,lastObservationAt:connected&&last?.subject===b.subject?last.at:null,error:connected?null:(configReady()?"Vincula tu cuenta Developer":"Falta configurar el cliente OAuth y la cuenta Developer")};
 }
 async function uploadScreenshot(){fail("screenshots-disabled-pending-privacy-review");}
 if(typeof document==="undefined"&&chrome.storage?.onChanged){
@@ -794,5 +912,5 @@ async function uploadIncident(input){
   return frozen.manifest;
 }
 
-global.SignalObservabilityRelay={getStatus,connectDeveloper,disconnect,syncSettings,uploadBatch,uploadIncident,uploadScreenshot,repository:"Google Drive",endpoint:DRIVE,screenshotEndpoint:null};
+global.SignalObservabilityRelay={getStatus,refreshHistory,connectDeveloper,disconnect,syncSettings,uploadBatch,uploadIncident,uploadScreenshot,repository:"Google Drive",endpoint:DRIVE,screenshotEndpoint:null};
 })(typeof self!=="undefined"?self:window);

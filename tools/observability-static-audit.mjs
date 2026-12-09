@@ -369,7 +369,7 @@ check("baseline:274 assert.ok(screenshotRelay.includes(\"getObservationsBranch()
 check("baseline:275 assert.ok(branchConfig.includes(\"OBSERVATIONS_BRANCH\"));",()=>{assert.ok(branchConfig.includes("OBSERVATIONS_BRANCH"));});
 check("baseline:276 assert.ok(branchConfig.includes('branch.toLowerCase() === \"main\"'));",()=>{assert.ok(branchConfig.includes('branch.toLowerCase() === "main"'));});
 check("baseline:277 assert.ok(branchConfigTest.includes(\"OBSERVABILITY_BRANCH_CONFIG_TEST=PASS\"));",()=>{assert.ok(branchConfigTest.includes("OBSERVABILITY_BRANCH_CONFIG_TEST=PASS"));});
-check("baseline:278 assert.ok(modelContextAccess.includes(\"getObservationsBranch\"));",()=>{assert.ok(modelContextAccess.includes("getObservationsBranch"));});
+check("baseline:278 Drive context source verification and explicit acknowledgment",()=>{assert.ok(modelContextAccess.includes("verifyContextSource"));assert.ok(modelContextAccess.includes("explicit-model-read-ack-required"));assert.ok(modelContextAccess.includes("model-context-read-v1"));assert.ok(modelContextAccess.includes("model-context-access-v1"));assert.equal(/getObservationsBranch|execFileSync|api\.github\.com/.test(modelContextAccess),false);});
 check("baseline:279 assert.equal(modelContextAccess.includes(\"?ref=main\"),false,\"context reader must not read main\");",()=>{assert.equal(modelContextAccess.includes("?ref=main"),false,"context reader must not read main");});
 check("baseline:280 assert.equal(modelContextAccess.includes(\"branch=main\"),false,\"context writer must not write main\");",()=>{assert.equal(modelContextAccess.includes("branch=main"),false,"context writer must not write main");});
 check("baseline:281 assert.ok(auditWorkflow.includes(\"node tools/observability-branch-config-test.mjs\"));",()=>{assert.ok(auditWorkflow.includes("node tools/observability-branch-config-test.mjs"));});
@@ -430,6 +430,8 @@ try {
   }
   assert.equal(cleared,1);assert.equal(privileged,0);
 }catch(_){failures.push("baseline:238a synthetic screenshot denial before privileged calls");}
+checks++;
+try{await import("./observability-drive-context-test.mjs");}catch(e){failures.push("Drive history and context receipt functional regressions: "+String(e.message||e).slice(0,160));}
 console.log("OBSERVABILITY_STATIC_COUNTS="+JSON.stringify({checks,passed:checks-failures.length,failed:failures.length}));
 for(const label of failures)console.error("OBSERVABILITY_STATIC_FAIL "+label);
 assert.equal(failures.length,0,"Independent observability contracts failed; no PASS emitted");
