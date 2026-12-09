@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const manifest=JSON.parse(fs.readFileSync('manifest.json','utf8')),bg=fs.readFileSync('extension/background.js','utf8'),offscreen=fs.readFileSync('extension/offscreen.js','utf8');
-assert.equal(manifest.version,'0.10.63');
+assert.equal(manifest.version,'0.10.64');
 const scheduler=bg.slice(bg.indexOf('async function scheduleSafeRuntimeReload'),bg.indexOf('async function coordinateUpdateAvailability'));
 assert(scheduler.includes('readHotloadSafetySnapshot(trigger)')&&scheduler.includes('hotloadSnapshotBlocked(snapshot)'));
 assert(scheduler.includes('HOTLOAD_RELOAD_BLOCKED_PROTECTED_CALL_CONTEXT'));

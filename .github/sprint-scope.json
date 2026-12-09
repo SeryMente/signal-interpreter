@@ -1,8 +1,9 @@
 {
     "schemaVersion":  1,
-    "purpose":  "Cumulative Signal Interpreter 0.10.64: reconcile exact AC C03/C05, OBS local custody and Drive tests, and OVE owner-supplied payload; preserve TRA and all mandatory gates.",
+    "purpose":  "Cumulative Signal Interpreter 0.10.64: reconcile exact AC C03/C05, OBS local custody and Drive tests, and OVE owner-supplied payload; preserve TRA and all mandatory gates. Align exact expected release version in nine inherited source assertions and packaging workflow; preserve every assertion, test and gate.",
     "allowedPaths":  [
                          ".github/sprint-scope.json",
+                         ".github/workflows/extension-package.yml",
                          "extension/background.js",
                          "extension/content.js",
                          "extension/observability-relay.js",
@@ -23,10 +24,19 @@
                          "tools/autoanswer-latency-regression-test.mjs",
                          "tools/autoanswer-profile-overlay-regression-test.mjs",
                          "tools/autoanswer-runtime-guard-test.mjs",
+                         "tools/cloud-login-bootstrap-test.mjs",
                          "tools/dashboard-navigation-test.mjs",
+                         "tools/earnings-overlay-tests.mjs",
+                         "tools/hotload-active-call-test.mjs",
+                         "tools/installer-inventory-shape-test.mjs",
+                         "tools/live-caption-static-audit.mjs",
+                         "tools/microphone-feedback-test.mjs",
+                         "tools/microphone-preflight-test.mjs",
                          "tools/observability-drive-context-test.mjs",
+                         "tools/observability-static-audit.mjs",
                          "tools/overlay-activation-regression-test.mjs",
                          "tools/overlay-global-toggle-regression-test.mjs",
+                         "tools/pipeline-hotkey-consistency-test.mjs",
                          "tools/portable-root-test.mjs",
                          "tools/presence-connect-test.mjs",
                          "tools/presence-guard-test.mjs",
@@ -46,6 +56,6 @@
                                       "approver":  "Interprete (operator)",
                                       "approvedAt":  "2026-12-09T19:05:35.2404251Z",
                                       "approvalReference":  "Direct operator mandate 2026-12-09: consolida la actualizacion y dejala instalada; REsuelvelo; three already prepared owner contributions AC C05 7561833842, OBS C06 7561507081, OVE 7558478250; verified package inventory aa78ddc7165efaaef35b4bfe685b38772a3a1b0e4ec39f0aa4bbb7bb422d7d84.",
-                                      "reason":  "Exact bounded cumulative candidate on certified 0.10.63; no new permissions, no functional TRA change, no modification of policy enforcement, no maintainer label or independent approval inferred."
+                                      "reason":  "Exact bounded cumulative candidate on certified 0.10.63; no new permissions, no functional TRA change, no modification of policy enforcement, no maintainer label or independent approval inferred. Source-only release-version alignment does not change runtime behavior or remove any gate."
                                   }
 }

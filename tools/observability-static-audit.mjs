@@ -48,7 +48,7 @@ const branchConfigTest=read("tools/observability-branch-config-test.mjs");
 const modelContextAccess=read("tools/observability-model-context-access.mjs");
 const freshnessWorkflow=read(".github/workflows/observability-freshness.yml");
 
-check("baseline:45 assert.equal(manifest.version,\"0.10.63\");",()=>{assert.equal(manifest.version,"0.10.63");});
+check("baseline:45 assert.equal(manifest.version,\"0.10.64\");",()=>{assert.equal(manifest.version,"0.10.64");});
 check("baseline:46 assert.equal(manifest.permissions.includes(\"nativeMessaging\"),false);",()=>{assert.equal(manifest.permissions.includes("nativeMessaging"),false);});
 check("baseline:47 assert.ok(manifest.permissions.includes(\"storage\"));",()=>{assert.ok(manifest.permissions.includes("storage"));});
 check("baseline:48 assert.ok(manifest.permissions.includes(\"alarms\"));",()=>{assert.ok(manifest.permissions.includes("alarms"));});
