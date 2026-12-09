@@ -8,7 +8,7 @@ const relay=fs.readFileSync(new URL("../extension/observability-relay.js",import
 const root="fixtureRoot0001",obs="fixtureObs00001",parent="fixtureEvents01",subject="fixture-subject",email="the.willfreeman@gmail.com";
 const batch=(n,t)=>({schema:"signal-interpreter-drive-observation-batch/v3",batchId:"batch-00000000-0000-4000-8000-"+String(n).padStart(12,"0"),trigger:t,events:[{sequence:n,action:"TEST"}]});
 function harness(){
- const files=new Map(),bodies=new Map(),storage={siDriveDeveloperBindingV1:{enabled:true,subject,email},effectifState:{inCall:false}},calls=[];
+ const metadata=new Map(),legacyRows=[]; const files=new Map(),bodies=new Map(),storage={siDriveDeveloperBindingV1:{enabled:true,subject,email},effectifState:{inCall:false}},calls=[];
  let serial=0,deny=false,who={sub:subject,email,email_verified:true},incomplete=false,corrupt=null,activeAfter=null;
  const folder=(id,kind,p)=>files.set(id,{id,mimeType:"application/vnd.google-apps.folder",ownedByMe:true,shared:false,trashed:false,parents:p?[p]:[],appProperties:{siFolder:kind}});
  folder(root,"root-v1");folder(obs,"observability-v1",root);folder(parent,"events-v1",obs);
@@ -41,11 +41,11 @@ function harness(){
  }
  const chrome={runtime:{getManifest:()=>({version:"0.10.63",oauth2:{client_id:"fixture.apps.googleusercontent.com"}})},storage:{local:{async get(keys){return Object.fromEntries(keys.map(k=>[k,structuredClone(storage[k])]));},async set(values){Object.assign(storage,structuredClone(values));}}},identity:{getAuthToken:async()=>({token:"fixture",grantedScopes:["https://www.googleapis.com/auth/drive.file"]}),removeCachedAuthToken:async()=>{}}};
  function instance(){
-  const box={chrome,crypto:webcrypto,TextEncoder,URL,AbortController,setTimeout,clearTimeout,document:{},console,fetch:async(url,opt)=>{try{const x=await request(url,opt);return {ok:true,json:async()=>x,text:async()=>typeof x==="string"?x:JSON.stringify(x)}}catch(e){return {ok:false,status:e.status||403}}}};
+  const box={chrome,crypto:webcrypto,TextEncoder,URL,AbortController,setTimeout,clearTimeout,document:{},console,KhoraTelemetryDB:{async getMetadata(k){return structuredClone(metadata.get(k)||null)},async putMetadata(k,v){metadata.set(k,structuredClone(v))},async getLegacyRingCustodyPage(after,limit,excluded=[]){const rows=legacyRows.filter(x=>x.sequence>after&&!excluded.includes(x.sequence));return {schema:1,count:legacyRows.length,rows:structuredClone(rows.slice(0,limit)),complete:rows.length<=limit}}},SignalObservationSync:{safeEvent(e){return structuredClone(e)}},fetch:async(url,opt)=>{try{const x=await request(url,opt);return {ok:true,json:async()=>x,text:async()=>typeof x==="string"?x:JSON.stringify(x)}}catch(e){return {ok:false,status:e.status||403}}}};
   box.self=box;vm.runInNewContext(relay,box);return box.SignalObservabilityRelay;
  }
  const reader=(mode,fileId,digest,confirm=false,sub=subject)=>constructorContext({mode,parent,fileId,digest,subject:sub,confirm,request});
- return {files,bodies,storage,calls,add,m,a,instance,reader,setDeny:x=>deny=x,setWho:x=>who=x,setIncomplete:x=>incomplete=x,setCorrupt:x=>corrupt=x,setActiveAfter:x=>activeAfter=x,reset:()=>delete storage.siDriveHistoryAttemptV1};
+ return {files,bodies,storage,calls,metadata,legacyRows,add,m,a,instance,reader,setDeny:x=>deny=x,setWho:x=>who=x,setIncomplete:x=>incomplete=x,setCorrupt:x=>corrupt=x,setActiveAfter:x=>activeAfter=x,reset:()=>delete storage.siDriveHistoryAttemptV1};
 }
 let count=0;
 async function check(name,fn){await fn();count++;console.log("PASS "+name);}
@@ -80,4 +80,39 @@ await check("revoked or unverified remote history does not promote stale local r
  h.files.get(v.fileId).shared=true;h.reset();assert.equal((await r.refreshHistory()).ok,false);
  assert.equal((await r.getStatus()).publishHistory.lastManualPublishAt,null);
 });
-console.log("OBS_DRIVE_CONTEXT_TESTS="+count+"/14 PASS; MOCK_ONLY; LIVE_DRIVE_CALLS=0");
+
+const legacyKey="legacy-ring-custody/v1/export",kind="legacy-ring-custody-v1";
+function addLegacy(h,n=23989){
+ const e={id:"fixture-event-"+n,sequence:n,timestamp:"2026-12-09T15:49:08.000Z",action:"INCOMING_RING_SIGNAL",level:"info",payload:{attemptId:"fixture-attempt",text:"RAW_PRIVATE_FIXTURE_TEXT",apiKey:"RAW_PRIVATE_FIXTURE_KEY",audio:"RAW_PRIVATE_FIXTURE_AUDIO"}};
+ const eventJson=JSON.stringify(e);h.legacyRows.push({schema:1,sequence:n,eventJson,bytes:Buffer.byteLength(eventJson),disposition:"MISSING_PRIMARY",remoteMembership:"UNKNOWN"});}
+const archives=h=>Array.from(h.files.values()).filter(f=>f.appProperties?.siKind===kind);
+await check("legacy projection in Drive separate from live receipts, no raw data or ACK mutation",async()=>{
+ const h=harness();addLegacy(h);addLegacy(h,23990);h.storage.signalObservationSyncState={ackedSequence:24488};const r=h.instance();
+ const x=await r.syncLegacyRingCustody();assert.equal(x.verified,true,JSON.stringify(x));assert.equal(x.archived,2);assert.equal(archives(h).length,1);
+ const body=h.bodies.get(archives(h)[0].id),v=JSON.parse(body);assert.equal(v.remoteMembership,"UNKNOWN");assert.deepEqual(v.sourceSequences,[23989,23990]);assert.ok(!body.includes("RAW_PRIVATE_FIXTURE"));assert.ok(!body.includes("fixture-attempt"));assert.equal(h.storage.signalObservationSyncState.ackedSequence,24488);assert.equal(h.legacyRows.length,2);assert.equal(h.metadata.get(legacyKey).pending,null);
+ const before=h.calls.length;assert.equal((await h.instance().syncLegacyRingCustody()).skipped,"clean");assert.equal(h.calls.length,before);
+});
+await check("failed upload retains frozen bytes, restart retries identical projection",async()=>{
+ const h=harness();addLegacy(h);h.setDeny(true);const first=await h.instance().syncLegacyRingCustody();assert.equal(first.ok,false);const p=h.metadata.get(legacyKey).pending;assert.ok(p.body);h.setDeny(false);
+ const x=await h.instance().syncLegacyRingCustody();assert.equal(x.verified,true,JSON.stringify(x));assert.equal(h.bodies.get(archives(h)[0].id),p.body);assert.equal(h.metadata.get(legacyKey).receipts[0].sha256,p.sha256);
+});
+await check("active or unknown call, disabled binding cause no archive requests",async()=>{
+ const h=harness();addLegacy(h);h.storage.effectifState={inCall:true};assert.equal((await h.instance().syncLegacyRingCustody()).ok,false);delete h.storage.effectifState;assert.equal((await h.instance().syncLegacyRingCustody()).ok,false);h.storage.effectifState={inCall:false};h.storage.siDriveDeveloperBindingV1.enabled=false;assert.equal((await h.instance().syncLegacyRingCustody()).ok,false);assert.equal(h.calls.length,0);assert.equal(h.metadata.size,0);
+});
+await check("account change cannot publish frozen legacy custody",async()=>{
+ const h=harness();addLegacy(h);h.setDeny(true);await h.instance().syncLegacyRingCustody();h.setDeny(false);h.storage.siDriveDeveloperBindingV1.subject="other";const before=h.calls.length;assert.equal((await h.instance().syncLegacyRingCustody()).ok,false);assert.equal(h.calls.length,before);assert.equal(archives(h).length,0);
+});
+await check("preexisting matching remote archive recovers without duplicate POST",async()=>{
+ const h=harness();addLegacy(h);h.setDeny(true);await h.instance().syncLegacyRingCustody();h.setDeny(false);const p=h.metadata.get(legacyKey).pending;h.add("fixtureLegacyExisting",kind,p.archiveId,JSON.parse(p.body));const x=await h.instance().syncLegacyRingCustody();assert.equal(x.verified,true,JSON.stringify(x));assert.equal(archives(h).length,1);assert.equal(h.calls.filter(x=>x.method==="POST").length,0);
+});
+await check("conflicting and duplicated legacy records remain unverified",async()=>{
+ const h=harness();addLegacy(h);h.setDeny(true);await h.instance().syncLegacyRingCustody();h.setDeny(false);const p=h.metadata.get(legacyKey).pending;const b=JSON.parse(p.body);h.add("fixtureLegacyConflict",kind,p.archiveId,{...b,remoteMembership:"FORGED"});assert.equal((await h.instance().syncLegacyRingCustody()).ok,false);assert.equal(h.metadata.get(legacyKey).receipts.length,0);h.files.delete("fixtureLegacyConflict");h.add("fixtureLegacyDuplicate1",kind,p.archiveId,b);h.add("fixtureLegacyDuplicate2",kind,p.archiveId,b);assert.equal((await h.instance().syncLegacyRingCustody()).ok,false);assert.ok(h.metadata.get(legacyKey).pending);assert.equal(h.metadata.get(legacyKey).receipts.length,0);
+});
+await check("corrupted remote media cannot certify archive",async()=>{
+ const h=harness();addLegacy(h);h.setDeny(true);await h.instance().syncLegacyRingCustody();h.setDeny(false);const p=h.metadata.get(legacyKey).pending;h.add("fixtureLegacyCorrupt",kind,p.archiveId,JSON.parse(p.body));h.setCorrupt("fixtureLegacyCorrupt");assert.equal((await h.instance().syncLegacyRingCustody()).ok,false);assert.equal(h.metadata.get(legacyKey).receipts.length,0);
+});
+await check("bounded 25 rows per cycle and exact receipt sets",async()=>{
+ const h=harness();for(let i=0;i<26;i++)addLegacy(h,23989+i);
+ assert.equal((await h.instance().syncLegacyRingCustody()).archived,25);assert.equal((await h.instance().syncLegacyRingCustody()).archived,26);assert.equal((await h.instance().syncLegacyRingCustody()).skipped,"clean");assert.deepEqual(h.metadata.get(legacyKey).receipts.map(x=>x.sequences.length),[25,1]);assert.equal(archives(h).length,2);assert.equal(h.legacyRows.length,26);
+});
+console.log("OBS_DRIVE_CONTEXT_TESTS="+count+"/22 PASS; MOCK_ONLY; LIVE_DRIVE_CALLS=0");

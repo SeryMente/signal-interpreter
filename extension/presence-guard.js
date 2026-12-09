@@ -3,7 +3,7 @@
   "use strict";
   var SESSION_KEY = "signalPresenceGuardSession";
   var armed = false, generation = 0, threshold = 0, lastContinuityAt = Date.now();
-  var consumed = new Set(), busy = false, activeLease = null;
+  var consumed = new Set(), busy = false, activeLease = null, pendingAuthIdentity=null, armIdentity=null;
   // A cold fallback is bounded independently of the preventative proof TTL.
   // The target is a 250ms complete path, not a 1000ms acceptance allowance.
   var COLD_AUTH_BUDGET_MS = 180, coldRawPending = 0, coldAuthTabId = null;
@@ -19,7 +19,7 @@
       });}catch(_){resolve({state:"unavailable",error:"query-exception"});}
     });
   }
-  function boundedColdChecks(sender, seconds, started, monoStarted) {
+  function boundedColdChecks(sender, seconds, started, monoStarted, repairSender) {
     var timer=null;
     function read(fn) {
       coldRawPending++;
@@ -29,7 +29,8 @@
       read(function(){return chrome.storage.local.get(["signalLabLock","effectifConfig"]);}),
       read(function(){return coldIdleState(seconds);}),
       read(function(){return chrome.tabs.query({url:"https://app.cloudinterpreter.com/call/*"});}),
-      read(function(){return chrome.tabs.get(sender.tab.id);})
+      read(function(){return chrome.tabs.get(sender.tab.id);}),
+      ...(repairSender ? [read(function(){return pinnedProfileDocument(sender);})] : [])
     ]);
     var remaining=COLD_AUTH_BUDGET_MS-Math.max(0,Date.now()-started,monotonicAuthClock()-monoStarted);
     var deadline=new Promise(function(resolve){timer=setTimeout(function(){resolve(null);},Math.max(0,remaining));});
@@ -134,7 +135,7 @@
   var KEY = "signalPresenceGuard";
   var reason = "confirmation-required";
   var allowedSeconds = [60, 180, 300, 600];
-  function snapshot() { return { armed: armed, generation: generation, idleSeconds: threshold, reason: reason, lastPresenceCheck: Object.assign({}, lastPresenceCheck) }; }
+  function snapshot() { return { armed: armed, generation: generation, armIdentity:armIdentity, idleSeconds: threshold, reason: reason, lastPresenceCheck: Object.assign({}, lastPresenceCheck) }; }
   function updatePresenceCheck(result, trigger) {
     lastPresenceCheck = {
       state: result && result.state || "unavailable",
@@ -206,7 +207,7 @@
     if (!chrome.storage.session || !chrome.storage.session.set) return Promise.reject(new Error("session-storage-unavailable"));
     var saved = {
       version: 1, explicit: true, armed: true, extensionId: chrome.runtime.id,
-      generation: generation, idleSeconds: threshold, armedAt: Date.now()
+      generation: generation, armIdentity:armIdentity, idleSeconds: threshold, armedAt: Date.now()
     };
     return queueSessionWrite(function () {
       var patch = {}; patch[SESSION_KEY] = saved;
@@ -218,7 +219,7 @@
     try {
       Promise.resolve(chrome.tabs.sendMessage(lease.tabId, {
         type: "SIGNAL_PRESENCE_REVOKED", requestId: lease.requestId,
-        generation: generation, reason: why, disarmed: isDisarmed
+        generation: generation, armIdentity:lease.armIdentity, reason: why, disarmed: isDisarmed
       }, { frameId: 0 })).catch(function () {});
     } catch (_) {}
   }
@@ -313,7 +314,7 @@
   }
   function disarm(why) {
     var revoked = activeLease;
-    armed = false; generation++; reason = why || "confirmation-required";
+    armed = false; generation++; armIdentity=null; reason = why || "confirmation-required";
     consumed.clear(); activeLease = null;
     invalidatePrepared(reason, false);
     notifyLeaseRevoked(revoked, reason, true);
@@ -377,7 +378,7 @@
     var stored = await chrome.storage.local.get(["signalLabLock"]);
     if (stored.signalLabLock === true || epoch !== generation) return { ok: false, error: "lab-or-state-changed", state: snapshot() };
     try { chrome.idle.setDetectionInterval(seconds); } catch (_) { return { ok: false, error: "idle-unavailable", state: snapshot() }; }
-    threshold = seconds; lastContinuityAt = Date.now(); armed = true; reason = "explicit-availability";
+    threshold = seconds; lastContinuityAt = Date.now(); armIdentity=crypto.randomUUID(); armed = true; reason = "explicit-availability";
     try { await saveSessionArm(); }
     catch (_) {
       disarm("session-persistence-unavailable-confirm-again");
@@ -404,6 +405,110 @@
     return sender && sender.id === chrome.runtime.id && sender.frameId === 0 && sender.tab &&
       Number.isInteger(sender.tab.id) && isAuthorizedProfileUrl(sender.url) &&
       isAuthorizedProfileUrl(sender.tab.url);
+  }
+  // Authorization uses browser-owned identity, never an event URL or a claimed document ID.
+  function answerSenderFacts(sender) {
+    var checkedAtMs=Date.now(), checkedMonoMs=monotonicAuthClock();
+    var tab=sender&&sender.tab;
+    function samePlatform(raw) {
+      try { var u=new URL(String(raw||""));return u.origin===new URL(PROFILE).origin&&!u.username&&!u.password; }
+      catch (_) { return false; }
+    }
+    var f={sameRuntime:!!sender&&sender.id===chrome.runtime.id,topFrame:!!sender&&sender.frameId===0,
+      validTab:!!tab&&Number.isInteger(tab.id)&&tab.id>=0,originMatches:!!sender&&(!sender.origin||sender.origin===new URL(PROFILE).origin),documentPresent:!!sender&&typeof sender.documentId==="string"&&/^[a-f0-9-]{16,64}$/i.test(sender.documentId),
+      documentActive:!!sender&&sender.documentLifecycle==="active",senderExact:!!sender&&isAuthorizedProfileUrl(sender.url),
+      tabExact:!!tab&&isAuthorizedProfileUrl(tab.url),senderPlatform:!!sender&&samePlatform(sender.url),tabPlatform:!!tab&&samePlatform(tab.url),
+      pendingSafe:!!tab&&(!tab.pendingUrl||isAuthorizedProfileUrl(tab.pendingUrl)),tabLive:!!tab&&tab.discarded!==true&&tab.frozen!==true};
+    f.core=f.sameRuntime&&f.topFrame&&f.validTab&&f.originMatches&&f.documentPresent&&f.documentActive&&f.pendingSafe&&f.tabLive;
+    f.exact=f.core&&f.senderExact&&f.tabExact;
+    f.recoverable=f.core&&f.senderPlatform&&f.tabPlatform&&(f.senderExact!==f.tabExact)&&preparationEnabled;
+    f.evaluatedAtMs=checkedAtMs; f.evaluatedMonoMs=checkedMonoMs; f.evaluationMs=Math.max(0,monotonicAuthClock()-checkedMonoMs);
+    return f;
+  }
+  function exactLiveTab(tab,sender) {
+    return !!tab&&tab.id===sender.tab.id&&isAuthorizedProfileUrl(tab.url)&&
+      (!tab.pendingUrl||isAuthorizedProfileUrl(tab.pendingUrl))&&tab.discarded!==true&&tab.frozen!==true;
+  }
+  async function pinnedProfileDocument(sender) {
+    if(!chrome.scripting||typeof chrome.scripting.executeScript!=="function")return "SCRIPTING_UNAVAILABLE";
+    var expected=new URL(PROFILE);
+    var rows;try{rows=await chrome.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:"ISOLATED",
+      func:function(origin,pathname){
+        try{var here=new URL(location.href);
+          return window===window.top&&!document.prerendering&&here.origin===origin&&!here.username&&!here.password&&
+            (here.pathname===pathname||here.pathname===pathname+"/");
+        }catch(_){return false;}
+      },args:[expected.origin,expected.pathname]});}catch(_){return "SCRIPT_ERROR";}
+    if(!Array.isArray(rows)||rows.length!==1)return "DOCUMENT_RESULT_COUNT";
+    if(rows[0].frameId!==0)return "DOCUMENT_FRAME_MISMATCH";
+    if(rows[0].documentId!==sender.documentId)return "DOCUMENT_ID_MISMATCH";
+    return rows[0].result===true?"VERIFIED":"DOCUMENT_ROUTE_MISMATCH";
+  }
+  // Revalidate only the exceptional snapshot mismatch. The exact prepared path adds no browser round trips.
+  async function boundedPinnedRoute(sender,budget) {
+    if(coldRawPending||!Number.isFinite(budget)||budget<=0)return false;
+    var timer=null,mono=monotonicAuthClock(),wall=Date.now();
+    function read(fn){coldRawPending++;return Promise.resolve().then(fn).finally(function(){coldRawPending--;});}
+    try{
+      var raw=Promise.all([read(function(){return chrome.tabs.get(sender.tab.id);}),read(function(){return pinnedProfileDocument(sender);})]);
+      var checks=await Promise.race([raw,new Promise(function(resolve){timer=setTimeout(function(){resolve(null);},budget);})]);
+      return !!checks&&Date.now()>=wall&&Math.max(Date.now()-wall,monotonicAuthClock()-mono)<budget&&exactLiveTab(checks[0],sender)&&checks[1]==="VERIFIED";
+    }catch(_){return false;}finally{if(timer!==null)clearTimeout(timer);}
+  }
+  // AC diagnostic history: bounded and asynchronous; independent of the OBS ring and remote publishing.
+  var acDiagQueue=[],acDiagWriting=false,acDiagDropped=0,acDiagFailures=0;
+  function acOpaqueId(v){return typeof v==="string"&&/^[a-f0-9-]{16,64}$/i.test(v)?v:null;}
+  // Diagnostic-only: use the already evaluated facts; never grant, revoke or retry here.
+  function senderDenial(f,gate,proof) {
+    var codes=[], predicates={};
+    var profileGate=gate==="AUTHORIZE_IDENTITY"||gate==="AUTHORIZE_PINNED_PROOF"||gate==="PRESENCE_END_IDENTITY";
+    var tests=[["SENDER_ID_MISMATCH","sameRuntime"],["SENDER_FRAME_INVALID","topFrame"],["SENDER_TAB_INVALID","validTab"],["SENDER_URL_INVALID","senderExact"],["SENDER_TAB_URL_INVALID","tabExact"],["SENDER_ORIGIN_INVALID","originMatches"],["SENDER_DOCUMENT_ID_INVALID","documentPresent"],["SENDER_DOCUMENT_INACTIVE","documentActive"],["SENDER_PENDING_ROUTE_INVALID","pendingSafe"],["SENDER_TAB_NOT_LIVE","tabLive"]];
+    tests.forEach(function(test){var code=test[0],key=test[1],applicable=profileGate||["sameRuntime","topFrame","validTab","originMatches","documentPresent","documentActive","tabLive"].includes(key);
+      var value=applicable&&((key!=="tabExact"&&key!=="pendingSafe"&&key!=="tabLive")||f.validTab)?f[key]===true:null;
+      predicates[code]=value===null?"NOT_APPLICABLE":value?"PASS":"FAIL";if(value===false)codes.push(code);});
+    // A failed recovery proof is distinct from a stale URL snapshot. Preserve both.
+    var failedProof=gate==="AUTHORIZE_PINNED_PROOF";
+    if(failedProof)codes.push("SENDER_DOCUMENT_PROOF_FAILED");
+    if(gate==="RELEASE_ROUTE_OR_RESERVATION")codes.push("SENDER_RELEASE_ROUTE_OR_RESERVATION_UNVERIFIED");
+    if(!codes.length)codes.push("SENDER_DIAGNOSIS_UNDETERMINED");
+    return {schema:1,gate:gate,code:failedProof?"SENDER_DOCUMENT_PROOF_FAILED":codes[0],codes:codes,predicates:predicates,
+      evaluatedAtMs:f.evaluatedAtMs,evaluatedMonoMs:f.evaluatedMonoMs,evaluationMs:f.evaluationMs,decisionAtMs:Date.now(),decisionMonoMs:monotonicAuthClock(),
+      proof:proof||null,routeFacts:Object.assign({},f),scope:"ACTUAL_GATE_SNAPSHOT; GROUP_TIMING"};
+  }
+  function acDecisionDiagnostic(message,sender,result,lease,before) {
+    var denial=result.senderDenial||null,f=denial?denial.routeFacts:answerSenderFacts(sender),s=snapshot();
+    return {schema:1,senderDenial:denial,at:new Date().toISOString(),stage:message.type,reason:String(result.error||result.reason||"unknown").slice(0,80),
+      attemptId:acOpaqueId(message.attemptId),requestId:acOpaqueId(message.requestId),tabId:f.validTab?sender.tab.id:null,
+      armed:s.armed,generation:s.generation,expectedGeneration:Number.isInteger(message.generation)?message.generation:null,
+      armIdentityMatches:!!before.armIdentity&&message.armIdentity===before.armIdentity,
+      receivedGeneration:before.generation,receivedArmed:before.armed,receivedPresenceReason:before.reason,
+      availability:message.availability==="offline"?"offline":null,priorAvailability:["online","offline","unknown"].includes(message.priorAvailability)?message.priorAvailability:null,
+      presenceReason:s.reason,presenceState:s.lastPresenceCheck.state,modality:message.modality==="OPI"?"OPI":message.modality==="VRI"?"VRI":null,
+      sameLeaseDocument:lease?f.documentPresent&&lease.documentId===sender.documentId:null,
+      sameLeaseTab:lease?f.validTab&&lease.tabId===sender.tab.id:null,
+      sameLeaseGeneration:lease?lease.generation===generation:null,leaseInvalidated:lease?!!lease.invalidated:null,
+      leaseValidated:lease?!!lease.validated:null,leaseExpired:lease?Date.now()>=lease.grantExpiresAt:null,
+      documentProof:result.documentProof||null,routeFacts:f};
+  }
+  function queueAcDiagnostic(row) {
+    if(acDiagQueue.length>=32){acDiagQueue.shift();acDiagDropped++;}
+    acDiagQueue.push(row);
+    if(acDiagWriting)return;
+    acDiagWriting=true;
+    Promise.resolve().then(async function(){
+      while(acDiagQueue.length){
+        var batch=acDiagQueue.splice(0,32),dropped=acDiagDropped,failures=acDiagFailures;
+        try{
+          var key="signalAutoAnswerDiagnosticsV1",stored=(await chrome.storage.local.get([key]))[key];
+          var previous=stored&&stored.schema===1&&Array.isArray(stored.entries)?stored.entries:[];
+          var entries=previous.concat(batch),trimmed=Math.max(0,entries.length-32);
+          await chrome.storage.local.set({[key]:{schema:1,entries:entries.slice(-32),
+            dropped:Number(stored&&stored.dropped||0)+dropped+trimmed,
+            writeFailures:Number(stored&&stored.writeFailures||0)+failures}});
+          acDiagDropped-=dropped;acDiagFailures-=failures;
+        }catch(_){acDiagFailures++;acDiagDropped+=batch.length;}
+      }
+    }).catch(function(){}).finally(function(){acDiagWriting=false;if(acDiagQueue.length){var row=acDiagQueue.shift();queueAcDiagnostic(row);}});
   }
   function isQuickWidgetProfileUrl(raw) {
     try {
@@ -465,6 +570,7 @@
         armed: armed === true,
         idleSeconds: Number(cfg.presenceIdleSeconds) || 300,
         presence: snapshot(),
+        answerEligibleProfile:answerSenderFacts(sender).exact&&isAuthorizedProfileUrl(context.tab.url),
         labLocked: context.labLocked
       };
     }
@@ -503,7 +609,7 @@
     function allowedPage(raw) {
       try {
         var url = new URL(normalizedPage(raw));
-        if (url.origin !== "https://app.cloudinterpreter.com") return false;
+        if (url.origin !== "https://app.cloudinterpreter.com" || url.username || url.password) return false;
         var path = url.pathname.replace(/\/+$/, "");
         if (path === "/profile/cmu2wuz1v0uwr07adbzb9djfz") return true;
         if (path.indexOf("/call/") !== 0) return false;
@@ -517,25 +623,45 @@
   // Final worker-side check after the first grant crosses the IPC boundary.
   async function validateAuthorization(message, sender) {
     if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable"};
-    if (!profile(sender) || !armed || !activeLease ||
-        activeLease.requestId !== String(message && message.requestId || "") ||
-        activeLease.tabId !== sender.tab.id || activeLease.generation !== generation ||
-        !Number.isInteger(message.generation) || message.generation !== generation ||
-        activeLease.invalidated || activeLease.validated || Date.now() >= activeLease.grantExpiresAt) {
-      return { ok: false, error: "authorization-revoked-or-expired" };
+    var f=answerSenderFacts(sender),lease=activeLease;
+    function valid() {
+      return armed&&lease&&activeLease===lease&&lease.requestId===String(message&&message.requestId||"")&&
+        lease.tabId===sender.tab.id&&lease.documentId===sender.documentId&&lease.generation===generation&&lease.armIdentity===armIdentity&&
+        Number.isInteger(message.generation)&&message.generation===generation&&message.armIdentity===armIdentity&&!lease.invalidated&&!lease.validated&&Date.now()<lease.grantExpiresAt;
     }
-    activeLease.validated = true;
-    return { ok: true, generation: generation, expiresAt: activeLease.grantExpiresAt };
+    if(!f.core||(!f.exact&&!f.recoverable)||!valid()||lease.validating)return {ok:false,error:"authorization-revoked-or-expired"};
+    if(!f.exact){
+      var epoch=generation,revision=prepareRevision;lease.validating=true;
+      try {
+        var verified=await boundedPinnedRoute(sender,Math.min(120,lease.grantExpiresAt-Date.now()));
+        if(!verified||epoch!==generation||revision!==prepareRevision||!valid())
+          return {ok:false,error:"authorization-document-revalidation-failed",documentProof:verified?"INVALIDATED":"UNVERIFIED"};
+      } finally {lease.validating=false;}
+    }
+    if(!valid())return {ok:false,error:"authorization-revoked-or-expired"};
+    lease.validated=true;
+    return {ok:true,generation:generation,armIdentity:armIdentity,expiresAt:lease.grantExpiresAt};
   }
   async function releaseAuthorization(message, sender) {
     if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable"};
     continuity();
-    if (!releaseSender(sender)) return { ok: false, error: "sender-not-authorized" };
     var requestId = String(message && message.requestId || "");
+    var facts=answerSenderFacts(sender),epoch=generation,identity=armIdentity;
+    if(!facts.sameRuntime||!facts.topFrame||!facts.validTab||!facts.originMatches||!facts.documentPresent||!facts.documentActive||!facts.tabLive)return {ok:false,error:"sender-not-authorized",senderDenial:senderDenial(facts,"RELEASE_CORE")};
+    function owns(reservation){return !!reservation&&facts.validTab&&facts.documentPresent&&reservation.requestId===requestId&&reservation.tabId===sender.tab.id&&reservation.documentId===sender.documentId&&reservation.generation===generation&&reservation.armIdentity===armIdentity;}
+    var known=owns(activeLease)||owns(pendingAuthIdentity);
+    var canCancel=message.cancelBeforeClick===true&&facts.core&&(facts.exact||(facts.recoverable&&known));
+    if(!releaseSender(sender)&&!canCancel){
+      var lease=activeLease,revision=prepareRevision;
+      if(!facts.recoverable||!owns(lease)||!await boundedPinnedRoute(sender,120)||activeLease!==lease||generation!==epoch||armIdentity!==identity||revision!==prepareRevision)
+        return {ok:false,error:"sender-not-authorized",senderDenial:senderDenial(facts,"RELEASE_ROUTE_OR_RESERVATION")};
+    }
     if (!requestId) return { ok: false, error: "request-id-required" };
     if (activeLease && Date.now() >= activeLease.expiresAt) activeLease = null;
     if(message.cancelBeforeClick===true){
-      if(!profile(sender)||!armed||!Number.isInteger(message.generation)||message.generation!==generation)
+      if(!canCancel||!armed||!Number.isInteger(message.generation)||message.generation!==generation||message.armIdentity!==armIdentity||
+          (activeLease&&activeLease.requestId===requestId&&(!owns(activeLease)||activeLease.validated))||
+          (pendingAuthIdentity&&pendingAuthIdentity.requestId===requestId&&!owns(pendingAuthIdentity)))
         return {ok:false,error:"authorization-cancel-ineligible"};
       // A release can overtake a delayed AUTHORIZE. Tombstone only the exact
       // sender/request in the same generation; a different lease is untouched.
@@ -545,7 +671,8 @@
         return {ok:true,released:false,cancelled:true,reason:"authorization-request-cancelled"};
     }
     if (!activeLease) return { ok: true, released: false, reason: "no-active-lease" };
-    if (activeLease.requestId !== requestId || activeLease.tabId !== sender.tab.id) {
+    if (activeLease.requestId !== requestId || activeLease.tabId !== sender.tab.id ||
+        ((isAuthorizedProfileUrl(sender.url)||facts.recoverable)&&activeLease.documentId!==sender.documentId)) {
       return { ok: false, error: "lease-mismatch" };
     }
     var releasedGeneration = activeLease.generation;
@@ -561,17 +688,19 @@
     }
     if (!armed) return { ok: false, error: "presence-disarmed", state: snapshot() };
     if (busy) return { ok: false, error: "authorization-busy", state: snapshot() };
-    if (!profile(sender)) return { ok: false, error: "sender-not-authorized", state: snapshot() };
+    var identity=answerSenderFacts(sender);
+    if(!identity.exact&&!identity.recoverable)return {ok:false,error:"sender-not-authorized",senderDenial:senderDenial(identity,"AUTHORIZE_IDENTITY"),state:snapshot()};
+    if(!Number.isInteger(message.generation)||message.generation!==generation||!armIdentity||message.armIdentity!==armIdentity)return {ok:false,error:"authorization-generation-mismatch",state:snapshot()};
     if (message.modality !== "OPI") return { ok: false, error: "modality-not-eligible", state: snapshot() };
     var requestId = String(message.requestId || "");
     if (!requestId) return { ok: false, error: "request-id-required", state: snapshot() };
     if (activeLease && Date.now() >= activeLease.expiresAt) activeLease = null;
     if (activeLease) return { ok: false, error: "authorization-lease-active", state: snapshot() };
-    busy = true; coldAuthTabId = sender.tab.id;
+    busy = true; coldAuthTabId = sender.tab.id; pendingAuthIdentity={requestId:requestId,tabId:sender.tab.id,documentId:sender.documentId,generation:generation,armIdentity:armIdentity};
     try {
       var epoch = generation, revision = prepareRevision, started = Date.now();
       if(consumed.has(sender.tab.id+":"+requestId))return {ok:false,error:"stale-or-used",state:snapshot()};
-      var prepared = preparedFor(sender);
+      var prepared = identity.exact ? preparedFor(sender) : null;
       if(prepared)preflightStats.hits++;else preflightStats.misses++;
       if (!prepared) {
       if (coldRawPending) {
@@ -583,7 +712,7 @@
       // then apply the same authorization gates before granting the one-use lease.
       var coldMonoStarted=monotonicAuthClock();
       coldAuthStats.starts++;
-      var checks=await boundedColdChecks(sender,threshold,started,coldMonoStarted);
+      var checks=await boundedColdChecks(sender,threshold,started,coldMonoStarted,!identity.exact);
       var elapsed=Math.max(0,Date.now()-started,monotonicAuthClock()-coldMonoStarted);
       coldAuthStats.lastElapsedMs=elapsed;
       // A late completion (even if the scheduler delayed the timer) cannot grant,
@@ -610,8 +739,8 @@
       if (presence.state === "locked") { disarm("locked-confirm-again"); return { ok: false, error: reason, state: snapshot() }; }
       if (presence.state !== "active") return { ok: false, error: "presence-check-unavailable", state: snapshot() };
       if (activeCalls.length) return { ok: false, error: "call-already-open" };
-      if (!tab || !isAuthorizedProfileUrl(tab.url) ||
-          (tab.pendingUrl && !isAuthorizedProfileUrl(tab.pendingUrl)) || tab.discarded === true || tab.frozen === true) return { ok: false, error: "route-changed" };
+      if(!exactLiveTab(tab,sender))return {ok:false,error:"route-changed",documentProof:"TAB_UNVERIFIED",state:snapshot()};
+      if(!identity.exact&&checks[4]!=="VERIFIED")return {ok:false,error:"sender-not-authorized",documentProof:checks[4]||"DOCUMENT_UNVERIFIED",senderDenial:senderDenial(identity,"AUTHORIZE_PINNED_PROOF",checks[4]||"DOCUMENT_UNVERIFIED"),state:snapshot()};
       } else {
         lastPresenceCheck = { state: "active", trigger: "authorization-prepared",
           checkedAt: new Date(prepared.checkedAt).toISOString(), error: null };
@@ -625,17 +754,17 @@
       if (consumed.size > 1000) { disarm("confirmation-required"); return { ok: false, error: reason }; }
       var grantExpiresAt = Math.min(Date.now() + 500, prepared ? prepared.expiresAt : Infinity);
       activeLease = {
-        requestId: requestId, tabId: sender.tab.id, generation: generation,
+        requestId: requestId, tabId: sender.tab.id, documentId:sender.documentId, generation: generation, armIdentity:armIdentity,
         expiresAt: Date.now() + 15000, grantExpiresAt: grantExpiresAt, validated: false, invalidated: false
       };
-      return { ok: true, generation: generation, expiresAt: grantExpiresAt, verificationMs: Date.now() - started,
-        verificationSource: prepared ? "prepared" : "live", preparedAgeMs: prepared ? Date.now() - prepared.startedAt : null, state: snapshot() };
+      return { ok: true, generation: generation, armIdentity:armIdentity, expiresAt: grantExpiresAt, verificationMs: Date.now() - started,
+        verificationSource: prepared ? "prepared" : "live", documentProof:identity.exact?"EXACT_SENDER":"PINNED_RECOVERY", preparedAgeMs: prepared ? Date.now() - prepared.startedAt : null, state: snapshot() };
     } catch (_) {
       // An unavailable browser/storage API rejects this attempt, not the explicit session authorization.
       if (generation === epoch && armed) { updatePresenceCheck({ state: "unavailable", error: "authorization-api-error" }, "authorization-exception"); scheduleObservationPublish(); }
       return { ok: false, error: "authorization-verification-unavailable", state: snapshot() };
     }
-    finally { busy = false; coldAuthTabId = null; }
+    finally { busy = false; coldAuthTabId = null; pendingAuthIdentity=null; }
   }
   async function toggleFromKeyboard() {
     await startupReady;
@@ -662,7 +791,7 @@
         return;
       }
       var seconds = Number(saved.idleSeconds);
-      if (saved.version !== 1 || saved.extensionId !== chrome.runtime.id || !allowedSeconds.includes(seconds)) {
+      if (saved.version !== 1 || saved.extensionId !== chrome.runtime.id || !allowedSeconds.includes(seconds) || !acOpaqueId(saved.armIdentity)) {
         disarm("session-state-invalid-confirm-again");
         return;
       }
@@ -700,6 +829,7 @@
       clearRestoreRetry();
       threshold = seconds;
       if (Number.isInteger(saved.generation)) generation = Math.max(generation, saved.generation);
+      armIdentity=saved.armIdentity;
       armed = true;
       reason = "explicit-availability-resumed";
       lastContinuityAt = Date.now();
@@ -797,6 +927,7 @@
     var traceRpc = /^(SIGNAL_PRESENCE_AUTHORIZE|SIGNAL_PRESENCE_VALIDATE)$/.test(message.type) && sender && sender.id === chrome.runtime.id && sender.frameId === 0 && sender.tab && typeof performance !== "undefined" && typeof performance.now === "function";
     var rpcStart = traceRpc ? performance.now() : null, rpcReady = null;
     var answerRpc=/^(SIGNAL_PRESENCE_AUTHORIZE|SIGNAL_PRESENCE_VALIDATE|SIGNAL_PRESENCE_RELEASE)$/.test(message.type);
+    var leaseAtReceive=activeLease, presenceAtReceive=snapshot();
     var work = (answerRpc?waitAuthStartup():startupReady.then(function(){return true;})).then(function (startupOk) {
       if (traceRpc) rpcReady = performance.now();
       if(!startupOk)return {ok:false,error:"authorization-startup-unavailable"};
@@ -808,7 +939,12 @@
       if (message.type === "SIGNAL_PRESENCE_VALIDATE") return validateAuthorization(message, sender);
       if (message.type === "SIGNAL_PRESENCE_RELEASE") return releaseAuthorization(message, sender);
       if (message.type === "SIGNAL_PRESENCE_AUTHORIZE") return authorize(message, sender);
-      if (message.type === "SIGNAL_PRESENCE_END" && profile(sender)) return { ok: true, state: disarm("session-ended-confirm-again") };
+      if (message.type === "SIGNAL_PRESENCE_END") {
+        var endFacts=answerSenderFacts(sender);
+        if(!endFacts.exact)return {ok:false,error:"sender-not-authorized",senderDenial:senderDenial(endFacts,"PRESENCE_END_IDENTITY"),state:snapshot()};
+        if(!Number.isInteger(message.generation)||message.generation!==generation||!armIdentity||message.armIdentity!==armIdentity)return {ok:false,error:"stale-offline-observation",state:snapshot()};
+        return {ok:true,reason:"session-ended-confirm-again",state:disarm("session-ended-confirm-again")};
+      }
       if (!popup(sender)) return { ok: false, error: "popup-only" };
       if (message.type === "SIGNAL_PRESENCE_ARM") return policyOperation(async function () {
         var seconds = Number(message.idleSeconds);
@@ -822,7 +958,13 @@
     });
     work.then(function(result){
       if(traceRpc&&result&&typeof result==="object"){try{var end=performance.now();result=Object.assign({},result,{obsRpc:{handlerMs:end-rpcStart,startupMs:rpcReady===null?null:rpcReady-rpcStart,workerOriginMs:performance.timeOrigin}});}catch(_){} }
+      var diagnostic=null;
+      try{if((answerRpc&&result&&result.ok===false)||message.type==="SIGNAL_PRESENCE_END"){
+        diagnostic=acDecisionDiagnostic(message,sender,result||{},leaseAtReceive,presenceAtReceive);
+        if(result&&result.ok===false)result=Object.assign({},result,{authorizationDiagnostic:diagnostic});
+      }}catch(_){}
       respond(result);
+      try{if(diagnostic)queueAcDiagnostic(diagnostic);}catch(_){}
     }).catch(function () {
       if (["SIGNAL_PRESENCE_CONFIG_PATCH", "SIGNAL_PRESENCE_STATUS", "SIGNAL_PROFILE_WIDGET_STATUS", "SIGNAL_PROFILE_WIDGET_HIDE"].includes(message.type)) {
         respond({ ok: false, error: "preference-or-status-unavailable" }); return;

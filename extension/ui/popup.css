@@ -423,6 +423,8 @@ kbd, .mouse-hint {
 }
 .switch input:checked + i { border-color: #4caa89; background: #225340; }
 .switch input:checked + i::before { transform: translateX(18px); background: #c2f5df; }
+.switch input:indeterminate + i { border-color: #b8a56d; background: #514a36; }
+.switch input:indeterminate + i::before { transform: translateX(9px); background: #f1dfab; }
 .switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 3px; }
 #presenceStatus { margin: 0; padding: 12px 2px; color: #b8daca; font-size: 11px; }
 .caption-preferences { display: grid; gap: 12px; }
@@ -440,8 +442,8 @@ kbd, .mouse-hint {
   color: #eaf1f6;
   font-size: 11px;
 }
-.overlay-controls, .activity-preferences { display: grid; gap: 9px; }
-.overlay-controls .control-row, .activity-preferences .control-row { min-height: 55px; padding-bottom: 3px; border-top: 1px solid var(--border-soft); border-bottom: 0; }
+.overlay-controls, .activity-preferences, .overlay-preferences { display: grid; gap: 9px; }
+.overlay-controls .control-row, .activity-preferences .control-row, .overlay-preferences .control-row { min-height: 55px; padding-bottom: 3px; border-top: 1px solid var(--border-soft); border-bottom: 0; }
 .login-username-row { display: grid; gap: 7px; margin-top: 13px; color: #c8d6e0; font-size: 11px; }
 .login-username-row input, .telemetry-grid input {
   width: 100%;

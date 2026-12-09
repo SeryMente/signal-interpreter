@@ -67,8 +67,9 @@ async function session(){
   return s;
 }
 async function stillBound(s){const b=await get(BIND);if(!b?.enabled||b.subject!==s.subject)fail("developer-disconnected");}
-async function idFor(s){const r=await req(s.token,DRIVE+"/files/generateIds?count=1&space=drive");const id=r?.ids?.[0];if(!id)fail("drive-id-unavailable");return id;}
-async function meta(s,id){return req(s.token,DRIVE+"/files/"+encodeURIComponent(id)+"?fields="+encodeURIComponent(FIELDS));}
+function boundRequest(s,url,options){return s.legacyCustodyGuard===true?historyReq(s,url,options):req(s.token,url,options);}
+async function idFor(s){const r=await boundRequest(s,DRIVE+"/files/generateIds?count=1&space=drive");const id=r?.ids?.[0];if(!id)fail("drive-id-unavailable");return id;}
+async function meta(s,id){return boundRequest(s,DRIVE+"/files/"+encodeURIComponent(id)+"?fields="+encodeURIComponent(FIELDS));}
 function privateFile(f){return !!f && f.ownedByMe===true && f.shared===false && f.trashed!==true;}
 function checkFolder(f,kind,parent){
   if(!privateFile(f)||f.mimeType!==FOLDER||f.appProperties?.siFolder!==kind||(parent&&!f.parents?.includes(parent)))fail("drive-folder-not-private-or-mismatched");
@@ -81,7 +82,7 @@ async function folder(s,kind,name,parent){
   let id=stored?.id;
   if(!id){
     const q="trashed = false and appProperties has { key='siFolder' and value='"+kind+"' }"+(parent?" and '"+parent+"' in parents":"");
-    const r=await req(s.token,DRIVE+"/files?spaces=drive&pageSize=100&fields="+encodeURIComponent("nextPageToken,files("+FIELDS+")")+"&q="+encodeURIComponent(q));
+    const r=await boundRequest(s,DRIVE+"/files?spaces=drive&pageSize=100&fields="+encodeURIComponent("nextPageToken,files("+FIELDS+")")+"&q="+encodeURIComponent(q));
     if(r.nextPageToken||(r.files||[]).length>1)fail("ambiguous-drive-folder");
     if(r.files?.length===1){id=checkFolder(r.files[0],kind,parent);await set(key,{subject:s.subject,id});return id;}
     id=await idFor(s);await set(key,{subject:s.subject,id});
@@ -90,7 +91,7 @@ async function folder(s,kind,name,parent){
   await stillBound(s);
   const item={id,name,mimeType:FOLDER,appProperties:{siFolder:kind}};
   if(parent)item.parents=[parent];
-  try{await req(s.token,DRIVE+"/files?fields="+encodeURIComponent(FIELDS),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(item)});}catch(e){if(e.status!==409)throw e;}
+  try{await boundRequest(s,DRIVE+"/files?fields="+encodeURIComponent(FIELDS),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(item)});}catch(e){if(e.status!==409)throw e;}
   return checkFolder(await meta(s,id),kind,parent);
 }
 async function rootFolder(s){return folder(s,"root-v1","Signal Interpreter");}
@@ -299,9 +300,9 @@ async function projectTaxonomy(batch,forensic=false){
       }
     }
     if(mc11&&raw==="OBSERVABILITY_CAPACITY_SAMPLE"&&p.metaSchema==="capacity-v1"){
-      for(const k of ["metaRingCustodySampleAgeMs","metaRingOnlyCount","metaRingBlockedCount","metaRetentionProofRecorded","metaRetentionProofUnbound"])if(typeof p[k]==="number"&&Number.isFinite(p[k])&&p[k]>=0)details[k]=p[k];
+      for(const k of ["metaRingCustodySampleAgeMs","metaRingOnlyCount","metaRingBlockedCount","metaRingLegacyQuarantineCount","metaRetentionProofRecorded","metaRetentionProofUnbound"])if(typeof p[k]==="number"&&Number.isFinite(p[k])&&p[k]>=0)details[k]=p[k];
       if(typeof p.metaRingCustodyDurable==="boolean")details.metaRingCustodyDurable=p.metaRingCustodyDurable;
-      if(["TRACKED","RING_ONLY","LEGACY_UNVERIFIED","BLOCKED","BLOCKED_VOLATILE","UNKNOWN"].includes(p.metaRingCustodyState))details.metaRingCustodyState=p.metaRingCustodyState;
+      if(["TRACKED","RING_ONLY","LEGACY_UNVERIFIED","LEGACY_QUARANTINED","BLOCKED","BLOCKED_VOLATILE","UNKNOWN"].includes(p.metaRingCustodyState))details.metaRingCustodyState=p.metaRingCustodyState;
       if(["VERIFIED_LAST_BATCH","PARTIAL_IDENTITY","DEGRADED","UNKNOWN"].includes(p.metaRetentionProofState))details.metaRetentionProofState=p.metaRetentionProofState;
     }
     if(mc11&&raw==="TELEMETRY_MAINTENANCE"&&p.pruned&&typeof p.pruned==="object"){
@@ -450,7 +451,7 @@ async function projectTaxonomy(batch,forensic=false){
 async function verifyRecord(s,id,parent,kind,logicalId,digest){
   const f=await meta(s,id);
   if(!privateFile(f)||f.mimeType!=="application/json"||!f.parents?.includes(parent)||f.appProperties?.siKind!==kind||f.appProperties?.logicalId!==logicalId)fail("drive-record-identity-mismatch");
-  const actual=f.sha256Checksum||await hash(await req(s.token,DRIVE+"/files/"+encodeURIComponent(id)+"?alt=media",{raw:true}));
+  const actual=f.sha256Checksum||await hash(await boundRequest(s,DRIVE+"/files/"+encodeURIComponent(id)+"?alt=media",{raw:true}));
   if(actual.toLowerCase()!==digest)fail("drive-record-sha256-mismatch");
   return f;
 }
@@ -474,7 +475,7 @@ async function writeRecord(s,{key,logicalId,name,parent,kind,content,serialized}
     await stillBound(s);
     const boundary="si_"+crypto.randomUUID().replace(/-/g,"");
     const multipart="--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+JSON.stringify(md)+"\r\n--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+body+"\r\n--"+boundary+"--\r\n";
-    try{await req(s.token,UPLOAD+"/files?uploadType=multipart&fields="+encodeURIComponent(FIELDS),{method:"POST",headers:{"Content-Type":"multipart/related; boundary="+boundary},body:multipart});}
+    try{await boundRequest(s,UPLOAD+"/files?uploadType=multipart&fields="+encodeURIComponent(FIELDS),{method:"POST",headers:{"Content-Type":"multipart/related; boundary="+boundary},body:multipart});}
     catch(e2){if(e2.status!==409)throw e2;}
     verified=await verifyRecord(s,rec.id,parent,kind,logicalId,digest);
   }
@@ -723,7 +724,7 @@ async function automaticSync(){
     if(!b)await session();
     const r=await syncSettings();
     if(r?.deferred)await updateHealth({lastAttemptAt:ISO(),deferred:r.deferred});
-    else if(r?.verified){await updateHealth({lastAttemptAt:ISO(),lastSettingsAt:ISO(),error:null,deferred:null});refreshHistory().catch(()=>{});}
+    else if(r?.verified){await updateHealth({lastAttemptAt:ISO(),lastSettingsAt:ISO(),error:null,deferred:null});refreshHistory().catch(()=>{});syncLegacyRingCustody().catch(()=>{});}
   }catch(e){await updateHealth({lastAttemptAt:ISO(),error:String(e?.message||e).slice(0,140)}).catch(()=>{});}
   finally{autoRunning=false;}
 }
@@ -769,8 +770,8 @@ async function checkedHistoryJson(s,f,parent,kind){
   return JSON.parse(raw);
 }
 async function historyList(s,parent,kind,pageSize,pageToken,logicalId){
-  if(!driveId(parent)||!["observation-v1","model-context-access-v1","model-context-read-v1"].includes(kind))fail("history-query");
-  if(logicalId&&!contextIdOk(logicalId)&&!/^context-[a-f0-9-]{36}-ack$/i.test(logicalId))fail("history-logical-id");
+  if(!driveId(parent)||!["observation-v1","model-context-access-v1","model-context-read-v1","legacy-ring-custody-v1"].includes(kind))fail("history-query");
+  if(kind==="legacy-ring-custody-v1"?(!logicalId||!legacyId(logicalId)):(logicalId&&!contextIdOk(logicalId)&&!/^context-[a-f0-9-]{36}-ack$/i.test(logicalId)))fail("history-logical-id");
   const q="'"+parent+"' in parents and trashed = false and appProperties has { key='siKind' and value='"+kind+"' }"+(logicalId?" and appProperties has { key='logicalId' and value='"+logicalId+"' }":"");
   const r=await historyReq(s,DRIVE+"/files?spaces=drive&pageSize="+pageSize+"&orderBy=createdTime%20desc&fields="+encodeURIComponent("nextPageToken,incompleteSearch,files("+FIELDS+")")+"&q="+encodeURIComponent(q)+(pageToken?"&pageToken="+encodeURIComponent(pageToken):""));
   if(r.incompleteSearch||!Array.isArray(r.files)||r.files.length>pageSize||r.nextPageToken&&(typeof r.nextPageToken!=="string"||r.nextPageToken.length>2048||r.nextPageToken===pageToken))fail("history-list-incomplete");
@@ -851,8 +852,95 @@ async function getStatus(){
   const automatic=newerPublication(history?.automatic,eligibleLocal(localAutomatic)),manual=newerPublication(history?.manual,eligibleLocal(localManual));
   const publishHistory={lastAutomaticPublishAt:automatic?.at||null,lastManualPublishAt:manual?.at||null,status:history?.state||"UNVERIFIED",verifiedAt:history?.at||null,automatic,manual};
   const modelContextAccess=history?.contextState==="VERIFIED"?history.model:null;
-  return {publishHistory,modelContextAccess,modelContextAccessState:history?.contextState||"UNVERIFIED",configured:configReady(),connected,reachable:connected&&last?.subject===b.subject&&!observationError,observationError,pendingObservationCount:Number(sync.pendingCount)||0,lastObservationAttemptAt:sync.lastAttemptAt||null,role:connected?"DEVELOPER":"UNBOUND",email:connected?b.email:null,repository:"Google Drive",mode:"direct-drive-developer-auto-v2",lastSettingsAt:health.lastSettingsAt||null,settingsSyncError:health.error||null,settingsDeferred:health.deferred||null,folderId:connected&&folder?.subject===b.subject?folder.id:null,lastObservationAt:connected&&last?.subject===b.subject?last.at:null,error:connected?null:(configReady()?"Vincula tu cuenta Developer":"Falta configurar el cliente OAuth y la cuenta Developer")};
+  const legacyHealth=await get(LEGACY_HEALTH);
+  const legacyCustody=connected&&legacyHealth?.subject===b.subject?{state:legacyHealth.state,archived:legacyHealth.archived??null,total:legacyHealth.total??null,at:legacyHealth.at}:null;
+  return {legacyCustody,publishHistory,modelContextAccess,modelContextAccessState:history?.contextState||"UNVERIFIED",configured:configReady(),connected,reachable:connected&&last?.subject===b.subject&&!observationError,observationError,pendingObservationCount:Number(sync.pendingCount)||0,lastObservationAttemptAt:sync.lastAttemptAt||null,role:connected?"DEVELOPER":"UNBOUND",email:connected?b.email:null,repository:"Google Drive",mode:"direct-drive-developer-auto-v2",lastSettingsAt:health.lastSettingsAt||null,settingsSyncError:health.error||null,settingsDeferred:health.deferred||null,folderId:connected&&folder?.subject===b.subject?folder.id:null,lastObservationAt:connected&&last?.subject===b.subject?last.at:null,error:connected?null:(configReady()?"Vincula tu cuenta Developer":"Falta configurar el cliente OAuth y la cuenta Developer")};
 }
+
+const LEGACY_EXPORT="legacy-ring-custody/v1/export",LEGACY_KIND="legacy-ring-custody-v1",LEGACY_HEALTH="siLegacyCustodyHealthV1";
+const legacyId=x=>typeof x==="string"&&/^legacy-[a-f0-9-]{36}$/i.test(x);
+function legacySequences(v){return Array.isArray(v)&&v.length>=1&&v.length<=25&&v.every((n,i)=>Number.isSafeInteger(n)&&n>0&&(!i||n>v[i-1]));}
+function legacyExportState(value,subject){
+  const v=value||{schema:1,subject,receipts:[],pending:null};
+  if(v.schema!==1||v.subject!==subject||!Array.isArray(v.receipts)||v.receipts.length>500)fail("legacy-export-state");
+  const seen=new Set(),ids=new Set(),files=new Set();
+  for(const r of v.receipts){
+    if(!legacyId(r.archiveId)||!driveId(r.fileId)||!digestOk(r.sha256)||!legacySequences(r.sequences)||ids.has(r.archiveId)||files.has(r.fileId))fail("legacy-export-receipt");
+    ids.add(r.archiveId);files.add(r.fileId);
+    for(const n of r.sequences){if(seen.has(n))fail("legacy-export-duplicate-sequence");seen.add(n);}
+  }
+  if(seen.size>500)fail("legacy-export-capacity");
+  if(v.pending){const p=v.pending;if(!legacyId(p.archiveId)||ids.has(p.archiveId)||!digestOk(p.sha256)||typeof p.body!=="string"||!legacySequences(p.sequences)||p.sequences.some(n=>seen.has(n))||seen.size+p.sequences.length>500)fail("legacy-export-pending");}
+  return {state:v,excluded:Array.from(seen)};
+}
+async function validateLegacyProjection(p){
+  if(new TextEncoder().encode(p.body).length>MAX_HISTORY_BYTES||await hash(p.body)!==p.sha256)fail("legacy-export-digest");
+  const v=JSON.parse(p.body);
+  if(v.schema!=="signal-interpreter-legacy-ring-projection/v1"||v.archiveId!==p.archiveId||v.remoteMembership!=="UNKNOWN"||JSON.stringify(v.sourceSequences)!==JSON.stringify(p.sequences)||!Array.isArray(v.events)||v.events.length!==p.sequences.length||v.events.some((e,i)=>e.sequence!==p.sequences[i])||!Array.isArray(v.dispositions)||v.dispositions.length!==p.sequences.length||v.dispositions.some((d,i)=>d.sequence!==p.sequences[i]||!["MISSING_PRIMARY","CONFLICT_PRIMARY"].includes(d.state)))fail("legacy-export-projection");
+}
+async function writeLegacyExportState(db,value){
+  await db.putMetadata(LEGACY_EXPORT,value);
+  if(JSON.stringify(await db.getMetadata(LEGACY_EXPORT))!==JSON.stringify(value))fail("legacy-export-local-readback");
+}
+async function legacyExportOnce(){
+  const db=global.KhoraTelemetryDB,b=await get(BIND),st=await get("effectifState");
+  if(!db?.getLegacyRingCustodyPage||!b?.enabled||!b.subject||!st||activeCall(st))return {ok:false,deferred:"legacy-idle-or-binding-required"};
+  const {state,excluded}=legacyExportState(await db.getMetadata(LEGACY_EXPORT),b.subject);
+  let pending=state.pending;
+  if(!pending){
+    const page=await db.getLegacyRingCustodyPage(0,25,excluded);
+    if(!Array.isArray(page.rows)||page.rows.length>25||!Number.isSafeInteger(page.count)||page.count<excluded.length||page.count>500)fail("legacy-export-page");
+    if(!page.rows.length){if(page.count!==excluded.length)fail("legacy-export-coverage");return {ok:true,skipped:"clean",archived:excluded.length,total:page.count};}
+    const rows=page.rows.map(r=>{
+      if(r.schema!==1||!["MISSING_PRIMARY","CONFLICT_PRIMARY"].includes(r.disposition)||r.remoteMembership!=="UNKNOWN"||typeof r.eventJson!=="string"||new TextEncoder().encode(r.eventJson).length!==r.bytes)fail("legacy-export-row");
+      const e=JSON.parse(r.eventJson);if(e.sequence!==r.sequence||!timestamp(e.timestamp))fail("legacy-export-row-identity");return e;
+    }),sequences=rows.map(e=>e.sequence);
+    if(!legacySequences(sequences)||sequences.some(n=>excluded.includes(n)))fail("legacy-export-source-sequence");
+    await historyGuard({subject:b.subject});
+    const archiveId="legacy-"+crypto.randomUUID();
+    const projected=await projectTaxonomy({schema:"signal-interpreter-observation-batch/v1",taxonomyVersion:TAXONOMY_VERSION,projectionRevision:11,batchId:"batch-"+crypto.randomUUID(),createdAt:ISO(),trigger:"manual",events:rows.map(global.SignalObservationSync.safeEvent)},true);
+    const body=JSON.stringify({schema:"signal-interpreter-legacy-ring-projection/v1",archiveId,remoteMembership:"UNKNOWN",sourceSequences:sequences,dispositions:page.rows.map(r=>({sequence:r.sequence,state:r.disposition})),taxonomyVersion:TAXONOMY_VERSION,events:projected.events,limitations:["Separate legacy projection; not current stream membership","Original local custody retained; privacy-minimized projection only"]});
+    pending={archiveId,sequences,body,sha256:await hash(body)};
+    await validateLegacyProjection(pending);
+    await historyGuard({subject:b.subject});
+    state.pending=pending;await writeLegacyExportState(db,state);
+  }
+  await validateLegacyProjection(pending);
+  await historyGuard({subject:b.subject});
+  const s={...await session(),legacyCustodyGuard:true};
+  if(s.subject!==state.subject)fail("legacy-export-subject");
+  await historyGuard(s);
+  const parent=await eventsFolder(s);
+  const find=()=>historyList(s,parent,LEGACY_KIND,2,null,pending.archiveId);
+  let found=await find();
+  if(found.nextPageToken||found.files.length>1)fail("legacy-export-duplicate");
+  let id;
+  if(found.files.length===1){id=found.files[0].id;if(found.files[0].sha256Checksum.toLowerCase()!==pending.sha256)fail("legacy-export-conflict");}
+  else {
+    const r=await writeRecord(s,{key:"siLegacyCustody_"+pending.archiveId,logicalId:pending.archiveId,name:pending.archiveId+".json",parent,kind:LEGACY_KIND,serialized:pending.body});
+    if(r.verified!==true||r.sha256!==pending.sha256)fail("legacy-export-unverified");id=r.fileId;
+  }
+  const verified=await historyById(s,id,parent,LEGACY_KIND,pending.sha256);
+  if(verified.file.appProperties.logicalId!==pending.archiveId||JSON.stringify(verified.body)!==pending.body)fail("legacy-export-remote-readback");
+  found=await find();
+  if(found.nextPageToken||found.files.length!==1||found.files[0].id!==id)fail("legacy-export-duplicate");
+  await historyGuard(s);
+  state.receipts.push({archiveId:pending.archiveId,fileId:id,sha256:pending.sha256,sequences:pending.sequences});
+  state.pending=null;await writeLegacyExportState(db,state);
+  return {ok:true,verified:true,archived:excluded.length+pending.sequences.length,fileId:id,sha256:pending.sha256};
+}
+let legacyCustodyFlight=null;
+function syncLegacyRingCustody(){
+  if(legacyCustodyFlight)return legacyCustodyFlight;
+  const run=legacyExportOnce().then(async r=>{
+    if(r.ok){const b=await get(BIND);if(b?.subject)await set(LEGACY_HEALTH,{subject:b.subject,state:r.skipped==="clean"?"VERIFIED_LOCAL_EXPORT_RECEIPTS":"VERIFIED_BATCH",archived:r.archived,total:r.total??null,at:ISO()});}return r;
+  }).catch(async e=>{
+    try{const b=await get(BIND);if(b?.subject)await set(LEGACY_HEALTH,{subject:b.subject,state:"PENDING_OR_UNVERIFIED",error:/^[a-z0-9-]{1,100}$/.test(String(e?.message))?String(e.message):"legacy-export-error",at:ISO()});}catch(_){}
+    return {ok:false,error:/^[a-z0-9-]{1,100}$/.test(String(e?.message))?String(e.message):"legacy-export-error"};
+  });
+  legacyCustodyFlight=run;run.finally(()=>{if(legacyCustodyFlight===run)legacyCustodyFlight=null;}).catch(()=>{});return run;
+}
+
 async function uploadScreenshot(){fail("screenshots-disabled-pending-privacy-review");}
 if(typeof document==="undefined"&&chrome.storage?.onChanged){
   chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
@@ -912,5 +1000,5 @@ async function uploadIncident(input){
   return frozen.manifest;
 }
 
-global.SignalObservabilityRelay={getStatus,refreshHistory,connectDeveloper,disconnect,syncSettings,uploadBatch,uploadIncident,uploadScreenshot,repository:"Google Drive",endpoint:DRIVE,screenshotEndpoint:null};
+global.SignalObservabilityRelay={getStatus,refreshHistory,connectDeveloper,disconnect,syncSettings,uploadBatch,uploadIncident,syncLegacyRingCustody,uploadScreenshot,repository:"Google Drive",endpoint:DRIVE,screenshotEndpoint:null};
 })(typeof self!=="undefined"?self:window);

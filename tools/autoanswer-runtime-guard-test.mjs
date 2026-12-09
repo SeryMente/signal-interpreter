@@ -96,6 +96,10 @@ presence.changed({ signalPresenceGuard: { newValue: { armed: false, generation: 
 assert.equal(presence.context.readPresence().armed, false, "presence revocation is immediately reflected");
 assert.equal(presence.answerChecks(), 2, "presence changes re-run eligibility checks");
 
+let lateResolve;const late=await presenceHarness(new Promise(r=>lateResolve=r));
+late.changed({signalPresenceGuard:{newValue:{armed:false,generation:7,reason:"manual-pause"}}});
+lateResolve({signalPresenceGuard:{armed:true,generation:6,reason:"old-arm"}});await Promise.resolve();await Promise.resolve();
+assert.equal(late.context.readPresence().armed,false,"late hydration cannot resurrect revoked arm");
 const failed = await presenceHarness(Promise.reject(new Error("storage unavailable")));
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(failed.context.readPresence().armed, false, "storage failure remains fail-closed");

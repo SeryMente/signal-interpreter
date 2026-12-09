@@ -75,6 +75,82 @@
       await requestPromise(store.add(value));await done;return {status:"restored"};
     }catch(error){try{tx.abort()}catch(_){}await done.catch(function(){});throw error;}
   }
+
+  // A bounded, separate local quarantine. Never resurrect a disposed legacy
+  // row or treat an ACK cursor as proof of membership in a remote projection.
+  // Only legacy rows already below a valid Drive cursor may leave the ring
+  // through this path; unacknowledged or uncertain streams still fail closed.
+  var LEGACY_RING_INDEX="legacy-ring-custody/v1/index";
+  var LEGACY_RING_MAX_ROWS=500, LEGACY_RING_MAX_BYTES=16*1024*1024;
+  function legacyIndex(v){
+    if(v==null)return {schema:1,entries:[],bytes:0};
+    if(v.schema!==1||!Array.isArray(v.entries)||v.entries.length>LEGACY_RING_MAX_ROWS||
+      !Number.isSafeInteger(v.bytes)||v.bytes<0||v.bytes>LEGACY_RING_MAX_BYTES||
+      v.entries.some((e,i)=>!Number.isSafeInteger(e?.sequence)||e.sequence<=0||
+      !Number.isSafeInteger(e.bytes)||e.bytes<1||e.bytes>1024*1024||
+      (i>0&&e.sequence<=v.entries[i-1].sequence))||
+      v.entries.reduce((n,e)=>n+e.bytes,0)!==v.bytes)throw Error("legacy-quarantine-index-invalid");
+    return v;
+  }
+  function legacyKey(seq){return "legacy-ring-custody/v1/row/"+seq;}
+  async function preserveLegacyRingCopy(value,cursor){
+    if(!value||!Number.isSafeInteger(value.sequence)||value.sequence<=0||
+      !validEventId(value.id)||!Number.isFinite(Date.parse(value.timestamp)))throw Error("legacy-quarantine-invalid-event");
+    if(cursor?.destination!=="google-drive"||!validStream(cursor.streamId)||
+      !Number.isSafeInteger(cursor.ackedSequence)||cursor.ackedSequence<value.sequence||
+      typeof cursor.lastDriveFileId!=="string"||!cursor.lastDriveFileId||
+      !validDigest(cursor.lastDriveSha256))throw Error("legacy-quarantine-cursor-unverified");
+    var encoded=JSON.stringify(value),bytes=new TextEncoder().encode(encoded).length;
+    if(bytes<1||bytes>1024*1024)throw Error("legacy-quarantine-row-limit");
+    var db=await open(),tx=db.transaction(["events","metadata"],"readwrite"),done=transactionDone(tx),events=tx.objectStore("events"),meta=tx.objectStore("metadata"),key=legacyKey(value.sequence);
+    done.catch(function(){});
+    var saved,index,entry;
+    try{
+      var original=await requestPromise(events.get(value.sequence));
+      if(original!=null&&JSON.stringify(original)===encoded){await done;return {status:"present"};}
+      var indexRow=await requestPromise(meta.get(LEGACY_RING_INDEX));
+      index=legacyIndex(indexRow?.value);
+      var existing=await requestPromise(meta.get(key));
+      entry=index.entries.find(e=>e.sequence===value.sequence);
+      if(existing||entry){
+        saved=existing?.value;
+        if(!entry||saved?.schema!==1||saved.sequence!==value.sequence||
+          saved.eventJson!==encoded||saved.bytes!==bytes||entry.bytes!==bytes||
+          !["MISSING_PRIMARY","CONFLICT_PRIMARY"].includes(saved.disposition))throw Error("legacy-quarantine-identity-conflict");
+      }else{
+        if(index.entries.length>=LEGACY_RING_MAX_ROWS||index.bytes+bytes>LEGACY_RING_MAX_BYTES)throw Error("legacy-quarantine-capacity");
+        saved={schema:1,sequence:value.sequence,eventJson:encoded,bytes:bytes,
+          disposition:original==null?"MISSING_PRIMARY":"CONFLICT_PRIMARY",
+          observedAt:new Date().toISOString(),cursorAtPreservation:cursor.ackedSequence,
+          remoteMembership:"UNKNOWN",streamAtPreservation:cursor.streamId};
+        index={schema:1,entries:[...index.entries,{sequence:value.sequence,bytes:bytes}].sort((a,b)=>a.sequence-b.sequence),bytes:index.bytes+bytes};
+        await requestPromise(meta.add({key,value:saved}));
+        await requestPromise(meta.put({key:LEGACY_RING_INDEX,value:index}));
+      }
+      await done;
+    }catch(e){try{tx.abort()}catch(_){}await done.catch(function(){});throw e;}
+    // Verify committed bytes independently before permitting eviction. A failed
+    // readback retains the original ring and does not allocate a new sequence.
+    var readback=await getMetadata(key),verified=legacyIndex(await getMetadata(LEGACY_RING_INDEX));
+    if(JSON.stringify(readback)!==JSON.stringify(saved)||!verified.entries.some(e=>e.sequence===value.sequence&&e.bytes===bytes))throw Error("legacy-quarantine-readback");
+    return {status:"quarantined",sequence:value.sequence,count:verified.entries.length,bytes:verified.bytes,disposition:saved.disposition};
+  }
+  async function getLegacyRingCustodyPage(after=0,limit=25,excluded=[]){
+    if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>25||!Array.isArray(excluded)||excluded.length>500||new Set(excluded).size!==excluded.length||excluded.some(n=>!Number.isSafeInteger(n)||n<=0))throw Error("legacy-quarantine-page-invalid");
+    var db=await open(),tx=db.transaction("metadata","readonly"),done=transactionDone(tx),meta=tx.objectStore("metadata");
+    done.catch(function(){});
+    try{
+      var index=legacyIndex((await requestPromise(meta.get(LEGACY_RING_INDEX)))?.value),rows=[];
+      var remaining=index.entries.filter(e=>e.sequence>after&&!excluded.includes(e.sequence));
+      for(var e of remaining.slice(0,limit)){
+        var v=(await requestPromise(meta.get(legacyKey(e.sequence))))?.value;
+        if(v?.schema!==1||v.sequence!==e.sequence||v.bytes!==e.bytes||typeof v.eventJson!=="string"||new TextEncoder().encode(v.eventJson).length!==e.bytes)throw Error("legacy-quarantine-record-invalid");
+        rows.push(v);
+      }
+      await done;return {schema:1,count:index.entries.length,bytes:index.bytes,rows,nextAfter:rows.at(-1)?.sequence??after,complete:remaining.length<=rows.length};
+    }catch(e){try{tx.abort()}catch(_){}await done.catch(function(){});throw e;}
+  }
+
   async function verifyLegacyRingCopies(values){
     if(!Array.isArray(values)||values.length>500)throw Error("legacy-ring-invalid");
     var db=await open(),tx=db.transaction("events","readonly"),done=transactionDone(tx),store=tx.objectStore("events");
@@ -423,6 +499,8 @@
     getIncidentWindow: getIncidentWindow,
     getEventBySequence: getEventBySequence,
     ensureEventCopy: ensureEventCopy,
+    preserveLegacyRingCopy: preserveLegacyRingCopy,
+    getLegacyRingCustodyPage: getLegacyRingCustodyPage,
     verifyLegacyRingCopies: verifyLegacyRingCopies,
     recordProjectionMembership: recordProjectionMembership,
     getMetadata: getMetadata,

@@ -11,16 +11,19 @@ function harness(seed={},sessionSeed={},popupPath='extension/ui/popup.html',prep
  const data={effectifConfig:{autoAnswerEnabled:true,presenceIdleSeconds:60},...seed};
  const sessionData={...sessionSeed};
  const changed=events(),stateChanged=events(),messages=events(),intervals=[],alarms=events(),scheduledAlarms=new Map();
- const chrome={runtime:{id:'id',getURL:p=>'chrome-extension://id/'+p,getManifest:()=>({action:{default_popup:popupPath}}),onMessage:messages,lastError:null},idle:{onStateChanged:stateChanged,queryState:(s,cb)=>{if(hold)hold(cb);else cb(idle)},setDetectionInterval:s=>{}},alarms:{onAlarm:alarms,create:(name,info)=>scheduledAlarms.set(name,info),clear:async name=>scheduledAlarms.delete(name)},storage:{onChanged:changed,local:{get:async keys=>Object.fromEntries(keys.map(k=>[k,data[k]])),set:async patch=>{let c={};for(let k in patch){c[k]={oldValue:data[k],newValue:patch[k]};data[k]=patch[k]}changed.emit(c,'local')}},session:{get:async keys=>Object.fromEntries(keys.map(k=>[k,sessionData[k]])),set:async patch=>Object.assign(sessionData,patch),remove:async key=>{delete sessionData[key]}}},tabs:{get:async()=>({url:PROFILE}),query:async()=>[]}};
+ const chrome={runtime:{id:'id',getURL:p=>'chrome-extension://id/'+p,getManifest:()=>({action:{default_popup:popupPath}}),onMessage:messages,lastError:null},idle:{onStateChanged:stateChanged,queryState:(s,cb)=>{if(hold)hold(cb);else cb(idle)},setDetectionInterval:s=>{}},alarms:{onAlarm:alarms,create:(name,info)=>scheduledAlarms.set(name,info),clear:async name=>scheduledAlarms.delete(name)},storage:{onChanged:changed,local:{get:async keys=>Object.fromEntries(keys.map(k=>[k,data[k]])),set:async patch=>{let c={};for(let k in patch){c[k]={oldValue:data[k],newValue:patch[k]};data[k]=patch[k]}changed.emit(c,'local')}},session:{get:async keys=>Object.fromEntries(keys.map(k=>[k,sessionData[k]])),set:async patch=>Object.assign(sessionData,patch),remove:async key=>{delete sessionData[key]}}},tabs:{get:async id=>({id,url:PROFILE}),query:async()=>[]}};
  if(prepared){
    for(const n of ['onCreated','onUpdated','onRemoved','onReplaced'])chrome.tabs[n]=events();
    chrome.tabs.query=async opts=>Object.keys(opts).length===0?[{id:7,url:PROFILE}]:[];
    chrome.tabs.get=async id=>({id,url:PROFILE});
  }
- const ctx={chrome,Date:class extends Date{static now(){return now===null?Date.now():now}},setInterval:f=>intervals.push(f),setTimeout,clearTimeout,self:{}};
+ const ctx={chrome,crypto,Date:class extends Date{static now(){return now===null?Date.now():now}},setInterval:f=>intervals.push(f),setTimeout,clearTimeout,self:{}};
  ctx.self=ctx;ctx.URL=URL;vm.createContext(ctx);vm.runInContext(code,ctx);
- const sender={id:'id',frameId:0,url:PROFILE,tab:{id:7,url:PROFILE}};
- return {guard:ctx.SignalPresenceGuard,chrome,data,sessionData,sender,popupSender:{id:'id',url:'chrome-extension://id/'+popupPath},stateChanged,intervals,alarms,scheduledAlarms,setIdle:v=>idle=v,setNow:v=>now=v,hold:f=>hold=f,message:(m,s)=>new Promise(resolve=>messages.listeners[0](m,s,resolve))};
+ const sender={id:'id',frameId:0,documentId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',documentLifecycle:'active',url:PROFILE,tab:{id:7,url:PROFILE}};
+ const rawGuard=ctx.SignalPresenceGuard,guard=Object.create(rawGuard);
+ // Historical direct-call fixtures model current-generation messages; new negative cases use rawGuard.
+ guard.authorize=async (m,s)=>{if(!Object.hasOwn(m,'generation')){if(!rawGuard.snapshot().armed)await new Promise(r=>messages.listeners[0]({type:'SIGNAL_PRESENCE_STATUS'},{id:'id',url:'chrome-extension://id/'+popupPath},r));m={...m,generation:rawGuard.snapshot().generation,armIdentity:rawGuard.snapshot().armIdentity};}return rawGuard.authorize(m,s);};
+ return {guard,rawGuard,chrome,data,sessionData,sender,popupSender:{id:'id',url:'chrome-extension://id/'+popupPath},stateChanged,intervals,alarms,scheduledAlarms,setIdle:v=>idle=v,setNow:v=>now=v,hold:f=>hold=f,message:(m,s)=>new Promise(resolve=>messages.listeners[0](m,s,resolve))};
 }
 const h=harness();
 eq(h.guard.snapshot().armed,false,'upgraded stored enabled does not arm');
@@ -138,7 +141,67 @@ const unknownState=harness();await unknownState.guard.arm(60);unknownState.setId
 eq((await unknownState.guard.authorize({modality:'OPI',requestId:'unknown-idle-state'},unknownState.sender)).error,'presence-check-unavailable','unknown idle state is treated as unverifiable, not as idle');
 eq(unknownState.guard.snapshot().armed,true,'unknown idle state does not destroy the explicit session authorization');
 
-const end=harness();await end.guard.arm(60);await end.message({type:'SIGNAL_PRESENCE_END'},end.sender);eq(end.guard.snapshot().armed,false,'ending work session revokes');
+const end=harness();await end.guard.arm(60);await end.message({type:'SIGNAL_PRESENCE_END',generation:end.guard.snapshot().generation,armIdentity:end.guard.snapshot().armIdentity},end.sender);eq(end.guard.snapshot().armed,false,'ending work session revokes');
 // Current media is untouched: the module has no call/hangup/audio mutation surface.
 assert(!/\.click\(|hangup|\.pause\(|\.stop\(|getUserMedia|tabCapture/.test(code));checks++;
 console.log(JSON.stringify({suite:'presence-guard',environment:'Node VM / synthetic Chrome APIs',checks,result:'PASS',windowsAccepted:false}));
+/* C05: diagnostic assertions in the mandatory existing presence suite. */
+{
+ const categories=[
+  ['SENDER_ID_MISMATCH',s=>({...s,id:'wrong-runtime'})],
+  ['SENDER_FRAME_INVALID',s=>({...s,frameId:1})],
+  ['SENDER_TAB_INVALID',s=>({...s,tab:{...s.tab,id:-1}})],
+  ['SENDER_URL_INVALID',s=>({...s,url:'https://example.invalid/profile'})],
+  ['SENDER_TAB_URL_INVALID',s=>({...s,tab:{...s.tab,url:'https://example.invalid/profile'}})],
+  ['SENDER_ORIGIN_INVALID',s=>({...s,origin:'https://example.invalid'})],
+  ['SENDER_DOCUMENT_ID_INVALID',s=>({...s,documentId:undefined})],
+  ['SENDER_DOCUMENT_INACTIVE',s=>({...s,documentLifecycle:'prerender'})],
+  ['SENDER_PENDING_ROUTE_INVALID',s=>({...s,tab:{...s.tab,pendingUrl:'https://example.invalid'}})],
+  ['SENDER_TAB_NOT_LIVE',s=>({...s,tab:{...s.tab,discarded:true}})]
+ ];
+ const create=async(prepared=false)=>{const h=harness({}, {}, 'extension/ui/popup.html',prepared);assert.equal((await h.guard.arm(60)).ok,true);return h;};
+ const msg=(h,type='SIGNAL_PRESENCE_AUTHORIZE')=>({type,modality:'OPI',requestId:crypto.randomUUID(),attemptId:crypto.randomUUID(),generation:h.guard.snapshot().generation,armIdentity:h.guard.snapshot().armIdentity});
+ const turn=()=>new Promise(r=>setImmediate(r));let checks=0;
+ const check=(v,label)=>{assert.ok(v,label);checks++;};
+ for(const [code,mutate] of categories){
+  const h=await create(),m=msg(h),r=await h.message(m,mutate(h.sender)),d=r.authorizationDiagnostic?.senderDenial;
+  check(!r.ok&&r.error==='sender-not-authorized','fail closed '+code);
+  check(d?.code===code&&d.codes.length===1&&d.predicates[code]==='FAIL','exact '+code);
+  check(d.evaluatedAtMs<=d.decisionAtMs&&d.evaluatedMonoMs<=d.decisionMonoMs&&d.evaluationMs>=0,'timing '+code);
+  check(r.authorizationDiagnostic.attemptId===m.attemptId&&r.authorizationDiagnostic.requestId===m.requestId,'correlation '+code);
+  await turn();await turn();
+  check(h.data.signalAutoAnswerDiagnosticsV1.entries.at(-1).senderDenial.code===code,'journal '+code);
+  check(!('effectifEvents' in h.data)&&!JSON.stringify(d).includes('example.invalid'),'independent private '+code);
+ }
+ const h=await create(),multi=await h.message(msg(h),{...h.sender,id:'bad',frameId:1,url:'https://example.invalid/profile',documentLifecycle:'cached'});
+ check(['SENDER_ID_MISMATCH','SENDER_FRAME_INVALID','SENDER_URL_INVALID','SENDER_DOCUMENT_INACTIVE'].every(c=>multi.authorizationDiagnostic.senderDenial.codes.includes(c)),'multiple predicates');
+ const noTab=await h.message(msg(h),{...h.sender,tab:undefined});
+ check(noTab.authorizationDiagnostic.senderDenial.predicates.SENDER_TAB_URL_INVALID==='NOT_APPLICABLE','missing tab');
+ const p=await create(true);
+ p.chrome.scripting={executeScript:async()=>[{documentId:p.sender.documentId,frameId:0,result:false}]};
+ const stale={...p.sender,url:p.sender.url+'/statistics'};
+ const deny=await p.message(msg(p),stale);
+ check(deny.error==='sender-not-authorized'&&deny.authorizationDiagnostic.senderDenial.code==='SENDER_DOCUMENT_PROOF_FAILED','document proof primary');
+ check(deny.authorizationDiagnostic.senderDenial.codes.includes('SENDER_URL_INVALID'),'retain snapshot failure');
+ p.chrome.scripting={executeScript:async()=>[{documentId:p.sender.documentId,frameId:0,result:true}]};
+ const grant=await p.message(msg(p),stale);
+ check(grant.ok&&grant.documentProof==='PINNED_RECOVERY','same document recovery preserved');
+ const q=await create();let unblock,entered=false;const original=q.chrome.storage.local.set;
+ q.chrome.storage.local.set=async patch=>{if(patch.signalAutoAnswerDiagnosticsV1){entered=true;await new Promise(r=>unblock=r);}return original(patch);};
+ const block=await q.message(msg(q),{...q.sender,frameId:1});await turn();
+ check(entered&&block.authorizationDiagnostic.senderDenial.code==='SENDER_FRAME_INVALID','journal blocked independently');
+ try{const r=await Promise.race([q.message(msg(q),q.sender),new Promise((_,reject)=>setTimeout(()=>reject(Error('diagnostic write delayed grant')),250))]);check(r.ok,'authorization not blocked');}finally{if(unblock)unblock();await turn();}
+ const v=await create(),vri=await v.message({...msg(v),modality:'VRI'},v.sender);
+ check(vri.error==='modality-not-eligible'&&!vri.authorizationDiagnostic.senderDenial,'VRI unchanged');
+ const end=await v.message(msg(v,'SIGNAL_PRESENCE_END'),{...v.sender,frameId:1});
+ check(end.authorizationDiagnostic.senderDenial.gate==='PRESENCE_END_IDENTITY','presence stage');
+ const rel=await v.message(msg(v,'SIGNAL_PRESENCE_RELEASE'),{...v.sender,frameId:1});
+ check(rel.authorizationDiagnostic.senderDenial.gate==='RELEASE_CORE','release stage');
+ const f=await create(),set=f.chrome.storage.local.set;let fail=true;
+ f.chrome.storage.local.set=async patch=>{if(patch.signalAutoAnswerDiagnosticsV1&&fail){fail=false;throw Error('synthetic storage failure');}return set(patch);};
+ await f.message(msg(f),{...f.sender,frameId:1});await turn();await turn();
+ await f.message(msg(f),{...f.sender,frameId:1});await turn();await turn();
+ check(f.data.signalAutoAnswerDiagnosticsV1.writeFailures>=1&&f.data.signalAutoAnswerDiagnosticsV1.dropped>=1,'storage loss explicit');
+ check((await f.message(msg(f),f.sender)).ok,'grant after diagnostic failure');
+ console.log('AC_C05_CI='+JSON.stringify({status:'PASS',checks,synthetic:true}));
+}

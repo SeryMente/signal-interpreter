@@ -72,14 +72,14 @@ await connect({withdraw:true,stall:true});
 const g=H();g.setNow(Date.now());await g.guard.arm(60);
 const grant=await g.guard.authorize({modality:'OPI',requestId:'lease-validation'},g.sender);
 assert.equal(grant.ok,true);
-const validate={type:'SIGNAL_PRESENCE_VALIDATE',requestId:'lease-validation',generation:grant.generation};
+const validate={type:'SIGNAL_PRESENCE_VALIDATE',requestId:'lease-validation',generation:grant.generation,armIdentity:grant.armIdentity};
 assert.equal((await g.message(validate,{...g.sender,tab:{id:8,url:g.sender.tab.url}})).ok,false,'other tab cannot validate');
 assert.equal((await g.message(validate,g.sender)).ok,true);
 assert.equal((await g.message(validate,g.sender)).ok,false,'validation single use');
 const g2=H();g2.setNow(Date.now());await g2.guard.arm(60);
 const exp=await g2.guard.authorize({modality:'OPI',requestId:'expired'},g2.sender);
 g2.setNow(exp.expiresAt+1);
-assert.equal((await g2.message({type:'SIGNAL_PRESENCE_VALIDATE',requestId:'expired',generation:exp.generation},g2.sender)).ok,false,'expired grant rejected');
+assert.equal((await g2.message({type:'SIGNAL_PRESENCE_VALIDATE',requestId:'expired',generation:exp.generation,armIdentity:exp.armIdentity},g2.sender)).ok,false,'expired grant rejected');
 
 // Reproduce the actual 16:27 window: 379ms browser APIs, 196ms total IPC, 470ms offer.
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -128,7 +128,7 @@ assert.equal(grantPrepared.verificationSource,'prepared');
 assert.equal((await p.guard.authorize({modality:'OPI',requestId:'concurrent'},p.sender)).error,'authorization-lease-active');
 let revokedNotice=null;p.chrome.tabs.sendMessage=async(id,msg)=>{revokedNotice=msg};
 p.chrome.tabs.onUpdated.emit(9,{url:call},{id:9,url:call});
-assert.equal((await p.message({type:'SIGNAL_PRESENCE_VALIDATE',requestId:'prepared-lease',generation:grantPrepared.generation},p.sender)).ok,false,'new active call revokes in-flight proof');
+assert.equal((await p.message({type:'SIGNAL_PRESENCE_VALIDATE',requestId:'prepared-lease',generation:grantPrepared.generation,armIdentity:grantPrepared.armIdentity},p.sender)).ok,false,'new active call revokes in-flight proof');
 assert.equal(revokedNotice?.requestId,'prepared-lease');
 assert.equal(revokedNotice?.disarmed,false);
 assert.equal((await p.guard.authorize({modality:'OPI',requestId:'another-tab'},{...p.sender,tab:{id:8,url:profile}})).error,'authorization-lease-active','invalidated lease retains exclusivity');
@@ -163,7 +163,7 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
    +section('  function emitAutoAnswerReadiness(','  function mediaSnapshot(');
  let scans=0,visibleReads=0,writes=0,end=0,status='online',link=null,emitted=[];
  const controls=Array.from({length:1000},(_,i)=>({visible:i%2===0,getAttribute:key=>key==='aria-label'&&i===0?(status==='online'?'You are online':status==='offline'?'You are offline':'Other'):null,textContent:''}));
- const ctx={Array,String,Number,encodeURIComponent,config:{autoAnswerEnabled:true},presenceState:{armed:true,generation:2,reason:'explicit-availability'},labSafetyLock:false,
+ const ctx={Array,String,Number,encodeURIComponent,config:{autoAnswerEnabled:true},presenceState:{armed:true,generation:2,armIdentity:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',reason:'explicit-availability'},labSafetyLock:false,
   isAuthorizedProfilePage:()=>true,normalized:s=>String(s).trim(),visibleElement:x=>{visibleReads++;return x.visible},PAGE_FAVICON_MARKER:'si-favicon',
   document:{querySelector:()=>link,querySelectorAll:()=>{scans++;return controls},createElement:()=>{let value='';return {setAttribute(){},getAttribute:k=>k==='href'?value:null,set href(v){writes++;value=v;},get href(){return value;},remove(){link=null;}}},head:{appendChild:x=>link=x}},
   chrome:{runtime:{sendMessage:m=>{if(m.type==='SIGNAL_PRESENCE_END')end++;return Promise.resolve({ok:true});}}},
@@ -413,4 +413,124 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
  clock=c.expiresAt;releases.shift()();assert.equal((await expiring).ok,false);assert.ok(clears.includes('si-incoming-'+c.token));
  assert.equal((await message(c.token)).ok,false);assert.equal(creates.length,3);
  console.log('EXT017_C06_FALLBACK_CONCURRENCY=PASS (pending duplicate, nonblocking next claim, stale completion, valid dedupe, expiry)');
+}
+
+/* AC post-.63: generation, browser-owned sender identity, document pin, and diagnostic independence. */
+{
+ const other='https://app.cloudinterpreter.com/profile/fixture-not-authorized';
+ const docB='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+ const requestId='cccccccc-cccc-4ccc-8ccc-cccccccccccc',attemptId='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+ const m=(h,over={})=>({type:'SIGNAL_PRESENCE_AUTHORIZE',modality:'OPI',requestId,attemptId,generation:h.guard.snapshot().generation,armIdentity:h.guard.snapshot().armIdentity,...over});
+ const create=async()=>{const h=H({}, {}, undefined, true);h.setNow(null);await h.guard.arm(60);return h;};
+ let checks=0;
+ const ok=(a,b,name)=>{assert.equal(a,b,name);checks++;};
+ const h0=await create(),oldGen=h0.guard.snapshot().generation;
+ await h0.guard.arm(60);
+ const oldEnd=await h0.message({type:'SIGNAL_PRESENCE_END',generation:oldGen,armIdentity:h0.guard.snapshot().armIdentity},h0.sender);
+ ok(oldEnd.error,'stale-offline-observation','old offline message');ok(h0.guard.snapshot().armed,true,'new arm retained');
+ ok((await h0.rawGuard.authorize(m(h0,{generation:oldGen}),h0.sender)).error,'authorization-generation-mismatch','old request');
+ const missing=m(h0);delete missing.generation;
+ ok((await h0.rawGuard.authorize(missing,h0.sender)).error,'authorization-generation-mismatch','missing request generation');
+ ok((await h0.message({type:'SIGNAL_PRESENCE_END'},h0.sender)).error,'stale-offline-observation','missing end generation');
+ ok((await h0.message({type:'SIGNAL_PRESENCE_END',generation:h0.guard.snapshot().generation,armIdentity:h0.guard.snapshot().armIdentity},h0.sender)).ok,true,'current explicit session end');
+ ok(h0.guard.snapshot().armed,false,'current end still disarms');
+ const cases=[
+  ['sender-snapshot-stale',h=>({...h.sender,url:other}),true],
+  ['tab-snapshot-stale',h=>({...h.sender,tab:{...h.sender.tab,url:other}}),true],
+  ['both-stale',h=>({...h.sender,url:other,tab:{...h.sender.tab,url:other}}),false],
+  ['foreign',h=>({...h.sender,url:'https://fixture.invalid/'}),false],
+  ['frame',h=>({...h.sender,frameId:1}),false],
+  ['runtime',h=>({...h.sender,id:'wrong'}),false],
+  ['document-missing',h=>({...h.sender,documentId:undefined}),false],
+  ['document-cached',h=>({...h.sender,documentLifecycle:'cached'}),false],
+  ['pending-call',h=>({...h.sender,tab:{...h.sender.tab,pendingUrl:'https://app.cloudinterpreter.com/call/fixture'}}),false],
+  ['discarded',h=>({...h.sender,tab:{...h.sender.tab,discarded:true}}),false],
+  ['frozen',h=>({...h.sender,tab:{...h.sender.tab,frozen:true}}),false]
+ ];
+ for(const [name,make,allow] of cases){
+  const h=await create();let calls=0;
+  h.chrome.scripting={executeScript:async opts=>{calls++;assert.deepEqual(Array.from(opts.target.documentIds),[h.sender.documentId]);assert.equal(opts.target.tabId,h.sender.tab.id);assert.equal(opts.world,'ISOLATED');return [{frameId:0,documentId:h.sender.documentId,result:true}]}};
+  const sender=make(h),r=await h.message(m(h),sender);ok(r.ok,allow,name);
+  if(allow){ok(r.documentProof,'PINNED_RECOVERY',name+' proof');ok(calls,1,name+' pin');
+    const v=await h.message({type:'SIGNAL_PRESENCE_VALIDATE',requestId,attemptId,generation:r.generation,armIdentity:r.armIdentity},sender);ok(v.ok,true,name+' validation');ok(calls,2,name+' second pin');}
+  else{ok(calls,0,name+' must not probe');ok(r.authorizationDiagnostic.routeFacts.exact,false,name+' diagnostics');}
+ }
+ for(const [name,mode] of [['wrong-document','document'],['wrong-frame','frame'],['wrong-route','route'],['replaced-tab','tab'],['no-API','api'],['deadline','hang'],['navigation-race','race']]){
+  const h=await create();let release;
+  h.chrome.scripting={executeScript:async()=>{if(mode==='hang')return new Promise(r=>release=r);if(mode==='race'){h.chrome.tabs.onUpdated.emit(7,{status:'loading'},{id:7,url:h.sender.url});}return [{frameId:mode==='frame'?1:0,documentId:mode==='document'?docB:h.sender.documentId,result:mode!=='route'}]}};
+  if(mode==='tab')h.chrome.tabs.get=async id=>({id,url:other});
+  if(mode==='api')delete h.chrome.scripting;
+  const sender={...h.sender,url:other};const r=await h.message(m(h),sender);ok(r.ok,false,name);if(release)release([{frameId:0,documentId:h.sender.documentId,result:true}]);
+ }
+ const h=await create();let probes=0;h.chrome.scripting={executeScript:async()=>{probes++;throw Error('unexpected injection')}};
+ const r=await h.message(m(h),h.sender);ok(r.ok,true,'exact sender');ok(probes,0,'no extra scripting on exact path');
+ ok((await h.message({type:'SIGNAL_PRESENCE_VALIDATE',requestId,attemptId,generation:r.generation,armIdentity:r.armIdentity},{...h.sender,documentId:docB})).ok,false,'different document cannot validate');
+ ok((await h.message({type:'SIGNAL_PRESENCE_RELEASE',requestId},{...h.sender,documentId:docB})).ok,false,'different profile document cannot release');
+ ok((await h.message({type:'SIGNAL_PRESENCE_VALIDATE',requestId,attemptId,generation:r.generation,armIdentity:r.armIdentity},h.sender)).ok,true,'exact document validates');
+ ok((await h.message({type:'SIGNAL_PRESENCE_VALIDATE',requestId,attemptId,generation:r.generation,armIdentity:r.armIdentity},h.sender)).ok,false,'single use');
+ const d=await create();let unblock,entered=false;const set=d.chrome.storage.local.set;
+ d.chrome.storage.local.set=async patch=>{if(patch.signalAutoAnswerDiagnosticsV1){entered=true;await new Promise(r=>unblock=r);}return set(patch)};
+ const bad=await d.message(m(d,{requestId:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'}),{...d.sender,frameId:1});
+ ok(bad.error,'sender-not-authorized','diagnostic denial');ok(bad.authorizationDiagnostic.routeFacts.topFrame,false,'individual predicate');
+ await tick();ok(entered,true,'diagnostic write pending');
+ try{const good=await Promise.race([d.message(m(d),d.sender),new Promise((_,reject)=>setTimeout(()=>reject(Error('diagnostics blocked grant')),250))]);ok(good.ok,true,'grant independent of stalled diagnostic');}
+ finally{unblock();await tick();}
+ ok(d.data.signalAutoAnswerDiagnosticsV1.entries.at(-1).routeFacts.topFrame,false,'diagnostic persisted');
+ const v=await create();ok((await v.message(m(v,{modality:'VRI'}),v.sender)).error,'modality-not-eligible','VRI remains excluded');
+ console.log('AC_POST063='+JSON.stringify({status:'PASS',checks,synthetic:true,realAcceptance:false}));
+}
+
+/* C02: same-generation ABA after worker restart, exact release of recovered document. */
+{
+ const m=(h,id,over={})=>({type:'SIGNAL_PRESENCE_AUTHORIZE',modality:'OPI',requestId:id,attemptId:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',generation:h.guard.snapshot().generation,armIdentity:h.guard.snapshot().armIdentity,...over});
+ const first=H(),second=H();await first.guard.arm(60);await second.guard.arm(60);
+ assert.equal(first.guard.snapshot().generation,second.guard.snapshot().generation,'worker generation may repeat');
+ assert.notEqual(first.guard.snapshot().armIdentity,second.guard.snapshot().armIdentity,'explicit arm identity never reused');
+ const stale={generation:first.guard.snapshot().generation,armIdentity:first.guard.snapshot().armIdentity};
+ assert.equal((await second.message({type:'SIGNAL_PRESENCE_END',...stale},second.sender)).error,'stale-offline-observation');
+ assert.equal(second.guard.snapshot().armed,true);
+ assert.equal((await second.rawGuard.authorize(m(second,'aba',stale),second.sender)).error,'authorization-generation-mismatch');
+ const restarted=H({},first.sessionData);await restarted.message({type:'SIGNAL_PRESENCE_STATUS'},restarted.popupSender);
+ assert.equal(restarted.guard.snapshot().armIdentity,first.guard.snapshot().armIdentity,'same explicitly armed browser session restores identity');
+ const d=H({}, {}, undefined, true);d.setNow(null);await d.guard.arm(60);
+ const sender={...d.sender,url:'https://app.cloudinterpreter.com/profile/old-fixture'};
+ d.chrome.scripting={executeScript:async()=>[{documentId:d.sender.documentId,frameId:0,result:true}]};
+ const grant=await d.message(m(d,'release-recovered'),sender);assert.equal(grant.ok,true);
+ const rel=await d.message({type:'SIGNAL_PRESENCE_RELEASE',requestId:'release-recovered'},sender);
+ assert.equal(rel.released,true,'same recovered document may release its own reservation');
+ assert.equal((await d.message(m(d,'next'),d.sender)).ok,true,'next request not held until expiry');
+ const race=H({}, {}, undefined, true);race.setNow(null);await race.guard.arm(60);let unblock;
+ race.chrome.scripting={executeScript:()=>new Promise(r=>unblock=r)};
+ const staleSender={...race.sender,url:'https://app.cloudinterpreter.com/profile/old-fixture'};
+ const req=m(race,'cancel-in-flight'),pending=race.message(req,staleSender);
+ for(let i=0;i<10&&!unblock;i++)await tick();assert.equal(typeof unblock,'function');
+ const cancel={type:'SIGNAL_PRESENCE_RELEASE',requestId:req.requestId,cancelBeforeClick:true,generation:req.generation,armIdentity:req.armIdentity};
+ try{
+  assert.equal((await race.message(cancel,{...staleSender,documentId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'})).ok,false,'unrelated document cannot cancel');
+  assert.equal((await race.message(cancel,staleSender)).cancelled,true,'same in-flight document cancels without waiting for proof');
+ }finally{unblock([{documentId:race.sender.documentId,frameId:0,result:true}]);}
+ assert.equal((await pending).ok,false,'cancelled late grant never becomes a lease');
+ assert.equal((await race.message(m(race,'next-after-cancel'),race.sender)).ok,true);
+ console.log('AC_POST063_C02=PASS (ABA, session restore, own-document release, in-flight cancellation, stale grant quarantine)');
+}
+
+/* C03: an old validation cannot click in a different explicit arm; OBS never gates acceptance. */
+{
+ const old='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',next='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+ for(const scenario of ['old-validation','rearm-after-validation','obs-disabled-and-stalled']){
+  const h=C();h.ctx.presenceState.armIdentity=old;h.ctx.config.observationEnabled=false;
+  const expiresAt=Date.now()+500;
+  h.ctx.emit=()=>new Promise(()=>{}); // the OBS sink is deliberately unavailable
+  h.ctx.chrome.runtime.sendMessage=async m=>{
+   if(m.type==='SIGNAL_PRESENCE_AUTHORIZE')return {ok:true,generation:2,armIdentity:old,expiresAt};
+   if(m.type==='SIGNAL_PRESENCE_VALIDATE'){
+    if(scenario==='rearm-after-validation')h.ctx.presenceState.armIdentity=next;
+    return {ok:true,generation:2,armIdentity:scenario==='old-validation'?next:old,expiresAt};
+   }
+   if(m.type==='SIGNAL_PRESENCE_RELEASE')return {ok:true,released:true};
+   throw Error('unexpected RPC');
+  };
+  await h.ctx.run();assert.equal(h.clicks(),scenario==='obs-disabled-and-stalled'?1:0,scenario);
+ }
+ console.log('AC_POST063_C03=PASS (final arm identity, stale validation, OBS disabled/stalled)');
 }

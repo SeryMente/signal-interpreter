@@ -164,6 +164,15 @@
     $("overlayEnabled").checked = !!config.overlayEnabled;
     if ($("overlaysGlobalEnabled")) $("overlaysGlobalEnabled").checked = config.overlaysGlobalEnabled !== false && config.quickAutoAnswerWidgetEnabled !== false && config.overlayEnabled !== false;
     if ($("quickAutoAnswerWidgetEnabled")) $("quickAutoAnswerWidgetEnabled").checked = config.quickAutoAnswerWidgetEnabled !== false;
+    var globalOn = config.overlaysGlobalEnabled !== false;
+    var quickOn = config.quickAutoAnswerWidgetEnabled !== false, earningsOn = config.overlayEnabled !== false;
+    var master = $("overlaysGlobalEnabled");
+    if (master) master.indeterminate = globalOn && !(quickOn && earningsOn);
+    var globalState = $("overlayGlobalState"), quickState = $("quickOverlayState"), earningsState = $("earningsOverlayState");
+    function overlayText(el, value) { if (el && el.textContent !== value) el.textContent = value; }
+    overlayText(globalState, !globalOn ? "Pausa global · preferencias individuales conservadas" : quickOn && earningsOn ? "Ambos habilitados según su contexto" : !quickOn && !earningsOn ? "Ambos ocultos individualmente" : "Visibilidad parcial · activa aquí para restaurar ambos");
+    overlayText(quickState, !quickOn ? "Oculto por preferencia" : !globalOn ? "Habilitado · suspendido por pausa global" : "Habilitado · pantalla de inicio, fuera de llamada");
+    overlayText(earningsState, !earningsOn ? "Oculto por preferencia" : !globalOn ? "Habilitado · suspendido por pausa global" : "Habilitado · durante la llamada, posición adaptativa");
     if ($("transcriptionStatus")) $("transcriptionStatus").textContent = "Desactivada temporalmente";
     $("volume").value = String(config.volume);
     $("volumeValue").textContent = Math.round(config.volume * 100) + "%";

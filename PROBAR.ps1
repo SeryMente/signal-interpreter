@@ -3,7 +3,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'manifest.json') | ConvertFrom-Json
-if ($manifest.version -ne '0.10.63') { throw 'Manifiesto 0.10.63 no encontrado en esta carpeta.' }
+if ($manifest.version -ne '0.10.64') { throw 'Manifiesto 0.10.64 no encontrado en esta carpeta.' }
 $inventory = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'payload-sha256.json') | ConvertFrom-Json
 if ($inventory.schema -ne 'signal-interpreter-payload-sha256/v1') { throw 'Inventario SHA-256 no válido.' }
 $verified = 0

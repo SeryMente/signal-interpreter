@@ -49,9 +49,10 @@
     return;
   }
 
-  var globalOverlayRow = by("#overlaysGlobalEnabled", availabilityCard).closest(".control-row");
-  var earningsOverlayRow = by("#overlayEnabled", availabilityCard).closest(".control-row");
-  var quickAutoAnswerOverlayRow = by("#quickAutoAnswerWidgetEnabled", availabilityCard).closest(".control-row");
+  function overlayRow(id) { var input = by(id, availabilityCard); return input && input.closest(".control-row"); }
+  var globalOverlayRow = overlayRow("#overlaysGlobalEnabled");
+  var earningsOverlayRow = overlayRow("#overlayEnabled");
+  var quickAutoAnswerOverlayRow = overlayRow("#quickAutoAnswerWidgetEnabled");
   if (!globalOverlayRow || !earningsOverlayRow || !quickAutoAnswerOverlayRow) {
     shell.dataset.dashboardState = "fallback";
     console.error("[Signal Interpreter] Panel migration stopped: overlay controls are incomplete.");
@@ -63,7 +64,7 @@
     { key: "audio", label: "Audio", meta: "Micrófono y salida", title: "Audio y micrófono", description: "Controles de mute y pruebas locales de entrada y salida.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M8 22h8"/></svg>' },
     { key: "availability", label: "Disponibilidad", meta: "Presencia", title: "Disponibilidad", description: "Estado, inactividad y observación de plataforma.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16.5 9"/></svg>' },
     { key: "transcription", label: "Transcripción", meta: "Estado del servicio", title: "Transcripción", description: "La función está desactivada temporalmente. No se captura ni se transmite audio para transcripción.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>' },
-    { key: "overlays", label: "Overlays", meta: "Visibilidad", title: "Overlays", description: "Controla el panel flotante de Auto-Answer fuera de llamada y el resumen de ingresos durante la llamada.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="12" height="10" rx="2"/><rect x="9" y="10" width="12" height="10" rx="2"/></svg>' },
+    { key: "overlays", label: "Overlays", meta: "Visibilidad", title: "Overlays", description: "Configura los overlays de inicio y llamada; consulta los avisos automáticos de seguridad.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="12" height="10" rx="2"/><rect x="9" y="10" width="12" height="10" rx="2"/></svg>' },
     { key: "activity", label: "Actividad", meta: "Datos e historial", title: "Actividad y registros", description: "Historial, datos oficiales, sincronización y observabilidad.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M7 15l4-4 3 2 5-6"/></svg>' },
     { key: "settings", label: "Ajustes", meta: "Preferencias y sistema", title: "Ajustes", description: "Cuenta, sesión, retención, telemetría y sincronización remota.", icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.1 1.9-1.8 1.8-1.9-1.1-.1-.1a8 8 0 0 1-1.4.6l-.5 2.1h-2.5l-.5-2.1a8 8 0 0 1-1.4-.6l-.1.1-1.9 1.1-1.8-1.8 1.1-1.9.1-.1a8 8 0 0 1-.6-1.4L5 13v-2.5l2.1-.5a8 8 0 0 1 .6-1.4l-.1-.1-1.1-1.9 1.8-1.8 1.9 1.1.1.1a8 8 0 0 1 1.4-.6L13 3h2.5l.5 2.1a8 8 0 0 1 1.4.6l.1-.1 1.9-1.1 1.8 1.8-1.1 1.9.1.1a8 8 0 0 1 .6 1.4l2.1.5v2.5l-2.1.5a8 8 0 0 1-.6 1.4Z"/></svg>' }
   ];
@@ -156,19 +157,19 @@
   var globalOverlayCard = node("section", "sub-card overlay-controls");
   globalOverlayCard.setAttribute("aria-label", "Control global de overlays");
   globalOverlayCard.appendChild(node("div", "sub-head overlay-heading"));
-  by(".overlay-heading", globalOverlayCard).innerHTML = '<div><strong>Control global de overlays</strong><small>Activa ambos overlays a la vez. Desactívalos sin detener la llamada.</small></div>';
+  by(".overlay-heading", globalOverlayCard).innerHTML = '<div><strong>Control global de overlays</strong><small>Restaura ambos overlays configurables o pausa su visibilidad sin detener la llamada.</small></div>';
   globalOverlayCard.appendChild(globalOverlayRow);
 
   var earningsOverlayCard = node("section", "sub-card activity-preferences");
   earningsOverlayCard.setAttribute("aria-label", "Preferencia del resumen de ganancias");
   earningsOverlayCard.appendChild(node("div", "sub-head activity-preferences-heading"));
-  by(".activity-preferences-heading", earningsOverlayCard).innerHTML = '<div><strong>Resumen de ganancias</strong><small>Mostrar el overlay de ingresos durante la llamada.</small></div>';
+  by(".activity-preferences-heading", earningsOverlayCard).innerHTML = '<div><strong>Resumen de ganancias</strong><small>Se adapta al espacio libre y nunca tiene prioridad sobre los controles nativos de llamada.</small></div>';
   earningsOverlayCard.appendChild(earningsOverlayRow);
 
   var quickAutoAnswerOverlayCard = node("section", "sub-card overlay-preferences");
   quickAutoAnswerOverlayCard.setAttribute("aria-label", "Control flotante de Auto-Answer");
   quickAutoAnswerOverlayCard.appendChild(node("div", "sub-head overlay-preferences-heading"));
-  by(".overlay-preferences-heading", quickAutoAnswerOverlayCard).innerHTML = '<div><strong>Control flotante de Auto-Answer</strong><small>Mostrar en My Profile, Appointments y Statistics, solo cuando no exista una llamada activa.</small></div>';
+  by(".overlay-preferences-heading", quickAutoAnswerOverlayCard).innerHTML = '<div><strong>Overlay de inicio</strong><small>Control flotante de Auto-Answer: My Profile, Appointments y Statistics; solo fuera de llamada.</small></div>';
   quickAutoAnswerOverlayCard.appendChild(quickAutoAnswerOverlayRow);
 
   availabilityCard.setAttribute("aria-label", "Disponibilidad y observación");
@@ -193,6 +194,14 @@
   panels.overlays.appendChild(globalOverlayCard);
   panels.overlays.appendChild(quickAutoAnswerOverlayCard);
   panels.overlays.appendChild(earningsOverlayCard);
+  var safetyOverlayCard = node("section", "sub-card overlay-preferences");
+  safetyOverlayCard.id = "automaticOverlaysCard";
+  safetyOverlayCard.setAttribute("aria-label", "Overlays automáticos");
+  safetyOverlayCard.innerHTML = '<div class="sub-head"><div><strong>Overlays automáticos</strong><small>Visibilidad contextual, sin controles nuevos de seguridad.</small></div></div>' +
+    '<div class="control-row"><span><strong>Recordatorio MIC</strong><small>Durante la llamada, según el estado del micrófono y la visibilidad global. Busca espacio libre; no modifica el mute.</small></span></div>' +
+    '<div class="control-row"><span><strong>Aviso de llamada entrante</strong><small>Gestionado por Autocontestador; aparece cuando corresponde y no se activa desde aquí.</small></span></div>' +
+    '<div class="control-row"><span><strong>Máscara de privacidad</strong><small>Elemento técnico de protección; sin ajuste de usuario.</small></span></div>';
+  panels.overlays.appendChild(safetyOverlayCard);
 
   panels.activity.appendChild(activityActions);
   panels.activity.appendChild(officialCard);

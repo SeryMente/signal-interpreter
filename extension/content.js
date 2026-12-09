@@ -77,6 +77,8 @@
   var microphoneReminderBusy = false;
   var microphoneReminderError = "";
   var screenshotOverlayPreviousVisibility=null;
+  var screenshotOverlayInProgress=false;
+  var overlayChartRenderKey=null, overlayChartRenderAt=0;
   var overlayTimer = null;
   var overlayLifecycleActive = false;
   var overlayLifecycleCallId = null;
@@ -108,14 +110,18 @@
   var authorizationRetryTimers = new Map();
   var authorizationRetryExhausted = new Set();
   var presenceState = { armed: false };
+  var presenceStateRevision=0;
   var revokedAuthorizationRequestId = null;
   chrome.storage.local.get(["signalPresenceGuard"]).then(function (stored) {
+    if(presenceStateRevision!==0)return;
     presenceState = stored.signalPresenceGuard || { armed: false };
     if (runtimeMarker.active) { autoAnswer("presence-load"); try { syncPageFavicon(); } catch (_) {} }
-  }).catch(function () { presenceState = { armed: false }; });
+  }).catch(function () { if(presenceStateRevision===0)presenceState = { armed: false }; });
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local" || !changes.signalPresenceGuard) return;
-    presenceState = changes.signalPresenceGuard.newValue || { armed: false };
+    presenceStateRevision++;
+    var nextPresence=changes.signalPresenceGuard.newValue||{armed:false};
+    presenceState=nextPresence;
     if (runtimeMarker.active) { autoAnswer("presence-change"); try { syncPageFavicon(); } catch (_) {} }
   });
   var route = location.pathname;
@@ -514,7 +520,7 @@
       return;
     }
     if (availability === undefined) availability = readAvailabilityState();
-    var status = !config.autoAnswerEnabled || !presenceState.armed ? "disabled" : availability === "online" ? "active" : availability === "offline" ? "offline" : "waiting";
+    var status = !config.autoAnswerEnabled || !presenceState.armed || !presenceState.armIdentity ? "disabled" : availability === "online" ? "active" : availability === "offline" ? "offline" : "waiting";
     var colors = { active: "#22c55e", waiting: "#f59e0b", offline: "#6b7280", disabled: "#ef4444" };
     var color = colors[status];
     var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#111827"/><circle cx="32" cy="32" r="22" fill="' + color + '"/><circle cx="32" cy="32" r="9" fill="#fff"/></svg>';
@@ -534,7 +540,7 @@
   }
   function readinessFromAvailability(availability) {
     var authorizedProfile = isAuthorizedProfilePage();
-    var presenceArmed = presenceState.armed === true;
+    var presenceArmed = presenceState.armed === true && typeof presenceState.armIdentity==="string" && presenceState.armIdentity.length>=16;
     var configEnabled = config.autoAnswerEnabled === true;
     var blockedReasons = [];
     if (labSafetyLock) blockedReasons.push("LAB_SAFETY_LOCK");
@@ -837,6 +843,7 @@
         answerFlow.flowId &&
         answerFlow.clickAt &&
         !answerFlow.routeConfirmed &&
+        Date.now() - Date.parse(answerFlow.clickAt) >= 0 &&
         Date.now() - Date.parse(answerFlow.clickAt) <= 30000
       );
       var evidence = callActivationEvidence();
@@ -854,6 +861,7 @@
           attemptId: answerFlow.attemptId || incomingAttemptId || null,
           latencyMs: Math.max(0, Date.parse(iso()) - Date.parse(answerFlow.clickAt)),
           evidence: evidence,
+          lateAfterTimeout:!!answerFlow.timedOutAt,
           confirmation: "authorized-profile-to-call-route"
         });
         releasePresenceAuthorization(answerFlow.authorizationRequestId, "call-route-confirmed", answerFlow.attemptId);
@@ -921,7 +929,7 @@
     });
     return true;
   }
-  function releasePresenceAuthorization(requestId, reason, attemptId, cancelGeneration) {
+  function releasePresenceAuthorization(requestId, reason, attemptId, cancelGeneration, cancelArmIdentity) {
     if (!requestId) return Promise.resolve({ ok: false, error: "missing-request-id" });
     var releaseAttemptId = attemptId || incomingAttemptId || null;
     var reportFailure = function () {
@@ -936,8 +944,8 @@
     try {
       request = chrome.runtime.sendMessage({
         type: "SIGNAL_PRESENCE_RELEASE",
-        requestId: requestId,
-        ...(Number.isInteger(cancelGeneration) ? {cancelBeforeClick:true,generation:cancelGeneration} : {})
+        requestId: requestId, attemptId:releaseAttemptId,
+        ...(Number.isInteger(cancelGeneration) ? {cancelBeforeClick:true,generation:cancelGeneration,armIdentity:cancelArmIdentity} : {})
       });
     } catch (_) { return Promise.resolve(reportFailure()); }
     return Promise.resolve(request).then(function (result) {
@@ -971,7 +979,7 @@
         finish({ok:false,error:"authorization-ipc-timeout"});
         // Cancel only this exact never-clicked request. If the reply arrives late,
         // also release any orphan grant; neither callback can click.
-        if(authorizing)releasePresenceAuthorization(message.requestId,"authorization-ipc-timeout",attemptId,generationAtSend);
+        if(authorizing)releasePresenceAuthorization(message.requestId,"authorization-ipc-timeout",attemptId,generationAtSend,message.armIdentity);
       }
       function decrement(){runtimeMarker.answerRpcPending=Math.max(0,Number(runtimeMarker.answerRpcPending||0)-1);}
       try{raw=chrome.runtime.sendMessage(message);}catch(_){
@@ -987,7 +995,7 @@
         decrement();
         if(!finished){
           finish({ok:false,error:"authorization-message-failed"});
-          if(authorizing)releasePresenceAuthorization(message.requestId,"authorization-message-failed",attemptId,generationAtSend);
+          if(authorizing)releasePresenceAuthorization(message.requestId,"authorization-message-failed",attemptId,generationAtSend,message.armIdentity);
         }
       });
     });
@@ -1151,8 +1159,8 @@
       grant = await boundedAnswerRpc({
         type: "SIGNAL_PRESENCE_AUTHORIZE",
         modality: modality,
-        requestId: authorizationRequestId
-      }, attemptIdForAuthorization, presenceState.generation);
+        requestId: authorizationRequestId, attemptId:attemptIdForAuthorization, generation:readiness.presenceGeneration, armIdentity:presenceState.armIdentity
+      }, attemptIdForAuthorization, readiness.presenceGeneration);
     } catch (error) {
       grant = { ok: false, error: "authorization-message-failed" };
     }
@@ -1165,13 +1173,13 @@
       var rpcValidateSent=performance.now();rpc.rpcBetweenMs=rpcValidateSent-rpcAuthReturned;
       try {
         var validated = await boundedAnswerRpc({
-          type: "SIGNAL_PRESENCE_VALIDATE", requestId: authorizationRequestId, generation: grant.generation
+          type: "SIGNAL_PRESENCE_VALIDATE", requestId: authorizationRequestId, attemptId:attemptIdForAuthorization, generation: grant.generation, armIdentity:grant.armIdentity
         }, attemptIdForAuthorization, grant.generation);
         rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
         if(validated&&validated.obsRpc){for(var k of ["handlerMs","startupMs","workerOriginMs"]){var v=validated.obsRpc[k];if(typeof v==="number"&&Number.isFinite(v)&&v>=0)rpc["rpcValidate"+k[0].toUpperCase()+k.slice(1)]=v;}}
         if (!validated || validated.ok !== true || validated.generation !== grant.generation ||
-            validated.expiresAt !== grant.expiresAt) {
-          grant = Object.assign({}, grant, { ok: false, error: validated && ["authorization-ipc-timeout","authorization-ipc-quarantined","authorization-message-failed"].includes(validated.error) ? validated.error : "authorization-revoked-before-click" });
+            validated.armIdentity !== grant.armIdentity || validated.expiresAt !== grant.expiresAt) {
+          grant = Object.assign({}, grant, { ok: false, authorizationDiagnostic:validated&&validated.authorizationDiagnostic||null, error: validated && ["authorization-ipc-timeout","authorization-ipc-quarantined","authorization-message-failed","authorization-document-revalidation-failed"].includes(validated.error) ? validated.error : "authorization-revoked-before-click" });
         }
       } catch (_) {
         rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
@@ -1197,6 +1205,7 @@
       buttonInDialog: !!(incomingDialog && button && incomingDialog.contains(button)),
       buttonVisible: !!(button && visibleElement(button))
     });
+    if(grant&&grant.ok===true&&(!grant.armIdentity||grant.armIdentity!==presenceState.armIdentity))revalidationFailureCodes.push("PRESENCE_ARM_IDENTITY_MISMATCH");
     if (revokedAuthorizationRequestId === authorizationRequestId) revalidationFailureCodes.push("AUTHORIZATION_REVOKED_IN_TRANSIT");
     if (revalidationFailureCodes.length > 0) {
       var attemptReplaced = incomingAttemptId !== attemptIdForAuthorization;
@@ -1209,6 +1218,7 @@
         modality: modality,
         reasonCode: authorizationError,
         grantOk: !!(grant && grant.ok),
+        authorizationDiagnostic:grant&&grant.authorizationDiagnostic||null,
         grantGeneration: grant && grant.generation != null ? Number(grant.generation) : null,
         currentPresenceGeneration: Number(presenceState.generation || 0),
         readiness: postAuthorizationReadiness,
@@ -1295,13 +1305,15 @@
       answerWatchdog = setTimeout(function () {
         answerWatchdog = null;
         if (answerFlow.flowId !== flowId || answerFlow.routeConfirmed || currentCallId()) return;
+        answerFlow.timedOutAt=iso();
+        if(window[ANSWER_LEASE_MARKER]&&window[ANSWER_LEASE_MARKER].flowId===flowId)window[ANSWER_LEASE_MARKER].timedOutAt=answerFlow.timedOutAt;
         emit("CONNECT_ROUTE_TIMEOUT", {
           attemptId: attemptIdForAuthorization,
           flowId: flowId,
           modality: modality,
           elapsedMs: Date.now() - Date.parse(answerFlow.clickAt),
           expectedRoute: "/call/<ID>",
-          action: "no-second-click"
+          action: "no-second-click", routeConfirmed:false
         }, "error");
         releasePresenceAuthorization(authorizationRequestId, "connect-route-timeout", attemptIdForAuthorization);
       }, 7000);
@@ -1348,8 +1360,10 @@
     try { syncPageFavicon(next); } catch (_) {}
     emitAutoAnswerReadiness("availability", next);
     if (next !== "unknown" && next !== lastAvailability) {
+      var priorAvailability=lastAvailability||"unknown";
       lastAvailability = next;
-      if (next === "offline") chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_END" }).catch(function () {});
+      if (next === "offline" && isAuthorizedProfilePage() && presenceState.armed && Number.isInteger(presenceState.generation))
+        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_END", generation:presenceState.generation, armIdentity:presenceState.armIdentity, availability:next, priorAvailability:priorAvailability }).catch(function () {});
       emit("AVAILABILITY_STATE", { state: next });
     }
     return next;
@@ -2007,12 +2021,234 @@
     if (monthChanged && overlayPeriod === "currentMonth") requestOverlayChart("currentMonth");
     emit("EARNINGS_OVERLAY_DATE_ROLLOVER", { localDay: today, monthChanged: monthChanged, callId: overlayLifecycleCallId });
   }
+
+  // SI-CALL-OVERLAY-PLACEMENT BEGIN: presentation only; never touch native controls.
+  var callPlacementFrame = null, callPlacementObserver = null, callPlacementTimer = null;
+  var callPlacementKey = null, callPlacementMotionUntil = 0, callPlacementNativeNodes = null;
+  var callPlacementGap = 8, callPlacementMaxNodes = 240;
+  var callPlacementPanelSelector = 'dialog[open],[role="dialog"],[aria-modal="true"],[role="menu"],[role="listbox"],[data-testid*="dialpad" i],[data-testid*="dial-pad" i],[data-testid*="keypad" i],[data-testid*="dtmf" i],[aria-label*="dial pad" i],[aria-label*="dialpad" i],[aria-label*="keypad" i],[aria-label*="teclado num" i],[aria-label*="marcador" i],[class*="dialpad" i],[class*="dial-pad" i],[class*="keypad" i],[class*="dtmf" i]';
+  var callPlacementSelector = 'button,a[href],area[href],input:not([type="hidden"]),select,textarea,summary,label[for],video[controls],audio[controls],iframe,object,embed,[role="button"],[role="link"],[role="tab"],[role="radio"],[role="checkbox"],[role="switch"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="combobox"],[role="slider"],[contenteditable]:not([contenteditable="false"]),[tabindex]:not([tabindex="-1"]),[onclick],[aria-haspopup],[data-signal-incoming-notice],#signal-interpreter-quick-autoanswer-widget,' + callPlacementPanelSelector;
+  function overlayValue(node, key, value) { if (node && node[key] !== value) node[key] = value; }
+  function overlayAttribute(node, key, value) { if (node && node.getAttribute(key) !== value) node.setAttribute(key, value); }
+  function overlayStyle(host, key, value) { if (host.style[key] !== value) host.style[key] = value; }
+  function ownCallOverlayNode(node) {
+    return !!(node && (node === overlayHost || node === microphoneReminderHost ||
+      overlayHost && overlayHost.contains(node) || microphoneReminderHost && microphoneReminderHost.contains(node)));
+  }
+  function placementViewport() {
+    var v = window.visualViewport;
+    var x = v ? v.offsetLeft : 0, y = v ? v.offsetTop : 0;
+    var w = v ? Math.min(v.width,window.innerWidth-x) : window.innerWidth;
+    var h = v ? Math.min(v.height,window.innerHeight-y) : window.innerHeight;
+    return {left:x,top:y,right:x+w,bottom:y+h};
+  }
+  function placementRect(left,top,width,height) { return {left:left,top:top,right:left+width,bottom:top+height}; }
+  function placementOverlap(a,b,gap) {
+    return a.left < b.right+gap && a.right > b.left-gap && a.top < b.bottom+gap && a.bottom > b.top-gap;
+  }
+  function placementFits(r,v,obstacles) {
+    var g=callPlacementGap;
+    return Number.isFinite(r.left+r.top+r.right+r.bottom) && r.right>r.left && r.bottom>r.top &&
+      r.left>=v.left+g && r.top>=v.top+g && r.right<=v.right-g && r.bottom<=v.bottom-g &&
+      !obstacles.some(function(o){return placementOverlap(r,o,g);});
+  }
+  function placementVisibleRect(el, v) {
+    if (!el || !el.isConnected || el === document.body || el === document.documentElement) return null;
+    var r=el.getBoundingClientRect();
+    if (!(r.width>0 && r.height>0) || r.right<=v.left || r.bottom<=v.top || r.left>=v.right || r.top>=v.bottom) return null;
+    var style=window.getComputedStyle(el);
+    if(style.display==="none"||style.visibility==="hidden"||style.visibility==="collapse")return null;
+    return {left:Math.max(r.left,v.left),top:Math.max(r.top,v.top),right:Math.min(r.right,v.right),bottom:Math.min(r.bottom,v.bottom)};
+  }
+  function collectCallPlacementObstacles(v) {
+    // Closed/foreign frames are opaque obstacles, not inspected. No values, numbers dialed, or DOM content are retained.
+    if (!callPlacementNativeNodes) callPlacementNativeNodes=Array.from(document.querySelectorAll(callPlacementSelector)).filter(function(el){return !ownCallOverlayNode(el);});
+    if (callPlacementNativeNodes.length>callPlacementMaxNodes) return null;
+    var rects=[], keys=[], nodes=callPlacementNativeNodes;
+    for(var i=0;i<nodes.length;i++){
+      var el=nodes[i],r=placementVisibleRect(el,v);
+      if(!r)continue;
+      rects.push(r);
+      // Numeric keys are detected only as a boolean. Protect the entire keypad bounding rectangle, including gaps.
+      if(el.matches('button,[role="button"],[tabindex],[onclick]')){
+        var label=(el.getAttribute("aria-label")||el.getAttribute("title")||el.textContent||"").trim();
+        if(/^(?:[0-9*#]|[0-9]\s+[A-Z]{3,4})$/i.test(label))keys.push(r);
+      }
+    }
+    if(keys.length>=6)rects.push({left:Math.min.apply(null,keys.map(function(r){return r.left;})),top:Math.min.apply(null,keys.map(function(r){return r.top;})),right:Math.max.apply(null,keys.map(function(r){return r.right;})),bottom:Math.max.apply(null,keys.map(function(r){return r.bottom;}))});
+    return rects;
+  }
+  function chooseCallPlacement(width,height,v,obstacles,preferred,previous) {
+    var g=callPlacementGap,x0=v.left+g,x1=v.right-g-width,y0=v.top+g,y1=v.bottom-g-height;
+    if(!Number.isFinite(width+height+x0+x1+y0+y1)||!(width>0&&height>0)||x1<x0||y1<y0)return null;
+    function at(x,y){return placementRect(x,y,width,height);}
+    if(previous&&placementFits(at(previous.left,previous.top),v,obstacles))return at(previous.left,previous.top);
+    var midX=(x0+x1)/2,midY=(y0+y1)/2,preferredX=preferred==="center"?midX:x0;
+    // Common positions first, without constructing the obstacle-edge search.
+    var common=[[preferredX,y0],[x1,y0],[x0,y0],[x0,y1],[x1,y1],[midX,y0],[midX,y1],[x0,midY],[x1,midY],[midX,midY]];
+    for(var i=0;i<common.length;i++){var p=at(common[i][0],common[i][1]);if(placementFits(p,v,obstacles))return p;}
+    // Each obstacle excludes an open rectangle of possible overlay origins.
+    // A feasible origin can be moved to an edge in each dimension, so examining
+    // all obstacle boundaries is complete; sweep them in O(n^2) time / O(n) space.
+    var xs=[x0,x1,preferredX],ys=[y0,y1,midY],blocked=[];
+    for(var j=0;j<obstacles.length;j++){
+      var o=obstacles[j],l=o.left-g-width,r=o.right+g,t=o.top-g-height,b=o.bottom+g;
+      if(!Number.isFinite(l+r+t+b))return null;
+      if(r<=x0||l>=x1||b<=y0||t>=y1)continue;
+      blocked.push([l,r,t,b]);
+      if(l>=x0&&l<=x1)xs.push(l);if(r>=x0&&r<=x1)xs.push(r);
+      if(t>=y0&&t<=y1)ys.push(t);if(b>=y0&&b<=y1)ys.push(b);
+    }
+    xs=Array.from(new Set(xs)).sort(function(a,b){return a-b;});
+    ys=Array.from(new Set(ys)).sort(function(a,b){return a-b;});
+    function lower(a,x){var lo=0,hi=a.length;while(lo<hi){var m=(lo+hi)>>>1;if(a[m]<x)lo=m+1;else hi=m;}return lo;}
+    function upper(a,x){var lo=0,hi=a.length;while(lo<hi){var m=(lo+hi)>>>1;if(a[m]<=x)lo=m+1;else hi=m;}return lo;}
+    var events=Array.from({length:xs.length+1},function(){return [];});
+    for(var k=0;k<blocked.length;k++){
+      var q=blocked[k],a=upper(xs,q[0]),z=lower(xs,q[1]),u=upper(ys,q[2]),w=lower(ys,q[3]);
+      if(a<z&&u<w){events[a].push([u,w,1]);events[z].push([u,w,-1]);}
+    }
+    var diff=new Int32Array(ys.length+1),best=null,score=Infinity;
+    for(var x=0;x<xs.length;x++){
+      var ev=events[x];
+      for(var k2=0;k2<ev.length;k2++){var t2=ev[k2];diff[t2[0]]+=t2[2];diff[t2[1]]-=t2[2];}
+      var covered=0;
+      for(var y=0;y<ys.length;y++){
+        covered+=diff[y];
+        if(covered!==0)continue;
+        var cost=Math.abs(xs[x]-preferredX)+Math.abs(ys[y]-y0);
+        if(cost>=score)continue;
+        var candidate=at(xs[x],ys[y]);
+        // Last check includes original coordinates and the actual guard margin.
+        if(placementFits(candidate,v,obstacles)){score=cost;best=candidate;}
+      }
+    }
+    return best;
+  }
+  function setCallOverlayPlacement(host,rect,mode){
+    if(!host)return;
+    if(rect){
+      overlayStyle(host,"left",rect.left+"px");overlayStyle(host,"top",rect.top+"px");
+      overlayStyle(host,"right","auto");overlayStyle(host,"bottom","auto");overlayStyle(host,"transform","none");
+    }
+    var hidden=!rect;
+    overlayAttribute(host,"data-si-placement",mode);
+    overlayStyle(host,"visibility",hidden?"hidden":"visible");
+    overlayStyle(host,"pointerEvents",hidden?"none":"auto");
+    overlayValue(host,"inert",hidden);
+    if(hidden)overlayAttribute(host,"aria-hidden","true");
+    else if(host.hasAttribute("aria-hidden"))host.removeAttribute("aria-hidden");
+  }
+  function placeCallSurface(host,root,v,obstacles,preferred,canCompact){
+    if(!host||!host.isConnected||!root)return null;
+    var card=root.querySelector(".card"), previous=host.getBoundingClientRect();
+    if(card&&canCompact)card.classList.remove("si-space-saving");
+    var measured=host.getBoundingClientRect();
+    var rect=chooseCallPlacement(measured.width,measured.height,v,obstacles,preferred,previous);
+    var mode="normal";
+    if(!rect&&card&&canCompact&&config.overlayMinimized!==true){
+      card.classList.add("si-space-saving");measured=host.getBoundingClientRect();
+      rect=chooseCallPlacement(measured.width,measured.height,v,obstacles,preferred,previous);
+      mode="compact";
+    }
+    if(!rect)mode="suppressed";
+    setCallOverlayPlacement(host,rect,mode);
+    return rect;
+  }
+  function callOverlayGeometryKey(v,rects){
+    function size(host){if(!host||!host.isConnected)return "-";var r=host.getBoundingClientRect();return [r.left,r.top,r.width,r.height,host.style.visibility,host.style.pointerEvents,host.inert,host.getAttribute("data-si-placement")].join(",");}
+    return [v.left,v.top,v.right,v.bottom,config.overlayCompact,config.overlayMinimized,overlayPeriod,screenshotOverlayInProgress,size(overlayHost),size(microphoneReminderHost),rects===null?"unknown":rects.map(function(r){return [r.left,r.top,r.right,r.bottom].map(function(x){return Math.round(x*2)/2;}).join(",");}).join(";")].join("|");
+  }
+  function layoutCallOverlays(){
+    if(!runtimeMarker.active||!currentCallId()||isRatingRoute()||document.fullscreenElement||document.visibilityState==="hidden"){
+      setCallOverlayPlacement(overlayHost,null,"suppressed");setCallOverlayPlacement(microphoneReminderHost,null,"suppressed");callPlacementKey=null;return;
+    }
+    var v=placementViewport(),obstacles=collectCallPlacementObstacles(v);
+    var key=callOverlayGeometryKey(v,obstacles);
+    if(key===callPlacementKey)return;
+    if(obstacles===null){setCallOverlayPlacement(overlayHost,null,"suppressed");setCallOverlayPlacement(microphoneReminderHost,null,"suppressed");}
+    else {
+      // Safety reminder receives first choice of free space; native controls always have priority.
+      var r=placeCallSurface(microphoneReminderHost,microphoneReminderRoot,v,obstacles,"center",false);
+      var protectedRects=r?obstacles.concat([r]):obstacles;
+      if(screenshotOverlayInProgress)setCallOverlayPlacement(overlayHost,null,"privacy");
+      else placeCallSurface(overlayHost,overlayRoot,v,protectedRects,"left",true);
+    }
+    callPlacementKey=callOverlayGeometryKey(v,obstacles);
+  }
+  function requestCallOverlayPlacement(){
+    if(callPlacementFrame!==null||(!overlayHost&&!microphoneReminderHost))return;
+    callPlacementFrame=requestAnimationFrame(function(){
+      callPlacementFrame=null;
+      try{layoutCallOverlays();}catch(_){setCallOverlayPlacement(overlayHost,null,"suppressed");setCallOverlayPlacement(microphoneReminderHost,null,"suppressed");callPlacementKey=null;}
+      if(performance.now()<callPlacementMotionUntil)requestCallOverlayPlacement();
+    });
+  }
+  function placementStructureChanged(records){
+    var changed=records.some(function(r){
+      if(ownCallOverlayNode(r.target))return false;
+      if(r.type==="attributes")return true;
+      return Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).some(function(n){return n.nodeType===1&&!ownCallOverlayNode(n);});
+    });
+    if(changed){callPlacementNativeNodes=null;requestCallOverlayPlacement();}
+  }
+  function placementViewportChanged(){callPlacementKey=null;requestCallOverlayPlacement();}
+  function placementMotion(e){
+    if(ownCallOverlayNode(e.target))return;
+    // Recheck each rendered frame for a bounded native panel transition.
+    var el=e.target;
+    if(el&&el.closest&&(el.closest(callPlacementSelector)||el.querySelector(callPlacementSelector))){
+      callPlacementMotionUntil=performance.now()+850;callPlacementNativeNodes=null;requestCallOverlayPlacement();
+    }
+  }
+  function startCallOverlayPlacement(){
+    callPlacementKey=null;callPlacementNativeNodes=null;
+    if(!callPlacementObserver){
+      callPlacementObserver=new MutationObserver(placementStructureChanged);
+      callPlacementObserver.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["class","style","hidden","aria-hidden","aria-modal","aria-expanded","aria-label","aria-haspopup","role","tabindex","open","disabled","data-testid","title","href","onclick","contenteditable","type","controls","for"]});
+      window.addEventListener("resize",placementViewportChanged);
+      window.addEventListener("scroll",placementViewportChanged,true);
+      document.addEventListener("visibilitychange",placementViewportChanged);
+      document.addEventListener("fullscreenchange",placementViewportChanged);
+      document.addEventListener("transitionrun",placementMotion,true);
+      document.addEventListener("transitionend",placementMotion,true);
+      document.addEventListener("transitioncancel",placementMotion,true);
+      document.addEventListener("animationstart",placementMotion,true);
+      document.addEventListener("animationend",placementMotion,true);
+      document.addEventListener("animationcancel",placementMotion,true);
+      if(window.visualViewport){window.visualViewport.addEventListener("resize",placementViewportChanged);window.visualViewport.addEventListener("scroll",placementViewportChanged);}
+      callPlacementTimer=setInterval(requestCallOverlayPlacement,200);
+    }
+    requestCallOverlayPlacement();
+  }
+  function stopCallOverlayPlacementIfUnused(){
+    if(overlayHost||microphoneReminderHost){callPlacementKey=null;requestCallOverlayPlacement();return;}
+    if(callPlacementFrame!==null)cancelAnimationFrame(callPlacementFrame);
+    if(callPlacementObserver)callPlacementObserver.disconnect();
+    if(callPlacementTimer!==null)clearInterval(callPlacementTimer);
+    callPlacementFrame=null;callPlacementObserver=null;callPlacementTimer=null;callPlacementNativeNodes=null;callPlacementKey=null;callPlacementMotionUntil=0;
+    window.removeEventListener("resize",placementViewportChanged);
+    window.removeEventListener("scroll",placementViewportChanged,true);
+    document.removeEventListener("visibilitychange",placementViewportChanged);
+    document.removeEventListener("fullscreenchange",placementViewportChanged);
+    document.removeEventListener("transitionrun",placementMotion,true);
+    document.removeEventListener("transitionend",placementMotion,true);
+    document.removeEventListener("transitioncancel",placementMotion,true);
+    document.removeEventListener("animationstart",placementMotion,true);
+    document.removeEventListener("animationend",placementMotion,true);
+    document.removeEventListener("animationcancel",placementMotion,true);
+    if(window.visualViewport){window.visualViewport.removeEventListener("resize",placementViewportChanged);window.visualViewport.removeEventListener("scroll",placementViewportChanged);}
+  }
+  // SI-CALL-OVERLAY-PLACEMENT END
+
   function stopOverlay(reason) {
     if (overlayTimer) clearInterval(overlayTimer);
     overlayTimer = null;
     if (overlayHost) overlayHost.remove();
     overlayHost = null;
     overlayRoot = null;
+    overlayChartRenderKey=null;overlayChartRenderAt=0;
+    stopCallOverlayPlacementIfUnused();
     if (reason === "rating-stars" && overlayLifecycleCallId && !overlayRatingStopEmitted) {
       overlayRatingStopEmitted = true;
       emit("EARNINGS_OVERLAY_STOPPED", { callId: overlayLifecycleCallId, reason: "rating-stars-visible" });
@@ -2106,6 +2342,7 @@
     microphoneReminderRoot = null;
     microphoneReminderBusy = false;
     microphoneReminderError = "";
+    stopCallOverlayPlacementIfUnused();
     if (reason) emit("CALL_MICROPHONE_REMINDER_HIDDEN", { reason: reason, callId: currentCallId() || null });
   }
   function syncCallMicrophoneReminder() {
@@ -2128,10 +2365,12 @@
       try {
         microphoneReminderHost = document.createElement("div");
         microphoneReminderHost.id = "signal-interpreter-call-mic-reminder";
-        microphoneReminderHost.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:12px;left:50%;transform:translateX(-50%);pointer-events:auto";
+        microphoneReminderHost.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:12px;left:50%;transform:translateX(-50%);pointer-events:none;visibility:hidden";
+        microphoneReminderHost.inert=true;
         microphoneReminderRoot = microphoneReminderHost.attachShadow({ mode: "closed" });
-        microphoneReminderRoot.innerHTML = '<style>:host{all:initial}.notice{display:flex;align-items:center;gap:10px;box-sizing:border-box;max-width:calc(100vw - 28px);padding:7px 9px 7px 8px;border:1px solid rgba(255,255,255,.12);border-radius:999px;background:rgba(24,29,37,.94);box-shadow:0 5px 22px rgba(0,0,0,.2),inset 0 1px 0 rgba(255,255,255,.04);backdrop-filter:blur(14px);color:#edf2f7;font:500 12px/1 system-ui,Segoe UI,sans-serif;white-space:nowrap}.mic-icon{width:26px;height:26px;display:grid;place-items:center;flex:0 0 26px;border-radius:50%;background:rgba(242,181,91,.13);color:#f0bd72}.mic-icon svg{width:14px;height:14px;display:block}.label{font-size:12px;letter-spacing:.005em}.error{display:none;color:#f0b2a9;font-size:11px;font-weight:500}.notice.has-error .error{display:block}.notice.has-error .label{display:none}button{border:0;border-radius:999px;padding:7px 12px;background:#e9c18b;color:#29231c;font:650 11px/1 system-ui,Segoe UI,sans-serif;cursor:pointer;transition:background .15s ease,transform .15s ease}button:hover{background:#f3d5aa;transform:translateY(-1px)}button:focus-visible{outline:2px solid #f3d5aa;outline-offset:2px}button:disabled{opacity:.65;cursor:wait;transform:none}@media(max-width:480px){.notice{gap:8px;padding:6px 7px 6px 6px}.mic-icon{width:24px;height:24px;flex-basis:24px}.label{font-size:11px}button{padding:7px 10px}}</style><div class="notice" role="status" aria-live="polite"><span class="mic-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21m-4 0h8M4 4l16 16"></path></svg></span><span class="label">Micrófono apagado</span><span class="error">No se pudo activar</span><button type="button">Activar</button></div>';
+        microphoneReminderRoot.innerHTML = '<style>:host{all:initial}.notice{display:flex;align-items:center;gap:10px;box-sizing:border-box;max-width:calc(100vw - 28px);padding:7px 9px 7px 8px;border:1px solid rgba(255,255,255,.12);border-radius:999px;background:rgba(24,29,37,.94);box-shadow:0 5px 22px rgba(0,0,0,.2),inset 0 1px 0 rgba(255,255,255,.04);color:#edf2f7;font:500 12px/1 system-ui,Segoe UI,sans-serif;white-space:nowrap}.mic-icon{width:26px;height:26px;display:grid;place-items:center;flex:0 0 26px;border-radius:50%;background:rgba(242,181,91,.13);color:#f0bd72}.mic-icon svg{width:14px;height:14px;display:block}.label{font-size:12px;letter-spacing:.005em}.error{display:none;color:#f0b2a9;font-size:11px;font-weight:500}.notice.has-error .error{display:block}.notice.has-error .label{display:none}button{border:0;border-radius:999px;padding:7px 12px;background:#e9c18b;color:#29231c;font:650 11px/1 system-ui,Segoe UI,sans-serif;cursor:pointer;transition:background .15s ease,transform .15s ease}button:hover{background:#f3d5aa;transform:translateY(-1px)}button:focus-visible{outline:2px solid #f3d5aa;outline-offset:2px}button:disabled{opacity:.65;cursor:wait;transform:none}@media(max-width:480px){.notice{gap:8px;padding:6px 7px 6px 6px}.mic-icon{width:24px;height:24px;flex-basis:24px}.label{font-size:11px}button{padding:7px 10px}}</style><div class="notice" role="status" aria-live="polite"><span class="mic-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21m-4 0h8M4 4l16 16"></path></svg></span><span class="label">Micrófono apagado</span><span class="error">No se pudo activar</span><button type="button">Activar</button></div>';
         document.documentElement.appendChild(microphoneReminderHost);
+        startCallOverlayPlacement();
         var button = microphoneReminderRoot.querySelector("button");
         button.addEventListener("click", function () {
           if (microphoneReminderBusy || !runtimeMarker.active) return;
@@ -2180,10 +2419,10 @@
     var errorNode = microphoneReminderRoot && microphoneReminderRoot.querySelector(".error");
     var action = microphoneReminderRoot && microphoneReminderRoot.querySelector("button");
     if (notice) notice.classList.toggle("has-error", !!microphoneReminderError);
-    if (errorNode) errorNode.textContent = microphoneReminderError;
+    if (errorNode) overlayValue(errorNode,"textContent",microphoneReminderError);
     if (action && !microphoneReminderBusy) {
-      action.disabled = false;
-      action.textContent = microphoneReminderError ? "Reintentar" : "Activar";
+      overlayValue(action,"disabled",false);
+      overlayValue(action,"textContent",microphoneReminderError ? "Reintentar" : "Activar");
     }
   }
 
@@ -2262,6 +2501,8 @@
       var lifecycleHealthy = overlayLifecycleActive && overlayLifecycleCallId === callId;
       var isDisplayed = hostHealthy && overlayHost.style.display !== "none" &&
         (!overlayHost.getBoundingClientRect || overlayHost.getBoundingClientRect().width > 0);
+      // Deliberate collision/privacy suppression is not a broken mount.
+      if(hostHealthy && (overlayHost.dataset.siPlacement==="suppressed"||overlayHost.dataset.siPlacement==="privacy"))isDisplayed=true;
       if (lifecycleHealthy && hostHealthy && isDisplayed) return;
       overlayRecoveryAttempts += 1;
       reportOverlayLifecycle("EARNINGS_OVERLAY_RECOVERY_ATTEMPTED", {
@@ -2316,15 +2557,16 @@
       return;
     }
     if (overlayHost && overlayHost.isConnected && overlayRoot) {
-      overlayHost.style.display = "";
+      overlayStyle(overlayHost,"display","");
       return;
     }
     try {
     overlayHost = document.createElement("div");
     overlayHost.id = "signal-interpreter-earnings-overlay";
-    overlayHost.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:12px;right:12px;pointer-events:auto";
+    overlayHost.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:12px;right:12px;pointer-events:none;visibility:hidden";
+    overlayHost.inert=true;
     overlayRoot = overlayHost.attachShadow({ mode: "closed" });
-    overlayRoot.innerHTML = '<style>:host{all:initial}.card{width:296px;max-width:calc(100vw - 24px);box-sizing:border-box;padding:10px 12px;border:1px solid rgba(111,211,255,.28);border-radius:13px;background:rgba(5,18,34,.92);box-shadow:0 8px 30px rgba(0,0,0,.24);backdrop-filter:blur(12px);color:#dff7ff;font:12px/1.25 Arial,sans-serif;user-select:none}.top{display:flex;align-items:center;justify-content:space-between;gap:8px}.brand{color:#75d9ff;font-size:9px;font-weight:700;letter-spacing:.14em}.actions,.periods,.currencies{display:flex;gap:4px}.toolbar{display:flex;gap:4px;margin-top:8px}.toolbar button{flex:1}.currencies{margin-top:4px}.currencies button{flex:1}button{border:0;border-radius:6px;background:rgba(255,255,255,.08);color:#9db2c6;min-width:0;height:23px;padding:0 7px;font:700 9px/1 Arial,sans-serif;cursor:pointer}.mic-toggle{min-width:54px}.mic-toggle.muted{background:rgba(225,87,115,.18);color:#ffd8df}.mic-toggle.live{background:rgba(121,228,166,.14);color:#bff5d5}button:hover{background:rgba(255,255,255,.16);color:white}button.active{background:rgba(111,211,255,.2);color:#dff7ff;box-shadow:inset 0 0 0 1px rgba(111,211,255,.35)}.top .actions button{width:22px;padding:0}.top .actions .mic-toggle{width:54px;min-width:54px}.amount{margin-top:7px;color:white;font-size:22px;font-weight:750;font-variant-numeric:tabular-nums}.detail{display:flex;justify-content:space-between;gap:8px;margin-top:5px;color:#8fa6bb;font-size:10px}.live{color:#79e4a6;font-variant-numeric:tabular-nums}.fx{margin-top:6px;color:#647f98;font-size:9px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-top:8px}.stat{min-width:0;padding:5px 4px;border-radius:7px;background:rgba(255,255,255,.045);text-align:center}.stat b{display:block;color:#fff;font-size:13px;font-variant-numeric:tabular-nums}.stat span{display:block;margin-top:2px;color:#6f879e;font-size:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.chart-block{margin-top:8px;padding-top:7px;border-top:1px solid rgba(111,211,255,.12)}.chart-title{color:#a9c2d6;font-size:9px;font-weight:700;margin-bottom:3px}.chart-svg{width:100%;height:auto;display:block}.chart-svg text{fill:#6f879e;font-size:7px;font-family:Arial,sans-serif}.axis{stroke:rgba(159,190,214,.18);stroke-width:1}.day-bar{fill:#4db6df;opacity:.42}.trend{fill:none;stroke:#8de8ff;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.income-bar{fill:#7fd7ff;opacity:.72}.minute-bar{fill:#79e4a6;opacity:.68}.chart-empty{padding:10px 4px;color:#718ba3;font-size:9px}.chart-note{margin-top:3px;color:#5c7389;font-size:8px}.chart-legend{display:flex;gap:10px;margin:2px 0 4px;color:#7892a8;font-size:8px}.chart-legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:3px;vertical-align:-1px}.income-key{background:#7fd7ff}.minute-key{background:#79e4a6}.compact .detail,.compact .fx,.compact .stats,.compact .chart-block{display:none}.compact{width:236px;padding:8px 10px}.compact .amount{font-size:18px;margin-top:5px}.card{font:14px/1.5 system-ui,Segoe UI,sans-serif;padding:12px;background:rgba(20,23,28,.98);border-color:#53667b;border-radius:12px;max-height:calc(100vh - 24px);overflow:auto}.top{flex-wrap:wrap}.brand{font-size:14px;letter-spacing:0;color:#dce8f4}.actions{margin-left:auto}button{min-height:44px;height:auto;padding:8px 6px;font:600 14px/1.25 system-ui,Segoe UI,sans-serif;color:#dce8f4}.top .actions button{width:44px;min-width:44px}.top .actions .mic-toggle{width:auto;min-width:76px}.detail{flex-wrap:wrap;font-size:14px;color:#b8c9d8}.fx{font-size:14px;color:#b8c9d8}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:8px}.stat b{font-size:16px}.stat span{font-size:14px;white-space:normal;color:#b8c9d8}.compact{width:296px}.compact .amount{font-size:22px}button:focus-visible{outline:3px solid #9bc7ff;outline-offset:2px}.card.minimized{width:214px;padding:7px 9px;overflow:hidden}.card.minimized .toolbar,.card.minimized .currencies,.card.minimized .amount,.card.minimized .detail,.card.minimized .stats,.card.minimized .chart-block,.card.minimized .fx{display:none!important}.card.minimized .top{margin:0}.card.minimized .top .actions button{min-height:32px;height:32px;width:32px;min-width:32px}.card.minimized .top .actions .mic-toggle{width:auto;min-width:76px}</style><section class="card" aria-live="polite"><div class="top"><span class="brand">SIGNAL INTERPRETER · INGRESO</span><span class="actions"><button id="mic" class="mic-toggle" type="button" title="Micrófono de Signal Interpreter">MIC ON</button><button id="compact" title="Compactar o ampliar">↕</button><button id="minimize" type="button" title="Minimizar o restaurar el overlay" aria-expanded="true">−</button></span></div><div class="toolbar periods"><button data-period="today">Hoy</button><button data-period="currentMonth">Este mes</button><button data-period="previousMonth">Mes pasado</button><button data-period="year">Año</button></div><div class="currencies"><button data-currency="MXN">MXN</button><button data-currency="USD">USD</button></div><div class="amount" id="amount">MX$—</div><div class="detail"><span id="summary">Hoy · Sin llamada</span><span class="live" id="live">+MX$0.0000</span></div><div class="stats"><div class="stat"><b id="completed">0</b><span>Completadas</span></div><div class="stat"><b id="unfinished">0</b><span>No terminadas</span></div><div class="stat"><b id="missed">0</b><span>Perdidas</span></div><div class="stat"><b id="totalCalls">0</b><span>Total</span></div></div><div class="chart-block" id="chart"></div><div class="fx" id="fx">Actualizando tasa de hoy…</div></section>';
+    overlayRoot.innerHTML = '<style>:host{all:initial}.card{width:296px;max-width:calc(100vw - 24px);box-sizing:border-box;padding:10px 12px;border:1px solid rgba(111,211,255,.28);border-radius:13px;background:rgba(5,18,34,.92);box-shadow:0 8px 30px rgba(0,0,0,.24);color:#dff7ff;font:12px/1.25 Arial,sans-serif;user-select:none}.top{display:flex;align-items:center;justify-content:space-between;gap:8px}.brand{color:#75d9ff;font-size:9px;font-weight:700;letter-spacing:.14em}.actions,.periods,.currencies{display:flex;gap:4px}.toolbar{display:flex;gap:4px;margin-top:8px}.toolbar button{flex:1}.currencies{margin-top:4px}.currencies button{flex:1}button{border:0;border-radius:6px;background:rgba(255,255,255,.08);color:#9db2c6;min-width:0;height:23px;padding:0 7px;font:700 9px/1 Arial,sans-serif;cursor:pointer}.mic-toggle{min-width:54px}.mic-toggle.muted{background:rgba(225,87,115,.18);color:#ffd8df}.mic-toggle.live{background:rgba(121,228,166,.14);color:#bff5d5}button:hover{background:rgba(255,255,255,.16);color:white}button.active{background:rgba(111,211,255,.2);color:#dff7ff;box-shadow:inset 0 0 0 1px rgba(111,211,255,.35)}.top .actions button{width:22px;padding:0}.top .actions .mic-toggle{width:54px;min-width:54px}.amount{margin-top:7px;color:white;font-size:22px;font-weight:750;font-variant-numeric:tabular-nums}.detail{display:flex;justify-content:space-between;gap:8px;margin-top:5px;color:#8fa6bb;font-size:10px}.live{color:#79e4a6;font-variant-numeric:tabular-nums}.fx{margin-top:6px;color:#647f98;font-size:9px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-top:8px}.stat{min-width:0;padding:5px 4px;border-radius:7px;background:rgba(255,255,255,.045);text-align:center}.stat b{display:block;color:#fff;font-size:13px;font-variant-numeric:tabular-nums}.stat span{display:block;margin-top:2px;color:#6f879e;font-size:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.chart-block{margin-top:8px;padding-top:7px;border-top:1px solid rgba(111,211,255,.12)}.chart-title{color:#a9c2d6;font-size:9px;font-weight:700;margin-bottom:3px}.chart-svg{width:100%;height:auto;display:block}.chart-svg text{fill:#6f879e;font-size:7px;font-family:Arial,sans-serif}.axis{stroke:rgba(159,190,214,.18);stroke-width:1}.day-bar{fill:#4db6df;opacity:.42}.trend{fill:none;stroke:#8de8ff;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.income-bar{fill:#7fd7ff;opacity:.72}.minute-bar{fill:#79e4a6;opacity:.68}.chart-empty{padding:10px 4px;color:#718ba3;font-size:9px}.chart-note{margin-top:3px;color:#5c7389;font-size:8px}.chart-legend{display:flex;gap:10px;margin:2px 0 4px;color:#7892a8;font-size:8px}.chart-legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:3px;vertical-align:-1px}.income-key{background:#7fd7ff}.minute-key{background:#79e4a6}.compact .detail,.compact .fx,.compact .stats,.compact .chart-block{display:none}.compact{width:236px;padding:8px 10px}.compact .amount{font-size:18px;margin-top:5px}.card{font:14px/1.5 system-ui,Segoe UI,sans-serif;padding:12px;background:rgba(20,23,28,.98);border-color:#53667b;border-radius:12px;max-height:calc(100vh - 24px);overflow:auto}.top{flex-wrap:wrap}.brand{font-size:14px;letter-spacing:0;color:#dce8f4}.actions{margin-left:auto}button{min-height:44px;height:auto;padding:8px 6px;font:600 14px/1.25 system-ui,Segoe UI,sans-serif;color:#dce8f4}.top .actions button{width:44px;min-width:44px}.top .actions .mic-toggle{width:auto;min-width:76px}.detail{flex-wrap:wrap;font-size:14px;color:#b8c9d8}.fx{font-size:14px;color:#b8c9d8}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:8px}.stat b{font-size:16px}.stat span{font-size:14px;white-space:normal;color:#b8c9d8}.compact{width:296px}.compact .amount{font-size:22px}button:focus-visible{outline:3px solid #9bc7ff;outline-offset:2px}.card.minimized{width:214px;padding:7px 9px;overflow:hidden}.card.minimized .toolbar,.card.minimized .currencies,.card.minimized .amount,.card.minimized .detail,.card.minimized .stats,.card.minimized .chart-block,.card.minimized .fx{display:none!important}.card.minimized .top{margin:0}.card.minimized .top .actions button{min-height:32px;height:32px;width:32px;min-width:32px}.card.minimized .top .actions .mic-toggle{width:auto;min-width:76px}.card.si-space-saving{width:208px;max-width:calc(100vw - 24px);padding:8px;overflow:hidden}.si-space-saving .toolbar,.si-space-saving .currencies,.si-space-saving .stats,.si-space-saving .chart-block,.si-space-saving .fx,.si-space-saving #summary{display:none!important}.si-space-saving .brand{font-size:10px}.si-space-saving .top .actions{gap:3px}.si-space-saving .top .actions button{width:32px;min-width:32px;min-height:36px;padding:4px;font-size:12px}.si-space-saving .top .actions .mic-toggle{width:auto;min-width:66px}.si-space-saving .amount{font-size:18px;margin-top:4px}.card.si-space-saving .detail{display:block;margin-top:2px;font-size:11px}.si-space-saving .live{white-space:normal}.card.minimized.si-space-saving .detail{display:none!important}</style><section class="card" aria-live="polite"><div class="top"><span class="brand">SIGNAL INTERPRETER · INGRESO</span><span class="actions"><button id="mic" class="mic-toggle" type="button" title="Micrófono de Signal Interpreter">MIC ON</button><button id="compact" title="Compactar o ampliar">↕</button><button id="minimize" type="button" title="Minimizar o restaurar el overlay" aria-expanded="true">−</button></span></div><div class="toolbar periods"><button data-period="today">Hoy</button><button data-period="currentMonth">Este mes</button><button data-period="previousMonth">Mes pasado</button><button data-period="year">Año</button></div><div class="currencies"><button data-currency="MXN">MXN</button><button data-currency="USD">USD</button></div><div class="amount" id="amount">MX$—</div><div class="detail"><span id="summary">Hoy · Sin llamada</span><span class="live" id="live">+MX$0.0000</span></div><div class="stats"><div class="stat"><b id="completed">0</b><span>Completadas</span></div><div class="stat"><b id="unfinished">0</b><span>No terminadas</span></div><div class="stat"><b id="missed">0</b><span>Perdidas</span></div><div class="stat"><b id="totalCalls">0</b><span>Total</span></div></div><div class="chart-block" id="chart"></div><div class="fx" id="fx">Actualizando tasa de hoy…</div></section>';
     document.documentElement.appendChild(overlayHost);
     integrity.extensionDomWrites += 1;
     overlayRoot.getElementById("mic").addEventListener("click", function () {
@@ -2374,6 +2616,8 @@
         renderOverlay();
       });
     });
+    startCallOverlayPlacement();
+    overlayChartRenderKey=null;overlayChartRenderAt=0;
     overlayTimer = setInterval(renderOverlay, 100);
     reportOverlayLifecycle("EARNINGS_OVERLAY_MOUNTED", {
       requestedCallId: overlayLifecycleCallId, mountReason: "ensure-overlay",
@@ -2386,6 +2630,7 @@
       overlayTimer = null;
       overlayHost = null;
       overlayRoot = null;
+      stopCallOverlayPlacementIfUnused();
       reportOverlayLifecycle("EARNINGS_OVERLAY_MOUNT_FAILED", {
         reasonCode: "dom-mount-exception",
         errorType: String(error && error.name || "Error").slice(0, 80),
@@ -2438,9 +2683,9 @@
     incomeCard.classList.toggle("minimized",config.overlayMinimized===true);
     var minimizeButton=overlayRoot.getElementById("minimize");
     if(minimizeButton){
-      minimizeButton.textContent=config.overlayMinimized===true?"+":"−";
-      minimizeButton.setAttribute("aria-expanded",config.overlayMinimized===true?"false":"true");
-      minimizeButton.title=config.overlayMinimized===true?"Restaurar el overlay":"Minimizar el overlay";
+      overlayValue(minimizeButton,"textContent",config.overlayMinimized===true?"+":"−");
+      overlayAttribute(minimizeButton,"aria-expanded",config.overlayMinimized===true?"false":"true");
+      overlayValue(minimizeButton,"title",config.overlayMinimized===true?"Restaurar el overlay":"Minimizar el overlay");
     }
     overlayRoot.querySelectorAll("[data-period]").forEach(function (button) {
       button.classList.toggle("active", button.getAttribute("data-period") === overlayPeriod);
@@ -2455,38 +2700,43 @@
       var muteStatus = String(state.microphoneMuteStatus || "");
       var outputStatus = String(state.microphoneOutputStatus || "");
       var muteError = outputStatus === "error" || (activeCapture && muteStatus === "error");
-      micButton.textContent = muteError ? "MIC ERR" : (actualMuted ? "MIC OFF" : "MIC ON");
+      overlayValue(micButton,"textContent",muteError ? "MIC ERR" : (actualMuted ? "MIC OFF" : "MIC ON"));
       micButton.classList.toggle("muted", actualMuted && !muteError);
       micButton.classList.toggle("live", !actualMuted && !muteError && muteStatus === "applied");
-      micButton.setAttribute("aria-pressed", actualMuted ? "true" : "false");
-      micButton.title = muteError
+      overlayAttribute(micButton,"aria-pressed", actualMuted ? "true" : "false");
+      overlayValue(micButton,"title",muteError
         ? "Error: no se pudo verificar el mute del micrófono de Signal Interpreter · pulsa Ctrl+Shift+. para reintentar"
         : actualMuted
           ? "Micrófono de Signal Interpreter desactivado · Ctrl+Shift+. para activar"
-          : "Micrófono de Signal Interpreter activo · Ctrl+Shift+. para silenciar";
+          : "Micrófono de Signal Interpreter activo · Ctrl+Shift+. para silenciar");
     }
-    overlayRoot.getElementById("amount").textContent = totalText;
-    overlayRoot.getElementById("live").textContent = state.callStartedAt && overlayPeriod !== "previousMonth"
-      ? "En llamada " + liveText
-      : liveText;
-    overlayRoot.getElementById("summary").textContent = state.callStartedAt && overlayPeriod !== "previousMonth"
+    overlayValue(overlayRoot.getElementById("amount"),"textContent",totalText);
+    overlayValue(overlayRoot.getElementById("live"),"textContent",state.callStartedAt && overlayPeriod !== "previousMonth" ? "En llamada " + liveText : liveText);
+    overlayValue(overlayRoot.getElementById("summary"),"textContent",state.callStartedAt && overlayPeriod !== "previousMonth"
       ? periodLabel + " · " + callStats.total + " llamadas · " + info.modality + " · " + (info.liveSeconds / 60).toFixed(2) + " min · " + (callStats.active ? "1 en curso" : "")
-      : periodLabel + " · " + callStats.total + " llamadas";
-    overlayRoot.getElementById("completed").textContent = String(callStats.completed);
-    overlayRoot.getElementById("unfinished").textContent = String(callStats.unfinished);
-    overlayRoot.getElementById("missed").textContent = String(callStats.missed);
-    overlayRoot.getElementById("totalCalls").textContent = String(callStats.total);
-    renderOverlayChart(overlayRoot.getElementById("chart"));
-    overlayRoot.getElementById("fx").textContent = fxFresh
-      ? "USD/MXN " + info.fx.toFixed(4) + " · tasa de hoy " + info.fxDate
-      : "Tasa USD/MXN de hoy no confirmada todavía";
+      : periodLabel + " · " + callStats.total + " llamadas");
+    overlayValue(overlayRoot.getElementById("completed"),"textContent",String(callStats.completed));
+    overlayValue(overlayRoot.getElementById("unfinished"),"textContent",String(callStats.unfinished));
+    overlayValue(overlayRoot.getElementById("missed"),"textContent",String(callStats.missed));
+    overlayValue(overlayRoot.getElementById("totalCalls"),"textContent",String(callStats.total));
+    var chartKey=overlayPeriod+"|"+currency+"|"+String(config.overlayCompact)+"|"+String(config.overlayMinimized);
+    if(chartKey!==overlayChartRenderKey || (overlayPeriod==="currentMonth"||overlayPeriod==="year")&&Date.now()-overlayChartRenderAt>=1000){
+      renderOverlayChart(overlayRoot.getElementById("chart"));overlayChartRenderKey=chartKey;overlayChartRenderAt=Date.now();
+    }
+    overlayValue(overlayRoot.getElementById("fx"),"textContent",fxFresh ? "USD/MXN " + info.fx.toFixed(4) + " · tasa de hoy " + info.fxDate : "Tasa USD/MXN de hoy no confirmada todavía");
+    // Initial placement is synchronous so the first rendered frame is both safe and useful.
+    if (overlayHost && !overlayHost.hasAttribute("data-si-placement")) {
+      try { layoutCallOverlays(); }
+      catch (_) { setCallOverlayPlacement(overlayHost,null,"suppressed");callPlacementKey=null; }
+    }
+    requestCallOverlayPlacement();
     var visible = !!(overlayHost && overlayHost.isConnected &&
-      overlayHost.style.display !== "none" && overlayHost.getBoundingClientRect().width > 0 &&
+      overlayHost.style.display !== "none" && overlayHost.style.visibility !== "hidden" && overlayHost.getBoundingClientRect().width > 0 &&
       overlayRoot.getElementById("amount"));
     if (overlayLastVisibility !== visible) {
       overlayLastVisibility = visible;
       reportOverlayLifecycle(visible ? "EARNINGS_OVERLAY_VISIBLE" : "EARNINGS_OVERLAY_NOT_VISIBLE", {
-        reasonCode: visible ? "render-confirmed" : "host-not-visible",
+        reasonCode: visible ? "render-confirmed" : (overlayHost && overlayHost.dataset.siPlacement || "host-not-visible"),
         requestedCallId: routeCallId, controlsReady: !!overlayRoot.getElementById("amount"),
         visibilityState: document.visibilityState || "unknown"
       }, visible ? "info" : "warn", "visibility:" + String(routeCallId) + ":" + String(visible));
@@ -2643,22 +2893,25 @@
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     if (message && message.type === "SIGNAL_PRESENCE_REVOKED" && sender && sender.id === chrome.runtime.id) {
       revokedAuthorizationRequestId = String(message.requestId || "");
-      if (message.disarmed !== false && Number(message.generation) >= Number(presenceState.generation || 0)) {
-        presenceState = Object.assign({}, presenceState, { armed: false, generation: Number(message.generation), reason: message.reason });
+      if (message.disarmed !== false && (message.armIdentity ? message.armIdentity===presenceState.armIdentity : Number(message.generation) >= Number(presenceState.generation || 0))) {
+        if(typeof presenceStateRevision==="number")presenceStateRevision++;
+        presenceState = Object.assign({}, presenceState, { armed: false, armIdentity:null, generation: Number(message.generation), reason: message.reason });
       }
       return false;
     }
      if (message && message.type === "EFFECTIF_SCREENSHOT_PREPARE") {
+       screenshotOverlayInProgress=true;
        if (overlayHost && overlayHost.isConnected) {
          screenshotOverlayPreviousVisibility=overlayHost.style.visibility;
-         overlayHost.style.visibility="hidden";
+         setCallOverlayPlacement(overlayHost,null,"privacy");
        }
        if (sendResponse) sendResponse({ok:true,hidden:!!(overlayHost&&overlayHost.isConnected)});
        return true;
      }
      if (message && message.type === "EFFECTIF_SCREENSHOT_RESTORE") {
-       if (overlayHost && overlayHost.isConnected) overlayHost.style.visibility=screenshotOverlayPreviousVisibility===null?"":screenshotOverlayPreviousVisibility;
        screenshotOverlayPreviousVisibility=null;
+       screenshotOverlayInProgress=false;callPlacementKey=null;
+       requestCallOverlayPlacement();
        if (sendResponse) sendResponse({ok:true});
        return true;
      }
