@@ -1,31 +1,21 @@
 {
   "schemaVersion": 1,
-  "purpose": "Decouple observability ingestion and derived artifacts onto the observations data branch while keeping main PR-only for reviewed code and documentation.",
+  "purpose": "Restore trusted automatic Scope Lock and Version Consistency after GitHub's pull_request_target default block; isolate migration from cumulative product and preserve all controls.",
   "allowedPaths": [
     ".github/sprint-scope.json",
-    ".github/workflows/extension-package.yml",
-    ".github/workflows/observability-audit.yml",
-    ".github/workflows/observability-build.yml",
-    ".github/workflows/observability-freshness.yml",
-    "docs/frentes/signal-interpreter/MAPA-VIVO.md",
-    "docs/frentes/signal-interpreter/REGISTRO-INCIDENCIAS.md",
-    "tools/observability-branch-config-test.mjs",
-    "tools/observability-model-context-access.mjs",
-    "tools/observability-relay-batch-test.mjs",
-    "tools/observability-relay/api/batch.js",
-    "tools/observability-relay/api/branch-config.mjs",
-    "tools/observability-relay/api/screenshot.js",
-    "tools/observability-screenshot-relay-test.mjs",
-    "tools/observability-static-audit.mjs"
+    ".github/workflows/scope-guard.yml",
+    ".github/workflows/version-consistency.yml"
   ],
   "criticalPathAuthorization": {
     "approved": true,
     "paths": [
-      ".github/sprint-scope.json"
+      ".github/sprint-scope.json",
+      ".github/workflows/scope-guard.yml",
+      ".github/workflows/version-consistency.yml"
     ],
-    "approver": "1interprete1",
-    "approvedAt": "2026-11-29T23:09:51.212Z",
-    "approvalReference": "Explicit operator authorization for INC-006 migration to a dedicated observations data branch with PR-only main.",
-    "reason": "The operator authorized completing the main protection prerequisite; this declaration authorizes only this PR's scope manifest and does not alter Scope Lock policy enforcement."
+    "approver": "Interprete (operador)",
+    "approvedAt": "2026-12-08",
+    "approvalReference": "Operator mandate 2026-12-08: 'resuélvelo, a como de lugar.' Follow-up 'y resuelve todo lo que te hacia falta ya no de detengas'. Applies to isolated two-workflow migration and required scope declaration only; no independent maintainer label, merge, production approval or privilege grant.",
+    "reason": "Replace blocked event with trusted workflow_run; exact candidate resolution, immutable SHA data fetch, trusted base-only policy execution, read-only token, maintainer label retained and live PR rechecked. Manual replay remains diagnostic. No product runtime or payload changes."
   }
 }
