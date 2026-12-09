@@ -14,7 +14,7 @@
           <span class="eyebrow">SIGNAL INTERPRETER</span>
           <h1>Tu sesión, bajo control.</h1>
         </div>
-        <div class="header-actions"><span id="telemetryVersion" class="version">v—</span><button id="openLab" class="button secondary" type="button" title="Prueba local, sin llamadas">Probar</button></div>
+        <div class="header-actions"><span id="telemetryVersion" class="version">v—</span></div>
       </header>
 
       <section class="mic-card" aria-labelledby="mic-title">
@@ -86,30 +86,25 @@
           <span class="switch"><input id="observation" type="checkbox"><i></i></span>
         </label>
         <label class="control-row">
-          <span><strong>Mostrar ambos overlays</strong><small>Oculta ganancias y subtítulos sin detener la llamada</small></span>
+          <span><strong>Mostrar ambos overlays</strong><small>Control flotante de Auto-Answer y resumen de ingresos</small></span>
           <span class="switch"><input id="overlaysGlobalEnabled" type="checkbox" checked><i></i></span>
         </label>
         <label class="control-row">
-          <span><strong>Overlay</strong><small>Resumen de ganancias sobre la llamada</small></span>
+          <span><strong>Resumen de ingresos en llamada</strong><small>Mostrar el resumen de ingresos durante una llamada</small></span>
           <span class="switch"><input id="overlayEnabled" type="checkbox"><i></i></span>
+        </label>
+        <label class="control-row">
+          <span><strong>Control flotante de Auto-Answer</strong><small>My Profile, Appointments y Statistics · solo fuera de llamada</small></span>
+          <span class="switch"><input id="quickAutoAnswerWidgetEnabled" type="checkbox" checked><i></i></span>
         </label>
       </section>
 
 
-      <section class="sub-card caption-preferences" aria-labelledby="caption-preferences-title">
+      <section class="sub-card transcription-card" aria-labelledby="transcription-title">
         <div class="sub-head">
-          <div><strong id="caption-preferences-title">Subtítulos en vivo</strong><small>Texto nativo · sin capturar audio</small></div>
-          <label class="caption-enable"><input id="captionOverlayEnabled" type="checkbox" checked><span>Visible</span></label>
+          <div><strong id="transcription-title">Transcripción</strong><small id="transcriptionStatus">Desactivada temporalmente</small></div>
         </div>
-        <small class="caption-help">Live Caption de Chrome es la única fuente. Si Chrome deja de exponer texto, el panel te lo indicará.</small>
-        <label class="select-row" for="captionOverlayScope">
-          <span>Visibilidad del overlay</span>
-          <select id="captionOverlayScope">
-            <option value="source-only">Solo pestaña de origen</option>
-            <option value="all-tabs">Todas las pestañas web</option>
-          </select>
-        </label>
-        <small class="caption-help">Desde el panel: mover, ajustar, copiar y buscar. «Auto» restaura su posición.</small>
+        <p class="transcription-disabled-note">La función de transcripción está desactivada en esta versión. No se captura ni se transmite audio para transcribir.</p>
       </section>
 
       <section class="today-card">
@@ -136,7 +131,7 @@
       </section>
 
       <div class="action-grid">
-        <button id="openTranscript" class="button secondary">Historial y notas</button>
+        <button id="openTranscript" class="button secondary">Historial de transcripción y notas</button>
         <button id="endCall" class="button danger" disabled>Finalizar llamada</button>
       </div>
 
@@ -152,10 +147,10 @@
           </section>
 
           <section class="sub-card">
-            <div class="sub-head"><div><strong>Transcripción</strong><small id="groqStatus">Live Caption nativo · sin clave</small></div></div>
-            <label class="select-row" hidden><span>Modelo histórico</span><select id="groqModel"><option value="whisper-large-v3-turbo">whisper-large-v3-turbo</option><option value="whisper-large-v3">whisper-large-v3</option></select></label>
+            <div class="sub-head"><div><strong>Audio de interfaz</strong><small>Prueba de sonido y volumen local</small></div></div>
             <div class="sound-row">
               <button id="sound" class="button secondary">Probar sonido</button>
+              <button id="enableIncomingNoticeFallback" class="button secondary" type="button">Avisos en páginas restringidas</button>
               <label class="volume-row"><span>Volumen <output id="volumeValue">80%</output></span><input id="volume" type="range" min="0" max="1" step="0.05"></label>
             </div>
           </section>
@@ -196,8 +191,13 @@
           </section>
 
           <section class="sub-card sync-card">
-            <div class="sub-head"><div><strong>Sincronización remota</strong><small id="githubAuthInfo">Chrome → Vercel → GitHub Actions</small></div></div>
-            <button id="export" class="button secondary">Publicar observabilidad pendiente</button>
+            <div class="sub-head"><div><strong>Sincronización remota</strong><small id="githubAuthInfo">Google Drive · Sin vincular</small></div></div>
+            <small id="driveAutoSyncInfo" role="status">Sincronizacion automatica cada minuto</small>
+            <button id="driveConnect" class="button">Iniciar sesion con Google (Developer)</button>
+            <button id="driveDisconnect" class="button secondary" hidden>Desvincular</button>
+            <button id="driveSaveSettings" class="button secondary" hidden>Guardar preferencias en Drive</button>
+            <button id="driveViewSwitch" class="button secondary" hidden>Vista usuario normal</button>
+            <button id="export" class="button secondary">Sincronizar observabilidad pendiente</button>
           </section>
 
           <small id="last" class="last-event">Sin eventos</small>
@@ -211,6 +211,8 @@
     <script src="microphone-preflight.js"></script>
     <script src="tab-audio-preflight.js"></script>
     <script src="time-format.js"></script>
+    <script src="dashboard-navigation.js"></script>
     <script src="popup.js"></script>
+    <script src="drive-developer-ui.js"></script>
   </body>
 </html>

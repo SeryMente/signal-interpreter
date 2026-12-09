@@ -4,6 +4,21 @@
   var SIGNAL_RUNTIME_MARKER = "__SIGNAL_INTERPRETER_CLOUD_RUNTIME__";
   var ANSWER_LEASE_MARKER = "__SIGNAL_INTERPRETER_ANSWER_LEASE__";
 
+  // Programmatic prewarming is profile-only and document-pinned. Do not let
+  // a same-document SPA navigation turn preparation into a call-page hotload.
+  var prewarm = window.__SIGNAL_INTERPRETER_PROFILE_PREWARM__;
+  if (prewarm) {
+    try { delete window.__SIGNAL_INTERPRETER_PROFILE_PREWARM__; } catch (_) { return; }
+    try {
+      var prewarmUrl=new URL(location.href);
+      if (prewarm.extensionId!==chrome.runtime.id || prewarm.version!==RUNTIME_VERSION ||
+          prewarm.origin!=="https://app.cloudinterpreter.com" ||
+          prewarm.profilePath!=="/profile/cmu2wuz1v0uwr07adbzb9djfz" ||
+          !Number.isFinite(prewarm.expiresAt) || Date.now()>=prewarm.expiresAt ||
+          prewarmUrl.origin!==prewarm.origin || prewarmUrl.username || prewarmUrl.password ||
+          (prewarmUrl.pathname!==prewarm.profilePath && prewarmUrl.pathname!==prewarm.profilePath+"/")) return;
+    } catch (_) { return; }
+  }
   var existingRuntimeMarker = window[SIGNAL_RUNTIME_MARKER];
   if (existingRuntimeMarker && existingRuntimeMarker.active) {
     if (existingRuntimeMarker.extensionId === chrome.runtime.id && existingRuntimeMarker.version === RUNTIME_VERSION) {
@@ -18,7 +33,7 @@
     var staleEarningsOverlay = document.getElementById("signal-interpreter-earnings-overlay"); if (staleEarningsOverlay) staleEarningsOverlay.remove();
     var staleMicReminder = document.getElementById("signal-interpreter-call-mic-reminder"); if (staleMicReminder) staleMicReminder.remove();
   }
-  var runtimeMarker = { extensionId: chrome.runtime.id, version: RUNTIME_VERSION, active: true, startedAt: new Date().toISOString(), dispose: deactivateForHotload };
+  var runtimeMarker = { extensionId: chrome.runtime.id, version: RUNTIME_VERSION, active: true, startedAt: new Date().toISOString(), startedMonoMs:typeof performance!=="undefined"&&typeof performance.now==="function"?performance.now():null, dispose: deactivateForHotload };
   window[SIGNAL_RUNTIME_MARKER] = runtimeMarker;
   try { delete window.__SIGNAL_INTERPRETER_CLOUD_V0913__; } catch (_) {}
 
@@ -93,14 +108,15 @@
   var authorizationRetryTimers = new Map();
   var authorizationRetryExhausted = new Set();
   var presenceState = { armed: false };
+  var revokedAuthorizationRequestId = null;
   chrome.storage.local.get(["signalPresenceGuard"]).then(function (stored) {
     presenceState = stored.signalPresenceGuard || { armed: false };
-    if (runtimeMarker.active) autoAnswer();
+    if (runtimeMarker.active) { autoAnswer("presence-load"); try { syncPageFavicon(); } catch (_) {} }
   }).catch(function () { presenceState = { armed: false }; });
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local" || !changes.signalPresenceGuard) return;
     presenceState = changes.signalPresenceGuard.newValue || { armed: false };
-    if (runtimeMarker.active) autoAnswer();
+    if (runtimeMarker.active) { autoAnswer("presence-change"); try { syncPageFavicon(); } catch (_) {} }
   });
   var route = location.pathname;
   var callRouteId = null;
@@ -466,28 +482,38 @@
       (location.pathname === AUTHORIZED_PROFILE_PATH || location.pathname === AUTHORIZED_PROFILE_PATH + "/");
   }
   function readAvailabilityState() {
-    var controls = Array.from(document.querySelectorAll("button,[role='button'],[aria-label],[title],[data-testid]"))
-      .filter(visibleElement).slice(0, 320);
-    var signals = controls.map(function (element) {
-      return normalized([
+    var candidates = document.querySelectorAll("button,[role='button'],[aria-label],[title],[data-testid]");
+    var onlinePattern = /(?:click to go offline|you are online|go offline|status[:\s]+online|online status)/i;
+    var visibleCount = 0;
+    var signals = [];
+    // Preserve the original first 320 visible controls and online precedence.
+    // A complete positive match cannot be changed by appending other signals.
+    // Ambiguous/offline and phrases spanning controls still use the full snapshot.
+    for (var i = 0; i < candidates.length && visibleCount < 320; i += 1) {
+      var element = candidates[i];
+      if (!visibleElement(element)) continue;
+      visibleCount += 1;
+      var signal = normalized([
         element.getAttribute("aria-label") || "",
         element.getAttribute("title") || "",
         element.getAttribute("data-testid") || "",
         element.textContent || ""
       ].join(" "));
-    }).filter(Boolean);
+      if (onlinePattern.test(signal)) return "online";
+      if (signal) signals.push(signal);
+    }
     var text = signals.join(" ");
-    if (/(?:click to go offline|you are online|go offline|status[:\s]+online|online status)/i.test(text)) return "online";
+    if (onlinePattern.test(text)) return "online";
     if (/(?:click to go online|you are offline|go online|status[:\s]+offline|offline status)/i.test(text)) return "offline";
     return "unknown";
   }
-  function syncPageFavicon() {
+  function syncPageFavicon(availability) {
     var existing = document.querySelector("link[" + PAGE_FAVICON_MARKER + "]");
     if (!isAuthorizedProfilePage()) {
       if (existing) existing.remove();
       return;
     }
-    var availability = readAvailabilityState();
+    if (availability === undefined) availability = readAvailabilityState();
     var status = !config.autoAnswerEnabled || !presenceState.armed ? "disabled" : availability === "online" ? "active" : availability === "offline" ? "offline" : "waiting";
     var colors = { active: "#22c55e", waiting: "#f59e0b", offline: "#6b7280", disabled: "#ef4444" };
     var color = colors[status];
@@ -499,10 +525,14 @@
       existing.setAttribute(PAGE_FAVICON_MARKER, "1");
       (document.head || document.documentElement).appendChild(existing);
     }
-    existing.href = href;
+    // Avoid self-induced mutations when the favicon already represents this state.
+    if (existing.getAttribute("href") !== href) existing.href = href;
   }
   function autoAnswerReadiness() {
-    var availability = readAvailabilityState();
+    // Always fresh for the pre- and post-authorization checks.
+    return readinessFromAvailability(readAvailabilityState());
+  }
+  function readinessFromAvailability(availability) {
     var authorizedProfile = isAuthorizedProfilePage();
     var presenceArmed = presenceState.armed === true;
     var configEnabled = config.autoAnswerEnabled === true;
@@ -569,7 +599,7 @@
       session: { sessionId: sessionId, pageLifecycleId: pageLifecycleId, callId: callId || null },
       context: {
         route: routeTemplate(), visibility: document.visibilityState, focused: document.hasFocus(),
-        online: navigator.onLine, monotonicMs: Math.round(performance.now()),
+        online: navigator.onLine, monotonicMs: Math.round(performance.now()*1000)/1000, documentTimeOriginMs: performance.timeOrigin,
         callId: callId || null, pageLifecycleId: pageLifecycleId
       },
       payload: eventPayload
@@ -861,7 +891,7 @@
   function scheduleAuthorizationRetry(attemptId, reasonCode) {
     if (!attemptId || !runtimeMarker.active || incomingAttemptId !== attemptId ||
         currentCallId() || !presenceState.armed || !isAutoAnswerReady() ||
-        !["authorization-busy", "authorization-lease-active", "authorization-message-failed"].includes(reasonCode)) return false;
+        !["authorization-busy", "authorization-lease-active", "authorization-message-failed", "authorization-ipc-timeout"].includes(reasonCode)) return false;
     if (authorizationRetryExhausted.has(attemptId)) return false;
     if (authorizationRetryTimers.has(attemptId)) return true;
     var delays = [250, 500, 1000, 2000, 4000, 4000, 4000];
@@ -883,7 +913,7 @@
         clearAuthorizationRetry(attemptId);
         return;
       }
-      autoAnswer();
+      autoAnswer("authorization-retry");
     }, delayMs);
     authorizationRetryTimers.set(attemptId, timer);
     emit("AUTO_ANSWER_RETRY_SCHEDULED", {
@@ -891,7 +921,7 @@
     });
     return true;
   }
-  function releasePresenceAuthorization(requestId, reason, attemptId) {
+  function releasePresenceAuthorization(requestId, reason, attemptId, cancelGeneration) {
     if (!requestId) return Promise.resolve({ ok: false, error: "missing-request-id" });
     var releaseAttemptId = attemptId || incomingAttemptId || null;
     var reportFailure = function () {
@@ -906,7 +936,8 @@
     try {
       request = chrome.runtime.sendMessage({
         type: "SIGNAL_PRESENCE_RELEASE",
-        requestId: requestId
+        requestId: requestId,
+        ...(Number.isInteger(cancelGeneration) ? {cancelBeforeClick:true,generation:cancelGeneration} : {})
       });
     } catch (_) { return Promise.resolve(reportFailure()); }
     return Promise.resolve(request).then(function (result) {
@@ -919,14 +950,51 @@
       if (result && result.released && reason === "connect-route-timeout" &&
           runtimeMarker.active && !currentCallId()) {
         Promise.resolve().then(function () {
-          if (runtimeMarker.active && !currentCallId()) autoAnswer();
+          if (runtimeMarker.active && !currentCallId()) autoAnswer("release-retry");
         });
       }
       return result;
     }).catch(reportFailure);
   }
+  // Bound each message wait, not the duration of an offer or server adjudication.
+  // A late reply cannot continue the click path. Raw messages are not cancellable.
+  function boundedAnswerRpc(message, attemptId, generationAtSend) {
+    var limit=400, count=Number(runtimeMarker.answerRpcPending||0);
+    if(count>=2)return Promise.resolve({ok:false,error:"authorization-ipc-quarantined"});
+    var started=performance.now(), authorizing=message.type==="SIGNAL_PRESENCE_AUTHORIZE";
+    runtimeMarker.answerRpcPending=count+1;
+    return new Promise(function(resolve){
+      var finished=false,timer=null,raw;
+      function finish(value){if(finished)return;finished=true;if(timer!==null)clearTimeout(timer);resolve(value);}
+      function expire(){
+        if(finished)return;
+        finish({ok:false,error:"authorization-ipc-timeout"});
+        // Cancel only this exact never-clicked request. If the reply arrives late,
+        // also release any orphan grant; neither callback can click.
+        if(authorizing)releasePresenceAuthorization(message.requestId,"authorization-ipc-timeout",attemptId,generationAtSend);
+      }
+      function decrement(){runtimeMarker.answerRpcPending=Math.max(0,Number(runtimeMarker.answerRpcPending||0)-1);}
+      try{raw=chrome.runtime.sendMessage(message);}catch(_){
+        decrement();finish({ok:false,error:"authorization-message-failed"});return;
+      }
+      timer=setTimeout(expire,limit);
+      Promise.resolve(raw).then(function(result){
+        decrement();
+        if(!finished&&performance.now()-started>=limit)expire();
+        if(finished){if(authorizing&&result&&result.ok===true)releasePresenceAuthorization(message.requestId,"authorization-ipc-late-grant",attemptId);return;}
+        finish(result);
+      },function(){
+        decrement();
+        if(!finished){
+          finish({ok:false,error:"authorization-message-failed"});
+          if(authorizing)releasePresenceAuthorization(message.requestId,"authorization-message-failed",attemptId,generationAtSend);
+        }
+      });
+    });
+  }
   async function autoAnswer() {
-    syncPageFavicon();
+    var trigger=typeof arguments[0]==="string"?arguments[0]:"unknown";
+    // No cosmetic availability scan before looking for the incoming offer.
     if (currentCallId() || (!config.observationEnabled && !config.autoAnswerEnabled)) {
       clearAuthorizationRetry(incomingAttemptId);
       return;
@@ -960,9 +1028,11 @@
     }
     var modality = /Audio interpreting/i.test(incomingText) ? "OPI" :
       /Video interpreting/i.test(incomingText) ? "VRI" : "UNKNOWN";
-    var button = Array.from(incomingDialog.querySelectorAll("button,[role='button']")).filter(visibleElement).find(function (element) {
+    // Read labels first; perform layout reads only for possible Connect controls.
+    // find() preserves the first visible match and stops at that match.
+    var button = Array.from(incomingDialog.querySelectorAll("button,[role='button']")).find(function (element) {
       var label = normalized(element.getAttribute("aria-label") || element.textContent || "");
-      return /^Connect$/i.test(label);
+      return /^Connect$/i.test(label) && visibleElement(element);
     }) || null;
     var signature = modality + "|" + !!button + "|" + (button ? !!button.disabled : "none");
     var newIncoming = !incomingAttemptId || incomingDialog !== lastIncomingDialogElement;
@@ -978,12 +1048,14 @@
         });
       }
       incomingAttemptId = crypto.randomUUID();
+      runtimeMarker.obsAttemptTiming={id:incomingAttemptId,detectedMonoMs:performance.now(),blockedObservations:0,authorizationRequests:0,firstReadyMonoMs:null,lastBlockedMonoMs:null};
     }
     lastIncomingDialogElement = incomingDialog;
     if (newIncoming) {
       emit("INCOMING_DIALOG_DETECTED", {
         attemptId: incomingAttemptId,
         modality: modality, connectFound: !!button,
+        runtimeAgeMs:Number.isFinite(runtimeMarker.startedMonoMs)?performance.now()-runtimeMarker.startedMonoMs:null, runtimeVersion:RUNTIME_VERSION, attemptTrigger:trigger,
         connectDisabled: button ? !!button.disabled : null,
         requestTextLength: incomingText.length,
         dialog: {
@@ -1015,19 +1087,24 @@
       lastIncomingSignature = signature;
     }
 
+    var readinessStartMonoMs=performance.now();
     var readiness = autoAnswerReadiness();
+    var readinessEndMonoMs=performance.now(),obsTiming=runtimeMarker.obsAttemptTiming;
+    if(!obsTiming||obsTiming.id!==incomingAttemptId)obsTiming=null;
     var blockReasons = readiness.blockedReasons.slice();
     if (!button) blockReasons.push("CONNECT_BUTTON_NOT_FOUND");
     else if (button.disabled) blockReasons.push("CONNECT_BUTTON_DISABLED");
     if (modality !== "OPI") blockReasons.push("MODALITY_NOT_VERIFIED_OPI");
     var blockedSignature = [incomingAttemptId, blockReasons.join(","), signature].join("|");
     if (blockReasons.length) {
+      if(obsTiming){obsTiming.blockedObservations++;obsTiming.lastBlockedMonoMs=readinessEndMonoMs;}
       clearAuthorizationRetry(incomingAttemptId);
       if (blockedSignature !== lastIncomingBlockedSignature) {
         emit("AUTO_ANSWER_BLOCKED", {
           attemptId: incomingAttemptId,
           modality: modality,
           blockedReasons: blockReasons,
+          attemptTrigger:trigger,readinessCheckMs:readinessEndMonoMs-readinessStartMonoMs,detectedToReadinessMs:obsTiming?readinessEndMonoMs-obsTiming.detectedMonoMs:null,
           readiness: readiness,
           buttonFound: !!button,
           buttonDisabled: button ? !!button.disabled : null
@@ -1042,12 +1119,17 @@
       }
       return;
     }
+    if(obsTiming&&obsTiming.firstReadyMonoMs===null)obsTiming.firstReadyMonoMs=readinessEndMonoMs;
     lastIncomingBlockedSignature = "";
     if (authorizationRetryExhausted.has(incomingAttemptId)) return;
     if (authorizationRetryTimers.has(incomingAttemptId)) return;
     var attemptIdForAuthorization = incomingAttemptId;
     if (!runtimeMarker.active || clickedAttempts.has(attemptIdForAuthorization) ||
         pendingAttempts.has(attemptIdForAuthorization) || pendingConnect.has(button)) return;
+    if (Number(runtimeMarker.answerRpcPending||0)>=2) {
+      if(runtimeMarker.answerRpcQuarantineAttempt!==attemptIdForAuthorization){runtimeMarker.answerRpcQuarantineAttempt=attemptIdForAuthorization;emit("AUTO_ANSWER_AUTHORIZATION_BLOCKED",{attemptId:attemptIdForAuthorization,modality:modality,reasonCode:"authorization-ipc-quarantined"},"warn");}
+      return;
+    }
     var fingerprint = safe(incomingText) + "|" + modality;
     pendingAttempts.add(attemptIdForAuthorization);
     pendingConnect.add(button);
@@ -1056,19 +1138,51 @@
     emit("AUTO_ANSWER_AUTHORIZATION_REQUESTED", {
       attemptId: attemptIdForAuthorization,
       modality: modality,
-      verification: "parallel-read-only-checks"
+      verification: "prepared-or-live-read-only-checks", attemptTrigger:trigger,
+      readinessCheckMs:readinessEndMonoMs-readinessStartMonoMs,readyToRequestMs:authorizationStartedAt-readinessEndMonoMs,
+      detectedToRequestMs:obsTiming?authorizationStartedAt-obsTiming.detectedMonoMs:null,
+      detectedToFirstReadyMs:obsTiming&&obsTiming.firstReadyMonoMs!==null?obsTiming.firstReadyMonoMs-obsTiming.detectedMonoMs:null,
+      lastBlockedOffsetMs:obsTiming&&obsTiming.lastBlockedMonoMs!==null?obsTiming.lastBlockedMonoMs-obsTiming.detectedMonoMs:null,
+      blockedObservations:obsTiming?obsTiming.blockedObservations:null,previousAuthorizationAttempts:obsTiming?obsTiming.authorizationRequests++:null
     });
-    var grant;
+    var grant, rpc={}, rpcSendAt=performance.now();
+    rpc.rpcBeforeSendMs=rpcSendAt-authorizationStartedAt;
     try {
-      grant = await chrome.runtime.sendMessage({
+      grant = await boundedAnswerRpc({
         type: "SIGNAL_PRESENCE_AUTHORIZE",
         modality: modality,
         requestId: authorizationRequestId
-      });
+      }, attemptIdForAuthorization, presenceState.generation);
     } catch (error) {
       grant = { ok: false, error: "authorization-message-failed" };
     }
-    var authorizationLatencyMs = Math.max(0, Math.round((performance.now() - authorizationStartedAt) * 1000) / 1000);
+    var rpcAuthReturned=performance.now();rpc.rpcAuthorizeRttMs=rpcAuthReturned-rpcSendAt;
+    if(grant&&grant.obsRpc){for(var k of ["handlerMs","startupMs","workerOriginMs"]){var v=grant.obsRpc[k];if(typeof v==="number"&&Number.isFinite(v)&&v>=0)rpc["rpcAuthorize"+k[0].toUpperCase()+k.slice(1)]=v;}}
+    if(grant&&["prepared","live"].includes(grant.verificationSource))rpc.rpcVerificationSource=grant.verificationSource;
+    if(grant&&typeof grant.preparedAgeMs==="number"&&Number.isFinite(grant.preparedAgeMs)&&grant.preparedAgeMs>=0)rpc.rpcPreparedAgeMs=grant.preparedAgeMs;
+    var leaseGranted = !!(grant && grant.ok === true);
+    if (leaseGranted) {
+      var rpcValidateSent=performance.now();rpc.rpcBetweenMs=rpcValidateSent-rpcAuthReturned;
+      try {
+        var validated = await boundedAnswerRpc({
+          type: "SIGNAL_PRESENCE_VALIDATE", requestId: authorizationRequestId, generation: grant.generation
+        }, attemptIdForAuthorization, grant.generation);
+        rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
+        if(validated&&validated.obsRpc){for(var k of ["handlerMs","startupMs","workerOriginMs"]){var v=validated.obsRpc[k];if(typeof v==="number"&&Number.isFinite(v)&&v>=0)rpc["rpcValidate"+k[0].toUpperCase()+k.slice(1)]=v;}}
+        if (!validated || validated.ok !== true || validated.generation !== grant.generation ||
+            validated.expiresAt !== grant.expiresAt) {
+          grant = Object.assign({}, grant, { ok: false, error: validated && ["authorization-ipc-timeout","authorization-ipc-quarantined","authorization-message-failed"].includes(validated.error) ? validated.error : "authorization-revoked-before-click" });
+        }
+      } catch (_) {
+        rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
+        grant = Object.assign({}, grant, { ok: false, error: "authorization-validation-unavailable" });
+      }
+    }
+    var rpcEnd=performance.now();
+    var authorizationLatencyMs = Math.max(0, Math.round((rpcEnd - authorizationStartedAt) * 1000) / 1000);
+    rpc.rpcMeasurementComplete=Number.isFinite(rpc.rpcAuthorizeHandlerMs)&&Number.isFinite(rpc.rpcAuthorizeStartupMs)&&(!leaseGranted||(Number.isFinite(rpc.rpcValidateHandlerMs)&&Number.isFinite(rpc.rpcValidateStartupMs)));
+    for(var hop of ["Authorize","Validate"]){var rtt=rpc["rpc"+hop+"RttMs"],handler=rpc["rpc"+hop+"HandlerMs"];if(Number.isFinite(rtt)&&Number.isFinite(handler)&&rtt>=handler)rpc["rpc"+hop+"OutsideHandlerMs"]=rtt-handler;}
+    if(Number.isFinite(rpc.rpcAuthorizeWorkerOriginMs)&&Number.isFinite(rpc.rpcValidateWorkerOriginMs))rpc.rpcWorkerRestarted=rpc.rpcAuthorizeWorkerOriginMs!==rpc.rpcValidateWorkerOriginMs;
     pendingConnect.delete(button);
     pendingAttempts.delete(attemptIdForAuthorization);
     var postAuthorizationReadiness = autoAnswerReadiness();
@@ -1083,9 +1197,10 @@
       buttonInDialog: !!(incomingDialog && button && incomingDialog.contains(button)),
       buttonVisible: !!(button && visibleElement(button))
     });
+    if (revokedAuthorizationRequestId === authorizationRequestId) revalidationFailureCodes.push("AUTHORIZATION_REVOKED_IN_TRANSIT");
     if (revalidationFailureCodes.length > 0) {
       var attemptReplaced = incomingAttemptId !== attemptIdForAuthorization;
-      if (grant && grant.ok === true) await releasePresenceAuthorization(authorizationRequestId,
+      if (leaseGranted) releasePresenceAuthorization(authorizationRequestId,
         attemptReplaced ? "incoming-attempt-replaced-before-click" : "post-authorization-revalidation-failed",
         attemptIdForAuthorization);
       var authorizationError = grant && grant.error || "post-authorization-revalidation-failed";
@@ -1097,13 +1212,16 @@
         grantGeneration: grant && grant.generation != null ? Number(grant.generation) : null,
         currentPresenceGeneration: Number(presenceState.generation || 0),
         readiness: postAuthorizationReadiness,
+        ...rpc,
         revalidationSchemaVersion: 1,
         revalidationFailureCodes: revalidationFailureCodes,
         authorizationLatencyMs: authorizationLatencyMs,
-        authorizationVerificationMs: grant && Number.isFinite(Number(grant.verificationMs)) ? Number(grant.verificationMs) : null
+        authorizationVerificationMs: grant && Number.isFinite(Number(grant.verificationMs)) ? Number(grant.verificationMs) : null,
+        authorizationVerificationSource: grant && grant.verificationSource || null,
+        preparedAgeMs: grant && grant.preparedAgeMs != null ? Number(grant.preparedAgeMs) : null
       }, "warn");
       if (attemptReplaced && runtimeMarker.active && !currentCallId()) {
-        Promise.resolve().then(function () { if (runtimeMarker.active && !currentCallId()) autoAnswer(); });
+        Promise.resolve().then(function () { if (runtimeMarker.active && !currentCallId()) autoAnswer("attempt-replaced"); });
       } else if (!grant || grant.ok !== true) {
         scheduleAuthorizationRetry(attemptIdForAuthorization, authorizationError);
       }
@@ -1111,7 +1229,7 @@
     }
     var currentText = normalized(incomingDialog.innerText || incomingDialog.textContent);
     if (!/Audio interpreting/i.test(currentText) || /Video interpreting/i.test(currentText)) {
-      await releasePresenceAuthorization(authorizationRequestId, "dialog-modality-changed-after-authorization", attemptIdForAuthorization);
+      releasePresenceAuthorization(authorizationRequestId, "dialog-modality-changed-after-authorization", attemptIdForAuthorization);
       emit("AUTO_ANSWER_AUTHORIZATION_BLOCKED", {
         attemptId: attemptIdForAuthorization, modality: modality,
         reasonCode: "dialog-modality-changed-after-authorization"
@@ -1119,7 +1237,7 @@
       return;
     }
     if (labSafetyLock) {
-      await releasePresenceAuthorization(authorizationRequestId, "lab-safety-lock-before-click", attemptIdForAuthorization);
+      releasePresenceAuthorization(authorizationRequestId, "lab-safety-lock-before-click", attemptIdForAuthorization);
       emit("AUTO_ANSWER_BLOCKED", {
         attemptId: attemptIdForAuthorization, modality: modality,
         blockedReasons: ["LAB_SAFETY_LOCK_CHANGED_BEFORE_CLICK"]
@@ -1129,6 +1247,7 @@
     clearAuthorizationRetry(attemptIdForAuthorization);
     emit("AUTO_ANSWER_ELIGIBLE", {
       attemptId: attemptIdForAuthorization,
+      ...rpc, rpcPostValidateMs:performance.now()-rpcEnd,
       modality: modality, decision: "click-connect",
       buttonLabel: safe(button.getAttribute("aria-label") || button.textContent).slice(0, 120),
       authorizationLatencyMs: authorizationLatencyMs,
@@ -1154,13 +1273,16 @@
       };
       clickedAttempts.add(attemptIdForAuthorization);
       if (clickedAttempts.size > 512) clickedAttempts.delete(clickedAttempts.values().next().value);
+      var clickInvokeMonoMs=performance.now();
       button.click();
+      var clickReturnMonoMs=performance.now(),dispatchProof=window[ANSWER_LEASE_MARKER]&&window[ANSWER_LEASE_MARKER].obsDispatch;
       integrity.permittedConnectClicks += 1;
       emit("CONNECT_CLICKED", {
         attemptId: attemptIdForAuthorization,
         modality: modality,
         flowId: flowId,
         expectedRoute: "/call/<ID>",
+        ...rpc, clickInvokeMonoMs,clickReturnMonoMs,clickReturned:true,dispatchCaptureSeen:!!(dispatchProof&&dispatchProof.flowId===flowId&&dispatchProof.attemptId===attemptIdForAuthorization),
         clickLatencyMs: Math.round((performance.now() - started) * 1000) / 1000,
         buttonLabel: safe(button.getAttribute("aria-label") || button.textContent).slice(0, 120),
         buttonDisabledAtClick: !!button.disabled,
@@ -1193,8 +1315,8 @@
       }, "error");
     }
   }
-  function emitAutoAnswerReadiness(reason) {
-    var snapshot = autoAnswerReadiness();
+  function emitAutoAnswerReadiness(reason, availability) {
+    var snapshot = availability === undefined ? autoAnswerReadiness() : readinessFromAvailability(availability);
     emit("AUTO_ANSWER_READINESS", {
       ready: snapshot.ready,
       attemptId: incomingAttemptId || null,
@@ -1222,8 +1344,9 @@
   }
   function detectAvailability() {
     var next = readAvailabilityState();
-    syncPageFavicon();
-    emitAutoAnswerReadiness("availability");
+    // Share only this synchronous observation; never reuse it for the grant or click.
+    try { syncPageFavicon(next); } catch (_) {}
+    emitAutoAnswerReadiness("availability", next);
     if (next !== "unknown" && next !== lastAvailability) {
       lastAvailability = next;
       if (next === "offline") chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_END" }).catch(function () {});
@@ -1486,6 +1609,37 @@
     slowest.sort(function (a, b) { return b.durationMs - a.durationMs; });
     return { newResources: fresh.length, byType: byType, totalDurationMs: Math.round(totalDuration), transferBytes: transferBytes, slowest: slowest.slice(0, 12) };
   }
+  // Passive, bounded point sample on the existing performance heartbeat.
+  // No layout measurement, events, polling, writes, capture or media access.
+  function observationSurfacePoint() {
+    var sample = { schema:"si-surface-point/v1", scope:"UNKNOWN", surfaces:[] };
+    var start = null;
+    try {
+      if (window.top !== window) { sample.scope="OUTSIDE_TOP_FRAME"; return sample; }
+      if (!document.documentElement) { sample.scope="DOCUMENT_NOT_READY"; return sample; }
+      start = performance.now();
+      sample.scope="TOP_DOCUMENT_POINT";
+      if (["visible","hidden","prerender"].indexOf(document.visibilityState)>=0) sample.documentVisibility=document.visibilityState;
+      if (["loading","interactive","complete"].indexOf(document.readyState)>=0) sample.documentReadyState=document.readyState;
+      [["EARNINGS","signal-interpreter-earnings-overlay"],["MIC_REMINDER","signal-interpreter-call-mic-reminder"],["QUICK_WIDGET","signal-interpreter-quick-autoanswer-widget"]].forEach(function (entry) {
+        var row={surface:entry[0],presence:"UNKNOWN"};
+        try {
+          var host=document.getElementById(entry[1]);
+          if (!host) row.presence="ABSENT_AT_SAMPLE";
+          else {
+            row.presence=host.isConnected===true?"CONNECTED_AT_SAMPLE":host.isConnected===false?"DISCONNECTED_AT_SAMPLE":"UNKNOWN";
+            if(typeof host.hidden==="boolean")row.hiddenAttribute=host.hidden;
+            var display=host.style&&host.style.display,visibility=host.style&&host.style.visibility;
+            if(["","none","block","flex","inline","inline-block","grid","inline-flex","contents"].indexOf(display)>=0)row.inlineDisplay=display===""?"UNSPECIFIED":display;
+            if(["","hidden","visible","collapse"].indexOf(visibility)>=0)row.inlineVisibility=visibility===""?"UNSPECIFIED":visibility;
+          }
+        } catch (_) { row={surface:entry[0],presence:"UNKNOWN"}; }
+        sample.surfaces.push(row);
+      });
+    } catch (_) { sample={schema:"si-surface-point/v1",scope:"UNKNOWN",surfaces:[]}; }
+    if(start!==null){try{var elapsed=performance.now()-start;if(Number.isFinite(elapsed)&&elapsed>=0)sample.sampleElapsedMs=Math.round(elapsed*1000)/1000;}catch(_){}}
+    return sample;
+  }
   function performanceSnapshot(reason, associatedCallId) {
     if (!config.observationEnabled || !config.performanceTelemetryEnabled) return;
     var navigation = performance.getEntriesByType("navigation")[0];
@@ -1506,6 +1660,7 @@
     };
     mutationAggregate = { batches: 0, addedNodes: 0, removedNodes: 0, attributes: 0, textChanges: 0 };
     portalStructureSnapshot("heartbeat", false);
+    payload.surfacePoint=observationSurfacePoint();
     emit("PERFORMANCE_HEARTBEAT", payload);
   }
   function startRichTelemetry() {
@@ -1715,7 +1870,7 @@
     }
     var completed = Array.isArray(state.completedCalls) ? state.completedCalls.filter(function (call) { return inPeriod(call.startedAt || call.endedAt); }).length : 0;
     var unfinished = Array.isArray(state.unfinishedCalls) ? state.unfinishedCalls.filter(function (call) { return inPeriod(call.startedAt || call.endedAt); }).length : 0;
-    var missed = Array.isArray(state.missedCallRecords) ? state.missedCallRecords.filter(function (call) { return inPeriod(call.detectedAt || call.classifiedAt); }).length : 0;
+    var missed = Array.isArray(state.missedCallRecords) ? state.missedCallRecords.filter(function (call) { return call.official===true&&typeof call.platformDay==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(call.platformDay)&&inPeriod(call.platformDay+"T12:00:00"); }).length : 0;
     var active = state.callId && state.callStartedAt && inPeriod(state.callStartedAt) ? 1 : 0;
     return { completed: completed, unfinished: unfinished, missed: missed, active: active, total: completed + unfinished + missed + active };
   }
@@ -2185,14 +2340,14 @@
       chrome.storage.local.get(["effectifConfig"], function (stored) {
         var current=Object.assign({},config,stored.effectifConfig||{});
         current.overlayMinimized=current.overlayMinimized!==true;
-        chrome.storage.local.set({effectifConfig:current});
+        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_CONFIG_PATCH", patch: { overlayMinimized: current.overlayMinimized } }).catch(function () {});
       });
     });
     overlayRoot.getElementById("compact").addEventListener("click", function () {
       chrome.storage.local.get(["effectifConfig"], function (stored) {
         var current = Object.assign({}, config, stored.effectifConfig || {});
         current.overlayCompact = !current.overlayCompact;
-        chrome.storage.local.set({ effectifConfig: current });
+        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_CONFIG_PATCH", patch: { overlayCompact: current.overlayCompact } }).catch(function () {});
       });
     });
     overlayRoot.querySelectorAll("[data-period]").forEach(function (button) {
@@ -2214,7 +2369,7 @@
       button.addEventListener("click", function () {
         overlayCurrency = /^(MXN|USD)$/.test(button.getAttribute("data-currency") || "") ? button.getAttribute("data-currency") : "MXN";
         config.earningsDisplayCurrency = overlayCurrency;
-        chrome.storage.local.set({ effectifConfig: config });
+        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_CONFIG_PATCH", patch: { earningsDisplayCurrency: overlayCurrency } }).catch(function () {});
         emit("EARNINGS_OVERLAY_CURRENCY_SELECTED", { currency: overlayCurrency, callId: overlayLifecycleCallId });
         renderOverlay();
       });
@@ -2381,9 +2536,8 @@
         else if (record.type === "characterData") mutationAggregate.textChanges += 1;
       });
       trackRoute("mutation");
+      autoAnswer("mutation");
       detectAvailability();
-      syncPageFavicon();
-      autoAnswer();
       mediaSnapshot("mutation");
       mapScreen("mutation");
       schedulePlatformMirror("mutation");
@@ -2406,9 +2560,8 @@
     emit("OBSERVER_STARTED", { autoAnswerEnabled: config.autoAnswerEnabled });
     emitIntegrity("startup");
     trackRoute("start");
+    autoAnswer("observer-start");
     detectAvailability();
-    syncPageFavicon();
-    autoAnswer();
     mapScreen("start");
     schedulePlatformMirror("start");
     renderOverlay();
@@ -2445,9 +2598,8 @@
     else stopOverlayActivationWatchdog(!earningsOverlayEnabled() ? (config.overlaysGlobalEnabled === false ? "global-overlays-hidden" : "preference-disabled") : "host-mismatch");
     if (isTarget() && (config.autoAnswerEnabled || config.observationEnabled)) start();
     else stop("disabled-or-host-mismatch");
+    autoAnswer("config-apply");
     detectAvailability();
-    syncPageFavicon();
-    autoAnswer();
     renderOverlay();
     syncCallMicrophoneReminder();
     if (!isTarget() || !config.autoAnswerEnabled || currentCallId()) { if (answerWatchdog) { clearTimeout(answerWatchdog); answerWatchdog = null; } }
@@ -2489,6 +2641,13 @@
     }
   });
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+    if (message && message.type === "SIGNAL_PRESENCE_REVOKED" && sender && sender.id === chrome.runtime.id) {
+      revokedAuthorizationRequestId = String(message.requestId || "");
+      if (message.disarmed !== false && Number(message.generation) >= Number(presenceState.generation || 0)) {
+        presenceState = Object.assign({}, presenceState, { armed: false, generation: Number(message.generation), reason: message.reason });
+      }
+      return false;
+    }
      if (message && message.type === "EFFECTIF_SCREENSHOT_PREPARE") {
        if (overlayHost && overlayHost.isConnected) {
          screenshotOverlayPreviousVisibility=overlayHost.style.visibility;
@@ -2575,6 +2734,9 @@
       });
     }
   }, true);
+  runtimeMarker.prewarmProbe = function () {
+    return { observerActive: !!observer && runtimeMarker.active === true, ready: autoAnswerReadiness().ready === true };
+  };
   scheduleReadinessHeartbeat();
   emitAutoAnswerReadiness("initial-route");
   installNavigationObservers();

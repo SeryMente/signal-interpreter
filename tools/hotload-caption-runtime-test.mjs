@@ -1,33 +1,28 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import assert from 'node:assert/strict';
-const background=fs.readFileSync('extension/background.js','utf8');
-const begin=background.indexOf('  async function hotloadExistingCloudTabs(trigger)');
-const end=background.indexOf('  async function recoverAfterRuntimeBoundary',begin);
-function harness(options={}){
- const injected=[],events=[],messages=[];let probes=0;
- const state={callId:'synthetic-call',callStartedAt:new Date().toISOString(),callSourceTabId:7,microphoneMuted:false};
- const chrome={runtime:{getManifest:()=>({version:'0.10.39'})},storage:{local:{get:async()=>({effectifState:state})}},tabs:{query:async()=>[{id:7,url:'https://app.cloudinterpreter.com/call/synthetic-call'}],async sendMessage(id,m){messages.push(m);if(m.type==='SIGNAL_CAPTION_OVERLAY_PROBE'){probes++;return{ok:true,ready:options.delayed?probes>1:true,runtimeVersion:options.stale?'0.10.31':'0.10.39',hostMounted:!options.missing,enabled:!options.disabled,rowCount:0};}return{ok:true};}},scripting:{async executeScript(spec){injected.push(spec);}}};
- const sandbox={chrome,console,Date,Number,Object,Promise,String,Map,setTimeout:fn=>{fn();return 1;},hotloadLastExistingTabScanAt:0,HOTLOAD_EXISTING_TAB_SCAN_MIN_MS:5000,AUTHORIZED_ORIGIN:'https://app.cloudinterpreter.com',isAuthorizedCloudUrl:()=>true,isCloudCallUrl:url=>url.includes('/call/'),normalizeHotloadState:x=>x,normalizeStateShape:x=>x,baseState:()=>({}),ensureMainMicrophoneGuards:async tabId=>({frameCount:1,injectedFrameIds:[],tabId}),record:(action,payload)=>events.push({action,payload})};
- sandbox.runExtensionScript=spec=>sandbox.chrome.scripting.executeScript(spec); sandbox.SignalCaptionLab=sandbox.SignalCaptionLab||{active:()=>false}; vm.createContext(sandbox);vm.runInContext(background.slice(begin,end),sandbox);return{sandbox,injected,events,messages,probes:()=>probes};
+const bg=fs.readFileSync('extension/background.js','utf8');
+function part(start,end){const a=bg.indexOf(start),b=bg.indexOf(end,a+1);assert(a>=0&&b>a,start);return bg.slice(a,b);}
+const auth='https://app.cloudinterpreter.com',profile=auth+'/profile/me',call=auth+'/call/synthetic';
+function harness(o={}){
+ const events=[],actions=[],timers=[];let reads=0,queries=0;
+ const state={hotLoadLease:{},hotLoadUpdate:{availableVersion:'0.10.64'},microphoneMuted:true,...o.state};
+ const clone=x=>structuredClone(x);
+ const chrome={runtime:{getManifest:()=>({version:'0.10.63'}),reload:()=>actions.push('reload')},storage:{local:{get:async()=>{reads++;if(o.readError)throw Error('fixture');return o.missing?{}:{effectifState:clone(o.stateAt?.(reads)||state)}},set:async v=>{actions.push('persist');Object.assign(state,clone(v.effectifState));}}},tabs:{query:async()=>{queries++;if(o.queryError)throw Error('fixture');return o.tabsAt?.(queries)||o.tabs||[{id:7,url:profile}]},get:async()=>({id:7,url:o.liveUrl||profile})}};
+ const sb={chrome,console,Date,Number,Object,Promise,String,Map,URL,hotloadReloadScheduled:false,hotloadLastExistingTabScanAt:0,HOTLOAD_EXISTING_TAB_SCAN_MIN_MS:5000,HOTLOAD_SCHEMA:'signal-hotload/v1',AUTHORIZED_ORIGIN:auth,baseState:()=>({hotLoadLease:{},hotLoadUpdate:{}}),normalizeStateShape:x=>x,cloneStateForStorage:clone,iso:()=>new Date().toISOString(),record:(action,payload)=>events.push({action,payload}),isAuthorizedCloudUrl:u=>String(u).startsWith(auth+'/'),isCloudCallUrl:u=>String(u).startsWith(auth+'/call/'),isQuickWidgetProfileRouteUrl:u=>String(u).startsWith(auth+'/profile/'),isAuthorizedProfileUrl:u=>u===profile,ensureMainMicrophoneGuards:async id=>actions.push(['guard',id]),runExtensionScript:async spec=>actions.push(['inject',spec]),prepareAutoAnswerRuntimeForTab:async()=>actions.push('profile-prepare'),setTimeout:fn=>{timers.push(fn);return timers.length;}};
+ vm.createContext(sb);vm.runInContext(part('  function hasActiveCall(state)','  async function ensureMainMicrophoneGuards')+'\n'+part('  async function hotloadExistingCloudTabs(trigger)','  // A widget is not the answering runtime.')+'\n'+part('  async function recoverAfterRuntimeBoundary(trigger)','\n  function uid()'),sb);return {sb,actions,events,timers,state};
 }
-const h=harness({delayed:true});let result=await h.sandbox.hotloadExistingCloudTabs('runtime-start');assert.equal(result.ok,true);assert.equal(h.probes(),2,'wait for asynchronous storage before considering mounted');
-assert.ok(h.injected.some(s=>JSON.stringify(s.files)===JSON.stringify(['live-caption-core.js','live-caption-overlay.js'])));
-assert.ok(h.events.some(e=>e.action==='HOTLOAD_CAPTION_OVERLAY_REHYDRATED'&&e.payload.runtimeVersion==='0.10.39'));
-assert.ok(h.messages.some(m=>m.type==='EFFECTIF_HOTLOAD_REPLACE'));
-for(const option of [{stale:true},{missing:true}]){const bad=harness(option);result=await bad.sandbox.hotloadExistingCloudTabs('runtime-start');assert.equal(result.ok,false);assert.equal(result.result.errors,1);assert.equal(bad.events.some(e=>e.action==='HOTLOAD_EXISTING_TAB_REHYDRATED'),false,'never report success for old/missing overlay');}
-const disabled=harness({missing:true,disabled:true});assert.equal((await disabled.sandbox.hotloadExistingCloudTabs('runtime-start')).ok,true,'disabled preference must stay disabled');
-assert.equal(h.injected.some(s=>s.func&&/location|reload|navigate/.test(String(s.func))),false,'no navigation of call page');
-assert.ok(background.includes('captureExpected: false, captureStatus: "native-text-only"'));
-console.log('HOTLOAD_CAPTION_RUNTIME_TEST=PASS');
-
-function schedulerHarness(options={}){
- const state={callId:'synthetic-call',callStartedAt:new Date().toISOString(),callSourceTabId:7,hotLoadLease:{},hotLoadUpdate:{}};const log=[];
- const chrome={tabs:{get:async()=>({url:options.invalidTab?'https://other.example/':'https://app.cloudinterpreter.com/call/synthetic-call'})},runtime:{getManifest:()=>({version:'0.10.39'}),reload:()=>log.push('reload')},storage:{local:{get:async()=>({effectifState:state}),set:async()=>log.push('persist')}}};
- const sb={chrome,Date,Number,String,Object,Promise,setTimeout:fn=>fn(),hotloadReloadScheduled:false,hasActiveCall:s=>!!s.callId,normalizeHotloadState:x=>x,normalizeStateShape:x=>x,baseState:()=>({hotLoadLease:{},hotLoadUpdate:{}}),cloneStateForStorage:x=>x,isAuthorizedCloudUrl:u=>u.startsWith('https://app.cloudinterpreter.com/'),isCloudCallUrl:u=>u.includes('/call/'),SignalCaptionBridge:{isFresh:()=>!!options.nativeFresh},SignalGroqTranscriber:{ready:async()=>options.ready!==false},HOTLOAD_SCHEMA:'signal-hotload/v1',signalActiveSessionId:null,iso:()=>new Date().toISOString(),record:(action,payload)=>log.push({action,payload})};
- sb.runExtensionScript=spec=>sb.chrome.scripting.executeScript(spec); sb.SignalCaptionLab=sb.SignalCaptionLab||{active:()=>false}; vm.createContext(sb);vm.runInContext(background.slice(background.indexOf('  async function scheduleSafeRuntimeReload'),background.indexOf('  async function coordinateUpdateAvailability')),sb);return{sb,log};
+for(const opts of [{state:{callId:'a',callStartedAt:'2026-01-01'}},{state:{pendingCall:{attemptId:'a'}}},{state:{pendingCallEnd:{callId:'a'}}},{tabs:[{id:7,url:call}]},{missing:true},{readError:true},{queryError:true}]){
+ const h=harness(opts);assert.equal(await h.sb.scheduleSafeRuntimeReload('test'),false);
+ assert.equal(await h.sb.coordinateUpdateAvailability({version:'0.10.64'}),false);
+ assert.equal((await h.sb.hotloadExistingCloudTabs('test')).skipped,'protected-call-context');
+ assert.equal(await h.sb.recoverAfterRuntimeBoundary('test'),false);
+ assert(!h.actions.some(a=>a==='reload'||Array.isArray(a)),JSON.stringify(h.actions));assert.equal(h.timers.length,0);
+ assert.equal(h.state.microphoneMuted,true);
 }
-for(const option of [{nativeFresh:false},{nativeFresh:true,invalidTab:true}]){const blocked=schedulerHarness(option);assert.equal(await blocked.sb.scheduleSafeRuntimeReload('test',true),false);assert.equal(blocked.log.includes('reload'),false);}
-const valid=schedulerHarness({nativeFresh:true});assert.equal(await valid.sb.scheduleSafeRuntimeReload('test',true),true);assert.ok(valid.log.indexOf('persist')<valid.log.indexOf('reload'),'lease persisted before extension-only reload');
-const optIn=schedulerHarness();assert.equal(await optIn.sb.scheduleSafeRuntimeReload('test',false),false);assert.equal(optIn.log.includes('reload'),false);
-console.log('HOTLOAD_ACTIVE_CALL_PREFLIGHT=PASS');
+const routeRace=harness({tabsAt:n=>n===1?[{id:7,url:profile}]:[{id:8,url:call}]});assert.equal((await routeRace.sb.hotloadExistingCloudTabs('test')).skipped,'call-route-present');assert.equal(routeRace.actions.length,0);
+const stateRace=harness({stateAt:n=>n===1?{hotLoadLease:{},hotLoadUpdate:{}}:{callId:'a',callStartedAt:'2026-01-01',hotLoadLease:{},hotLoadUpdate:{}}});assert.equal((await stateRace.sb.hotloadExistingCloudTabs('test')).skipped,'protected-call-context');assert.equal(stateRace.actions.length,0);
+const changed=harness({liveUrl:call});assert.equal((await changed.sb.hotloadExistingCloudTabs('test')).result.injected,0);assert.equal(changed.actions.length,0);
+const safe=harness();assert.equal((await safe.sb.hotloadExistingCloudTabs('test')).result.injected,1);assert.deepEqual(safe.actions.filter(a=>Array.isArray(a)&&a[0]==='inject').map(a=>Array.from(a[1].files)),[['quick-autoanswer-widget.js']]);assert.equal((await safe.sb.hotloadExistingCloudTabs('test')).skipped,'recent-scan');assert.equal(await safe.sb.recoverAfterRuntimeBoundary('test'),true);
+const reload=harness();assert.equal(await reload.sb.scheduleSafeRuntimeReload('safe'),true);assert.equal(reload.actions[0],'persist');assert.equal(reload.actions.includes('reload'),false);reload.timers[0]();assert.equal(reload.actions.at(-1),'reload');
+console.log('HOTLOAD_PROTECTED_CALL_RUNTIME_TEST=PASS');

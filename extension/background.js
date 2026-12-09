@@ -1,6 +1,76 @@
-importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js","caption-lab.js");
+importScripts("presence-guard.js","transcription-disabled.js","dialogue-engine.js","telemetry-db.js","observability-relay.js","observation-sync.js","platform-screenshot.js","auth-bootstrap.js","missed-call-observation.js");
+importScripts("tra-opi/source-context.js","tra-opi/protocol.js","tra-opi/live-broker.js");
+
+  function broadcastQuickWidgetRemoval(reason) {
+    chrome.tabs.query({ url: "https://app.cloudinterpreter.com/profile/*" }).then(function (tabs) {
+      (tabs || []).forEach(function (tab) {
+        if (tab && Number.isInteger(Number(tab.id))) {
+          chrome.tabs.sendMessage(Number(tab.id), {
+            type: "SIGNAL_PROFILE_WIDGET_FORCE_REMOVE",
+            reason: reason || "active-call-detected"
+          }).catch(function () {});
+        }
+      });
+    }).catch(function () {});
+  }
+  chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+    var url = String(changeInfo && changeInfo.url || tab && tab.url || "");
+    if (/^https:\/\/app\.cloudinterpreter\.com\/call\/[^/]+/.test(url)) {
+      broadcastQuickWidgetRemoval("call-route-opened");
+    }
+  });
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== "local" || !changes.effectifState) return;
+    var state = changes.effectifState.newValue || {};
+    var lease = state.hotLoadLease || {};
+    if (String(state.callId || "").trim() || state.callStartedAt || state.pendingCall ||
+        state.pendingCallEnd || lease.phase === "active-call" || String(lease.callId || "").trim()) {
+      broadcastQuickWidgetRemoval("active-call-state");
+    }
+  });
 (function () {
   "use strict";
+  // OPI requires positive source document identity, unlike native-text URL fallback.
+  // No mutation, telemetry, permission prompt, capture or provider grant in these handlers.
+  async function readOpiSourceContext(sender){
+    if(!sender||sender.id!==chrome.runtime.id||sender.frameId!==0||!Number.isSafeInteger(sender.tab?.id))return {ok:false,reasonCode:"source-sender"};
+    if(!globalThis.SignalOpiSource)return {ok:false,reasonCode:"source-unavailable"};
+    const tab=await chrome.tabs.get(sender.tab.id);
+    const stored=await chrome.storage.local.get(["effectifState","signalLabLock"]);
+    return SignalOpiSource.bind({sender,tab,state:stored.effectifState,extensionId:chrome.runtime.id,labLocked:stored.signalLabLock===true||SignalCaptionLab.active()});
+  }
+  async function inspectOpiSourceTopology(sender){
+    const before=await readOpiSourceContext(sender);
+    if(!before.ok)return before;
+    const result=await chrome.scripting.executeScript({target:{tabId:before.tabId,documentIds:[before.documentId]},world:"MAIN",func:SignalOpiSource.probe,args:[before.callId]});
+    const after=await readOpiSourceContext(sender);
+    if(!SignalOpiSource.same(before,after)||result.length!==1||result[0].frameId!==0||result[0].documentId!==before.documentId)
+      return {ok:false,reasonCode:"identity-lost"};
+    const topology=SignalOpiSource.topology(result[0].result);
+    return topology.ok?{ok:true,context:after,topology,captureAuthorized:false,rolesVerified:false}:topology;
+  }
+  // No provider endpoint or secret is provisioned in the current MSI release.
+  // Set only the exact independently attested MSI relay URL when deploying it,
+  // with a matching CSP allowlist. Never reuse the Observability relay.
+  const MSI_OPI_RELAY_ENDPOINT = null;
+  const opiLiveBroker=globalThis.SignalOpiLiveBroker&&typeof globalThis.fetch==="function"?SignalOpiLiveBroker.createOpiLiveBroker({
+    endpoint:MSI_OPI_RELAY_ENDPOINT,readContext:readOpiSourceContext,inspectTopology:inspectOpiSourceTopology
+  }):null;
+  function trustedOpiGrantSender(sender){
+    return sender?.id===chrome.runtime.id&&sender.url===chrome.runtime.getURL(extensionResource("ui/popup.html"));
+  }
+  chrome.runtime.onConnect.addListener(port=>{opiLiveBroker?.attach(port);});
+  chrome.tabs.onRemoved.addListener(tabId=>opiLiveBroker?.closeTab(tabId));
+  chrome.tabs.onUpdated.addListener((tabId,change)=>{
+    if(change.url||change.discarded===true)opiLiveBroker?.closeTab(tabId);
+  });
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area!=="local")return;
+    const a=changes.effectifState?.oldValue,b=changes.effectifState?.newValue;
+    const keys=["callId","callSourceTabId","callStartedAt","pendingCallEnd","microphoneMuted","microphoneOutputMuted","microphoneMuteStatus","microphoneOutputStatus","microphoneOutputSenderCount","microphoneOutputTrackCount"];
+    if(changes.signalLabLock||changes.effectifState&&keys.some(k=>a?.[k]!==b?.[k]))opiLiveBroker?.refreshAll();
+  });
+
 
   function extensionResource(path) { if(path === "manifest.json") return path; var m=chrome.runtime.getManifest(); return m.background && String(m.background.service_worker).indexOf("extension/")===0 ? "extension/"+path : path; }
   function runExtensionScript(spec) { if(spec.files) spec=Object.assign({},spec,{files:spec.files.map(extensionResource)}); return chrome.scripting.executeScript(spec); }
@@ -21,9 +91,9 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     telemetryHeartbeatSeconds: 30,
     soundEnabled: true,
     volume: 0.8,
-    transcriptionAvailable: true,
-    transcriptionEnabled: true,
-    liveCaptionOverlayEnabled: true,
+    transcriptionAvailable: false,
+    transcriptionEnabled: false,
+    liveCaptionOverlayEnabled: false,
     liveCaptionInterpreterEnabled: false,
     liveCaptionBilingualTabEnabled: false,
     instantPreviewEnabled: false,
@@ -34,6 +104,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     billingRule: "pro_rata_by_second_assumed",
     overlayEnabled: true,
     overlaysGlobalEnabled: true,
+  quickAutoAnswerWidgetEnabled: true,
     overlayCompact: true,
     usdMxnRate: null,
     exchangeRateDate: null,
@@ -44,7 +115,8 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   };
   var offscreenCreation = null;
   var captionCaptureBlock = null;
-  var eventQueue = Promise.resolve();
+  var eventQueue = Promise.resolve(), lastCommitTiming=null, eventQueueFailures=0, eventSequenceHighWater=null, lastRingCustodyEvidence=null;
+  var eventQueueDepth=0,eventQueueOldestMono=null;
   var stateQueue = Promise.resolve();
   var cachedConfig = Object.assign({}, DEFAULT_CONFIG);
   var signalGroqQueue = Promise.resolve();
@@ -92,7 +164,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
 
   async function startYoutubeCaptionPreview() {
-    return { ok: false, reasonCode: "native-text-only", error: "Solo se muestra el texto nativo de Chrome; la captura de audio está deshabilitada." };
+    return { ok: false, reasonCode: "transcription-temporarily-disabled", error: "Solo se muestra el texto nativo de Chrome; la captura de audio está deshabilitada." };
   }
 
   async function stopYoutubeCaptionPreview(tabId, reason) {
@@ -287,7 +359,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   async function publishCaptionToOverlay(caption, sourceTabId) {
     if (!caption || !caption.text) return {forwarded:false};
     if (caption.source !== "chrome-live-caption" || caption.native !== true) {
-      record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn", "caption"); return {forwarded:false};
+      record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn", "caption"); return {forwarded:false};
     }
     var stored = await chrome.storage.local.get(["effectifConfig"]);
     var config = Object.assign({}, DEFAULT_CONFIG, stored.effectifConfig || {});
@@ -373,7 +445,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       pageAllowed: pageAllowed,
       history: pageAllowed && !youtubeTarget ? session.rows.slice(-CAPTION_HISTORY_LIMIT) : [],
       nativeStatus: SignalCaptionBridge.getStatus ? SignalCaptionBridge.getStatus() : null,
-      captionMode: "native-text-only"
+      captionMode: "transcription-temporarily-disabled"
     };
   }
   var captionControlQueue = Promise.resolve();
@@ -385,7 +457,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     captionControlQueue = run.catch(function () {}); return run;
   }
   async function setCaptionPreviewForActiveCallInternal(tabEnabled, reason) {
-    if (SignalCaptionLab.active()) return {ok:true,enabled:true,captionMode:"native-text-only",environment:"lab"};
+    if (SignalCaptionLab.active()) return {ok:true,enabled:true,captionMode:"transcription-temporarily-disabled",environment:"lab"};
     // Native text is the only caption source. Never acquire tab audio, decode audio or invoke Groq.
     var stored = await chrome.storage.local.get(["effectifState", "effectifConfig"]);
     var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
@@ -394,12 +466,12 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       if (chrome.offscreen && typeof chrome.offscreen.hasDocument === "function" && await chrome.offscreen.hasDocument()) await chrome.offscreen.closeDocument();
       captionNativeCleanupDone = true;
       record("SIGNAL_CAPTION_NATIVE_ONLY_AUDIO_ISOLATED", { callId: state.callId || null, tabId: state.callSourceTabId || null,
-        captureScope: "native-text-only", tabAudio: false, microphone: false, audioReplay: false, trigger: String(reason || "startup").slice(0,80) }, "info", "caption");
+        captureScope: "transcription-temporarily-disabled", tabAudio: false, microphone: false, audioReplay: false, trigger: String(reason || "startup").slice(0,80) }, "info", "caption");
     }
-    if (!enabled) { SignalCaptionBridge.stop(); return { ok: true, enabled: false, captionMode: "native-text-only" }; }
+    if (!enabled) { SignalCaptionBridge.stop(); return { ok: true, enabled: false, captionMode: "transcription-temporarily-disabled" }; }
     var context = SignalCaptionBridge.getContext();
     if (context.callId !== state.callId || Number(context.tabId) !== Number(state.callSourceTabId)) SignalCaptionBridge.start(state.callSourceTabId, state.callId);
-    return { ok: true, enabled: true, captionMode: "native-text-only", audioCaptured: false, audioReplayed: false };
+    return { ok: true, enabled: true, captionMode: "transcription-temporarily-disabled", audioCaptured: false, audioReplayed: false };
   }
 
   try {
@@ -407,7 +479,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       if (SignalCaptionLab.active()) { SignalCaptionLab.caption(caption); return; }
       publishCaptionToOverlay(caption, sourceTabId).then(function (result) {
         if (!result || !result.forwarded) return;
-        record("SIGNAL_CAPTION_NATIVE_TEXT_FORWARDED", {callId:SignalCaptionBridge.getContext().callId,tabId:sourceTabId,captureScope:"native-text-only",characterCount:String(caption.text || "").length}, "info", "caption");
+        record("SIGNAL_CAPTION_NATIVE_TEXT_FORWARDED", {callId:SignalCaptionBridge.getContext().callId,tabId:sourceTabId,captureScope:"transcription-temporarily-disabled",characterCount:String(caption.text || "").length}, "info", "caption");
       }).catch(function (error) {
         record("SIGNAL_CAPTION_OVERLAY_PUBLISH_ERROR", { errorType: String(error && error.name || "Error").slice(0, 80) }, "warn", "caption");
       });
@@ -459,6 +531,48 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   function hasActiveCall(state) {
     return !!(state && state.callId && state.callStartedAt);
   }
+  function hasPendingCallContext(state) {
+    var pending = state && state.pendingCall;
+    return !!(pending && (!pending.closedAt || pending.clickedAt));
+  }
+  function hasProtectedCallContext(state) {
+    return hasActiveCall(state) || hasPendingCallContext(state) ||
+      !!(state && state.pendingCallEnd && state.pendingCallEnd.callId);
+  }
+  async function readHotloadSafetySnapshot(trigger) {
+    try {
+      var stored = await chrome.storage.local.get(["effectifState"]);
+      if (!stored || !stored.effectifState) {
+        record("HOTLOAD_CALL_STATE_UNVERIFIED", {
+          trigger: trigger || "unknown", reasonCode: "effectif-state-missing"
+        }, "warn", "runtime");
+        return null;
+      }
+      var tabs = await chrome.tabs.query({ url: [AUTHORIZED_ORIGIN + "/*"] });
+      if (!Array.isArray(tabs)) throw new Error("cloud-tabs-query-invalid");
+      return {
+        state: normalizeHotloadState(normalizeStateShape(
+          Object.assign(baseState(), stored.effectifState)
+        )),
+        callRoutePresent: tabs.some(function (tab) {
+          return !!(tab && isAuthorizedCloudUrl(tab.url) && isCloudCallUrl(tab.url));
+        })
+      };
+    } catch (error) {
+      record("HOTLOAD_CALL_STATE_UNVERIFIED", {
+        trigger: trigger || "unknown", error: String(error)
+      }, "warn", "runtime");
+      return null;
+    }
+  }
+  function hotloadSnapshotBlocked(snapshot) {
+    return !snapshot || hasProtectedCallContext(snapshot.state) || snapshot.callRoutePresent === true;
+  }
+  function protectedCallReference(state) {
+    return state && (state.callId ||
+      state.pendingCallEnd && state.pendingCallEnd.callId ||
+      state.pendingCall && (state.pendingCall.attemptId || state.pendingCall.id)) || null;
+  }
   function enqueueEarningsSync(operation, task) {
     var run = earningsSyncQueue.then(task, task);
     earningsSyncQueue = run.catch(function (error) {
@@ -476,55 +590,41 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     }
     return state;
   }
-  async function scheduleSafeRuntimeReload(trigger, allowActiveCall) {
+  async function scheduleSafeRuntimeReload(trigger) {
     if (hotloadReloadScheduled) return false;
-    var stored = await chrome.storage.local.get(["effectifState"]);
-    var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    var activeCall = hasActiveCall(state);
-    if (activeCall && allowActiveCall !== true) {
-      record("HOTLOAD_RELOAD_BLOCKED_ACTIVE_CALL", {
-        trigger: trigger || "unknown", callId: state.callId, policy: "explicit-active-call-opt-in-required"
+    var snapshot = await readHotloadSafetySnapshot(trigger);
+    if (!snapshot) return false;
+    var state = snapshot.state;
+    if (hotloadSnapshotBlocked(snapshot)) {
+      var deferredCallId = protectedCallReference(state);
+      if (state.hotLoadUpdate && state.hotLoadUpdate.availableVersion) {
+        state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, {
+          phase: "deferred-protected-call", deferredForCallId: deferredCallId
+        });
+        await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
+      }
+      record("HOTLOAD_RELOAD_BLOCKED_PROTECTED_CALL_CONTEXT", {
+        trigger: trigger || "unknown", callId: deferredCallId,
+        activeCall: hasActiveCall(state),
+        pendingIncoming: hasPendingCallContext(state),
+        pendingCallEnd: !!(state.pendingCallEnd && state.pendingCallEnd.callId),
+        callRoutePresent: snapshot.callRoutePresent === true,
+        policy: "no-runtime-reload-no-page-injection-until-confirmed-safe-boundary"
       }, "warn", "runtime");
       return false;
     }
-    if (activeCall) {
-      var reloadTab = await chrome.tabs.get(Number(state.callSourceTabId)).catch(function () { return null; });
-      var blockReason = !reloadTab || !isAuthorizedCloudUrl(reloadTab.url) || !isCloudCallUrl(reloadTab.url) ? "active-call-tab-not-verified" : null;
-      if (!blockReason && !SignalCaptionBridge.isFresh(4500)) blockReason = "caption-recovery-source-not-ready";
-      if (blockReason) {
-        state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, { phase: "blocked-active-call", reasonCode: blockReason, deferredForCallId: state.callId });
-        await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
-        record("HOTLOAD_RELOAD_BLOCKED_ACTIVE_CALL", { callId: state.callId, trigger: trigger, reasonCode: blockReason, policy: "preserve-current-call-runtime" }, "warn", "runtime");
-        return false;
-      }
-      var priorLease = state.hotLoadLease || baseState().hotLoadLease;
-      var captureConnected = !!(state.groqCapture && state.groqCapture.status === "connected");
-      state.hotLoadLease = Object.assign({}, priorLease, {
-        schema: HOTLOAD_SCHEMA, phase: "active-call", callId: state.callId,
-        callStartedAt: state.callStartedAt,
-        callSourceTabId: state.callSourceTabId || priorLease.callSourceTabId || null,
-        modality: state.callModality || priorLease.modality || null,
-        transcriptionSessionId: signalActiveSessionId || priorLease.transcriptionSessionId || state.transcriptionTabId || null,
-        captureExpected: captureConnected || !!priorLease.captureExpected || !!state.transcriptionActive,
-        captureStatus: state.groqCapture && state.groqCapture.status || priorLease.captureStatus || "unknown",
-        runtimeVersion: chrome.runtime.getManifest().version, lastHeartbeatAt: iso(), closedAt: null
-      });
-    }
     hotloadReloadScheduled = true;
     state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate || baseState().hotLoadUpdate, {
-      schema: HOTLOAD_SCHEMA, phase: activeCall ? "applying-active-call" : "applying",
+      schema: HOTLOAD_SCHEMA, phase: "applying",
       applyingAt: iso(), applyTrigger: trigger || "safe-boundary",
       deferredForCallId: null, currentVersion: chrome.runtime.getManifest().version
     });
     await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
-    record(activeCall ? "HOTLOAD_UPDATE_APPLYING_ACTIVE_CALL" : "HOTLOAD_UPDATE_APPLYING_SAFE", {
-      trigger: trigger || "safe-boundary", callId: activeCall ? state.callId : null,
-      callSourceTabId: activeCall ? state.callSourceTabId || null : null,
-      captureExpected: activeCall && !!state.hotLoadLease.captureExpected,
-      transcriptionSessionId: activeCall ? state.hotLoadLease.transcriptionSessionId || null : null,
+    record("HOTLOAD_UPDATE_APPLYING_SAFE", {
+      trigger: trigger || "safe-boundary",
       availableVersion: state.hotLoadUpdate.availableVersion || null,
       currentVersion: chrome.runtime.getManifest().version,
-      policy: activeCall ? "persist-call-lease-reload-runtime-rehydrate-call-context" : "safe-boundary"
+      policy: "apply-only-after-call-state-and-call-route-are-clear"
     }, "info", "runtime");
     setTimeout(function () {
       try { chrome.runtime.reload(); } catch (error) {
@@ -536,38 +636,36 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
   async function coordinateUpdateAvailability(details) {
     var availableVersion = String(details && details.version || "");
-    if (!availableVersion) return;
-    try { await reconcilePlatformTelemetry("hotload-update-available"); } catch (_) {}
-    var stored = await chrome.storage.local.get(["effectifState"]);
-    var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    var active = hasActiveCall(state);
+    if (!availableVersion) return false;
+    // Do not reconcile or probe a live call merely because an update is waiting.
+    var snapshot = await readHotloadSafetySnapshot("update-available");
+    if (!snapshot) {
+      record("HOTLOAD_UPDATE_DEFERRED_STATE_UNVERIFIED", {
+        availableVersion: availableVersion,
+        policy: "no-reload-when-call-state-cannot-be-verified"
+      }, "warn", "runtime");
+      return false;
+    }
+    var state = snapshot.state;
+    var protectedContext = hotloadSnapshotBlocked(snapshot);
+    var deferredCallId = protectedContext ? protectedCallReference(state) : null;
     state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, {
       schema: HOTLOAD_SCHEMA, availableVersion: availableVersion, detectedAt: iso(),
-      phase: active ? "applying-active-call" : "ready-safe", deferredForCallId: null,
+      phase: protectedContext ? "deferred-protected-call" : "ready-safe",
+      deferredForCallId: deferredCallId,
       currentVersion: chrome.runtime.getManifest().version
     });
-    if (active) {
-      var lease = state.hotLoadLease || baseState().hotLoadLease;
-      state.hotLoadLease = Object.assign({}, lease, {
-        schema: HOTLOAD_SCHEMA, phase: "active-call", callId: state.callId,
-        callStartedAt: state.callStartedAt,
-        callSourceTabId: state.callSourceTabId || lease.callSourceTabId || null,
-        modality: state.callModality || lease.modality || null,
-        transcriptionSessionId: signalActiveSessionId || lease.transcriptionSessionId || state.transcriptionTabId || null,
-        captureExpected: !!(state.groqCapture && state.groqCapture.status === "connected") || !!lease.captureExpected || !!state.transcriptionActive,
-        captureStatus: state.groqCapture && state.groqCapture.status || lease.captureStatus || "unknown",
-        runtimeVersion: chrome.runtime.getManifest().version, lastHeartbeatAt: iso()
-      });
-    }
     await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
-    record(active ? "HOTLOAD_UPDATE_AVAILABLE_DURING_CALL" : "HOTLOAD_UPDATE_READY_SAFE", {
+    record(protectedContext ? "HOTLOAD_UPDATE_DEFERRED_PROTECTED_CALL_CONTEXT" : "HOTLOAD_UPDATE_READY_SAFE", {
       availableVersion: availableVersion, currentVersion: chrome.runtime.getManifest().version,
-      callId: active ? state.callId : null, callSourceTabId: active ? state.callSourceTabId || null : null,
-      callActive: active, captureExpected: active && !!state.hotLoadLease.captureExpected,
-      policy: active ? "save-call-lease-then-reload-and-rehydrate" : "apply-at-safe-boundary"
-    }, "info", "runtime");
-    if (active) await scheduleSafeRuntimeReload("update-available-active-call", true);
-    else await scheduleSafeRuntimeReload("update-available-no-call");
+      callId: deferredCallId, callActive: hasActiveCall(state),
+      pendingIncoming: hasPendingCallContext(state),
+      pendingCallEnd: !!(state.pendingCallEnd && state.pendingCallEnd.callId),
+      callRoutePresent: snapshot.callRoutePresent === true,
+      policy: protectedContext ? "preserve-current-call-and-wait-for-safe-boundary" : "apply-at-safe-boundary"
+    }, protectedContext ? "warn" : "info", "runtime");
+    if (protectedContext) return false;
+    return scheduleSafeRuntimeReload("update-available-no-call");
   }
   async function ensureMainMicrophoneGuards(tabId) {
     var targetTabId = Number(tabId);
@@ -801,6 +899,16 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   var hotloadLastExistingWebTabScanAt = 0;
 
   async function hotloadExistingWebTabs(trigger) {
+    var snapshot = await readHotloadSafetySnapshot(trigger || "web-hotload");
+    if (hotloadSnapshotBlocked(snapshot)) {
+      record("HOTLOAD_EXISTING_WEB_TABS_DEFERRED", {
+        trigger: trigger || "runtime-start",
+        callId: snapshot ? protectedCallReference(snapshot.state) : null,
+        callRoutePresent: !!(snapshot && snapshot.callRoutePresent),
+        reasonCode: snapshot ? "protected-call-context" : "call-state-unverified"
+      }, "warn", "runtime");
+      return { ok: true, skipped: "protected-call-context" };
+    }
     var now = Date.now();
     if (now - hotloadLastExistingWebTabScanAt < 5000) {
       record("HOTLOAD_EXISTING_WEB_TABS_SCAN_DEDUPED", { trigger: trigger || "runtime-start" }, "info", "runtime");
@@ -819,6 +927,17 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       var tab = tabs[i];
       var tabId = Number(tab && tab.id);
       if (!Number.isFinite(tabId)) continue;
+      var freshSnapshot = await readHotloadSafetySnapshot("web-hotload-tab");
+      if (hotloadSnapshotBlocked(freshSnapshot)) {
+        record("HOTLOAD_EXISTING_WEB_TABS_DEFERRED", {
+          trigger: trigger || "runtime-start", tabId: tabId,
+          reasonCode: freshSnapshot ? "protected-call-context" : "call-state-unverified"
+        }, "warn", "runtime");
+        return { ok: true, skipped: "protected-call-context" };
+      }
+      var liveTab = await chrome.tabs.get(tabId).catch(function () { return null; });
+      if (!liveTab || !/^https?:\/\//i.test(String(liveTab.url || "")) ||
+          (isAuthorizedCloudUrl(liveTab.url) && isCloudCallUrl(liveTab.url))) continue;
       try {
         await runExtensionScript({
           target: { tabId: tabId, allFrames: true },
@@ -832,7 +951,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         record("HOTLOAD_EXISTING_WEB_TAB_GESTURE_ERROR", {
           trigger: trigger || "runtime-start",
           tabId: tabId,
-          url: tab && tab.url ? safePlatformUrl(tab.url) : null,
+          url: liveTab.url ? safePlatformUrl(liveTab.url) : null,
           error: String(error)
         }, "warn", "microphone");
       }
@@ -840,8 +959,25 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     record("HOTLOAD_EXISTING_WEB_TABS_SCAN_COMPLETED", Object.assign({ trigger: trigger || "runtime-start" }, result), result.errors ? "warn" : "info", "runtime");
     return { ok: result.errors === 0, result: result };
   }
-
+  function isQuickWidgetProfileRouteUrl(raw) {
+    try {
+      var parsed = new URL(String(raw || ""));
+      return parsed.origin === AUTHORIZED_ORIGIN &&
+        /^\/profile(?:\/[^/]+)?(?:\/(?:appointments|statistics))?$/.test(parsed.pathname);
+    } catch (_) { return false; }
+  }
   async function hotloadExistingCloudTabs(trigger) {
+    var snapshot = await readHotloadSafetySnapshot(trigger || "cloud-hotload");
+    if (hotloadSnapshotBlocked(snapshot)) {
+      record("HOTLOAD_EXISTING_CLOUD_TABS_DEFERRED", {
+        trigger: trigger || "runtime-start",
+        callId: snapshot ? protectedCallReference(snapshot.state) : null,
+        callRoutePresent: !!(snapshot && snapshot.callRoutePresent),
+        reasonCode: snapshot ? "protected-call-context" : "call-state-unverified",
+        policy: "no-call-page-injection-no-microphone-command"
+      }, "warn", "runtime");
+      return { ok: true, skipped: "protected-call-context" };
+    }
     var now = Date.now();
     if (now - hotloadLastExistingTabScanAt < HOTLOAD_EXISTING_TAB_SCAN_MIN_MS) {
       record("HOTLOAD_EXISTING_TABS_SCAN_DEDUPED", { trigger: trigger || "runtime-start", ageMs: now - hotloadLastExistingTabScanAt }, "info", "runtime");
@@ -855,139 +991,194 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       record("HOTLOAD_EXISTING_TABS_QUERY_ERROR", { trigger: trigger || "runtime-start", error: String(error) }, "error", "runtime");
       return { ok: false, error: String(error) };
     }
-    var hotloadState = null;
-    var hotloadStateReady = false;
-    try {
-      var hotloadStored = await chrome.storage.local.get(["effectifState"]);
-      hotloadState = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), hotloadStored.effectifState || {})));
-      hotloadStateReady = true;
-    } catch (stateError) {
-      record("HOTLOAD_EXISTING_TAB_STATE_READ_ERROR", {
-        trigger: trigger || "runtime-start", error: String(stateError)
-      }, "error", "runtime");
+    if (tabs.some(function (tab) { return !!(tab && isCloudCallUrl(tab.url)); })) {
+      record("HOTLOAD_EXISTING_CLOUD_TABS_DEFERRED", {
+        trigger: trigger || "runtime-start", reasonCode: "call-route-present",
+        policy: "no-page-injection-while-any-cloud-call-route-is-open"
+      }, "warn", "runtime");
+      return { ok: true, skipped: "call-route-present" };
     }
     var result = { scanned: tabs.length, eligible: 0, injected: 0, errors: 0 };
     for (var i = 0; i < tabs.length; i += 1) {
       var tab = tabs[i];
       var tabId = Number(tab && tab.id);
-      if (!Number.isFinite(tabId) || !isAuthorizedCloudUrl(tab.url)) continue;
+      if (!Number.isFinite(tabId) || !isAuthorizedCloudUrl(tab.url) ||
+          !isQuickWidgetProfileRouteUrl(tab.url)) continue;
       result.eligible += 1;
-      var success = false;
-      var lastError = null;
-      for (var attempt = 1; attempt <= 3 && !success; attempt += 1) {
-        try {
-          try {
-            await chrome.tabs.sendMessage(tabId, { type: "EFFECTIF_HOTLOAD_REPLACE", reason: trigger || "runtime-start" });
-          } catch (_) {}
-          await runExtensionScript({
-            target: { tabId: tabId },
-            world: "ISOLATED",
-            func: function () {
-              try { window.__SIGNAL_INTERPRETER_CLOUD_RUNTIME__ = null; } catch (_) {}
-            }
-          });
-          await ensureMainMicrophoneGuards(tabId);
-          await runExtensionScript({ target: { tabId: tabId }, files: ["content.js"], world: "ISOLATED", injectImmediately: true });
-          await runExtensionScript({ target: { tabId: tabId }, files: ["live-caption-core.js", "live-caption-overlay.js"], world: "ISOLATED", injectImmediately: true });
-          var captionProbe = null;
-          for (var probeAttempt = 0; probeAttempt < 4; probeAttempt += 1) {
-            captionProbe = await chrome.tabs.sendMessage(tabId, { type: "SIGNAL_CAPTION_OVERLAY_PROBE" }).catch(function () { return null; });
-            if (captionProbe && captionProbe.ready === true) break;
-            if (probeAttempt < 3) await new Promise(function (resolve) { setTimeout(resolve, 150); });
-          }
-          if (!captionProbe || captionProbe.ready !== true || captionProbe.ok !== true || captionProbe.runtimeVersion !== chrome.runtime.getManifest().version ||
-              (isCloudCallUrl(tab.url) && captionProbe.enabled !== false && captionProbe.hostMounted !== true)) {
-            throw new Error("caption-overlay-hotload-probe-failed");
-          }
-          record("HOTLOAD_CAPTION_OVERLAY_REHYDRATED", {
-            callId: hotloadState && hotloadState.callId || null, tabId: tabId,
-            runtimeVersion: captionProbe.runtimeVersion, hostMounted: !!captionProbe.hostMounted,
-            enabled: captionProbe.enabled !== false, contextReady: !!captionProbe.contextReady,
-            rowCount: Number(captionProbe.rowCount || 0), policy: "extension-reinject-only-no-page-navigation"
-          }, "info", "caption");
-          if (hotloadStateReady && isCloudCallUrl(tab.url)) {
-            var activeCallTab=!!(hotloadState&&hotloadState.callId&&hotloadState.callStartedAt)&&isCloudCallUrl(tab.url)&&Number(hotloadState.callSourceTabId)===tabId;
-            var hotloadMuted=!activeCallTab||hotloadState.microphoneMuted===true;
-            try {
-              var muteSync=await chrome.tabs.sendMessage(tabId,{type:"SIGNAL_MAIN_MICROPHONE_SET",muted:hotloadMuted,source:"hotload-lifecycle-sync"});
-              record(muteSync&&muteSync.verified===true?"HOTLOAD_MICROPHONE_OUTPUT_STATE_VERIFIED":"HOTLOAD_MICROPHONE_OUTPUT_VERIFY_ERROR",{
-                tabId:tabId,callId:activeCallTab?hotloadState.callId||null:null,muted:hotloadMuted,activeCallTab:activeCallTab,
-                trackCount:Number(muteSync&&muteSync.trackCount||0),senderCount:Number(muteSync&&muteSync.senderCount||0),error:muteSync&&muteSync.error||null
-              },muteSync&&muteSync.verified===true?"info":"error","microphone");
-            } catch(muteError) { record("HOTLOAD_MICROPHONE_OUTPUT_VERIFY_ERROR",{tabId:tabId,muted:hotloadMuted,error:String(muteError)},"error","runtime"); }
-          }
-          success = true;
-          result.injected += 1;
-          record("HOTLOAD_EXISTING_TAB_REHYDRATED", {
-            trigger: trigger || "runtime-start", tabId: tabId, attempt: attempt,
-            isCall: isCloudCallUrl(tab.url), route: isCloudCallUrl(tab.url) ? "/call/<ID>" : "/other"
-          }, "info", "runtime");
-        } catch (error) {
-          lastError = String(error);
-          if (attempt < 3) await new Promise(function (resolve) { setTimeout(resolve, 250); });
-        }
-      }
-      if (!success) {
-        result.errors += 1;
-        record("HOTLOAD_EXISTING_TAB_REHYDRATE_ERROR", {
+      var freshSnapshot = await readHotloadSafetySnapshot("profile-widget-hotload-tab");
+      if (hotloadSnapshotBlocked(freshSnapshot)) {
+        record("HOTLOAD_EXISTING_CLOUD_TABS_DEFERRED", {
           trigger: trigger || "runtime-start", tabId: tabId,
-          isCall: isCloudCallUrl(tab.url), error: lastError
+          reasonCode: freshSnapshot ? "protected-call-context" : "call-state-unverified"
+        }, "warn", "runtime");
+        return { ok: true, skipped: "protected-call-context" };
+      }
+      var liveTab = await chrome.tabs.get(tabId).catch(function () { return null; });
+      if (!liveTab || !isAuthorizedCloudUrl(liveTab.url) ||
+          !isQuickWidgetProfileRouteUrl(liveTab.url) || isCloudCallUrl(liveTab.url)) continue;
+      try {
+        await ensureMainMicrophoneGuards(tabId);
+        await runExtensionScript({
+          target: { tabId: tabId },
+          world: "ISOLATED",
+          files: ["quick-autoanswer-widget.js"],
+          injectImmediately: true
+        });
+        result.injected += 1;
+        if (isAuthorizedProfileUrl(liveTab.url)) prepareAutoAnswerRuntimeForTab(tabId,"profile-hotload").catch(function(){});
+        record("HOTLOAD_PROFILE_AUTOANSWER_WIDGET_REHYDRATED", {
+          trigger: trigger || "runtime-start", tabId: tabId,
+          route: new URL(liveTab.url).pathname.replace(/^\/profile\/[^/]+/, "/profile/<ID>"),
+          policy: "profile-only-no-call-page-no-microphone-command"
+        }, "info", "runtime");
+      } catch (error) {
+        result.errors += 1;
+        record("HOTLOAD_PROFILE_AUTOANSWER_WIDGET_ERROR", {
+          trigger: trigger || "runtime-start", tabId: tabId, error: String(error)
         }, "error", "runtime");
       }
     }
     record("HOTLOAD_EXISTING_TABS_SCAN_COMPLETED", Object.assign({ trigger: trigger || "runtime-start" }, result), result.errors ? "warn" : "info", "runtime");
     return { ok: result.errors === 0, result: result };
   }
-  async function recoverAfterRuntimeBoundary(trigger) {
-    if (Date.now() - hotloadLastRecoveryAt < 5000) {
-      record("HOTLOAD_RUNTIME_BOUNDARY_RECOVERY_DEDUPED", { trigger: trigger || "runtime-boundary" }, "info", "runtime");
-      return;
-    }
-    hotloadLastRecoveryAt = Date.now();
-    var stored = await chrome.storage.local.get(["effectifState"]);
-    var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    if (!hasActiveCall(state)) return;
-    var callTabId = Number(state.callSourceTabId || state.hotLoadLease && state.hotLoadLease.callSourceTabId);
-    var validCallTab = false;
-    record("HOTLOAD_RUNTIME_BOUNDARY_RECOVERY_STARTED", {
-      trigger: trigger || "runtime-boundary", callId: state.callId, callSourceTabId: callTabId || null,
-      captureExpected: !!(state.hotLoadLease && state.hotLoadLease.captureExpected),
-      sessionId: state.hotLoadLease && state.hotLoadLease.transcriptionSessionId || null,
-      runtimeVersion: chrome.runtime.getManifest().version
-    }, "warn", "runtime");
-    if (Number.isFinite(callTabId)) {
-      try {
-        var tab = await chrome.tabs.get(callTabId);
-        if (tab && isAuthorizedCloudUrl(tab.url) && isCloudCallUrl(tab.url)) {
-          validCallTab = true;
-          await runExtensionScript({ target: { tabId: callTabId }, files: ["mic-guard-main.js"], world: "MAIN", injectImmediately: true });
-          await runExtensionScript({ target: { tabId: callTabId }, files: ["content.js"], world: "ISOLATED", injectImmediately: true });
-          record("HOTLOAD_CONTENT_RUNTIME_REHYDRATED", { callId: state.callId, tabId: callTabId }, "info", "runtime");
-        }
-      } catch (error) {
-        record("HOTLOAD_CONTENT_RUNTIME_REHYDRATE_ERROR", { callId: state.callId, tabId: callTabId || null, error: String(error) }, "error", "runtime");
-      }
-    }
-    if (validCallTab && cachedConfig.liveCaptionOverlayEnabled !== false) {
-      var nativeReconnectRequested = false;
-      try { nativeReconnectRequested = SignalCaptionBridge.start(callTabId, state.callId); } catch (_) {}
-      record("SIGNAL_CAPTION_NATIVE_RECOVERY_REQUESTED", {
-        callId: state.callId, tabId: callTabId, requested: !!nativeReconnectRequested,
-        trigger: String(trigger || "runtime-boundary").slice(0, 80)
-      }, nativeReconnectRequested ? "info" : "warn", "caption");
-      setCaptionPreviewForActiveCall(!SignalCaptionBridge.isFresh(4500), "runtime-boundary-recovery")
-        .catch(function () {});
-    } else if (cachedConfig.liveCaptionOverlayEnabled === false) {
-      try { SignalCaptionBridge.stop(); } catch (_) {}
-      setCaptionPreviewForActiveCall(false, "runtime-boundary-disabled").catch(function () {});
-    }
-    state.hotLoadLease = Object.assign({}, state.hotLoadLease || {}, { captureExpected: false, captureStatus: "native-text-only" });
-    state.groqCapture = Object.assign({}, state.groqCapture || {}, { status: "disabled", tabAudio: false, microphone: false, captureScope: "native-text-only" });
-    state.transcriptionActive = false;
-    state.transcriptionStatus = {phase:"idle",connected:false,engine:"chrome-live-caption"};
-    await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
+  // A widget is not the answering runtime. Verify and prepare only the exact profile.
+  // This work never waits on the call-acceptance path and never arms or clicks.
+  var autoAnswerPreparationFlights = new Map();
+  var preparationMetaByTab=new Map();
+  var autoAnswerPreparationScan = null;
+  function preparedProfileTab(tab) {
+    return !!(tab && Number.isInteger(tab.id) && isAuthorizedProfileUrl(tab.url) &&
+      (!tab.pendingUrl || isAuthorizedProfileUrl(tab.pendingUrl)) &&
+      tab.status !== "loading" && tab.discarded !== true && tab.frozen !== true);
   }
-
+  function potentialCallRoute(raw) {
+    try {
+      var url = new URL(String(raw || ""));
+      return url.origin === AUTHORIZED_ORIGIN && /^\/call(?:\/|$)/.test(url.pathname);
+    } catch (_) { return false; }
+  }
+  async function autoAnswerPreparationSnapshot(tabId) {
+    try {
+      var values = await Promise.all([
+        readHotloadSafetySnapshot("autoanswer-prepare"),
+        chrome.storage.local.get(["effectifConfig", "signalLabLock"]),
+        chrome.tabs.query({})
+      ]);
+      var safety = values[0], policy = values[1], tabs = values[2];
+      if (hotloadSnapshotBlocked(safety) || !policy || policy.signalLabLock === true ||
+          !policy.effectifConfig || policy.effectifConfig.autoAnswerEnabled !== true ||
+          !Array.isArray(tabs) || tabs.some(function (t) {
+            return t && (potentialCallRoute(t.url) || potentialCallRoute(t.pendingUrl));
+          })) return null;
+      var tab = tabs.find(function (t) { return t && t.id === tabId; });
+      return preparedProfileTab(tab) ? tab : null;
+    } catch (_) { return null; }
+  }
+  // Executed only in the extension's isolated world. The token pins a subsequent
+  // file injection to this exact document, route, extension and short time window.
+  function probePreparedProfile(origin, profilePath, extensionId, version, nonce) {
+    var url;
+    try { url = new URL(location.href); } catch (_) { return {status:"route-invalid"}; }
+    if (url.origin !== origin || (url.pathname !== profilePath && url.pathname !== profilePath + "/") ||
+        url.username || url.password) return {status:"route-invalid"};
+    var marker = window.__SIGNAL_INTERPRETER_CLOUD_RUNTIME__;
+    if (marker && marker.active === true) {
+      if (marker.extensionId !== extensionId || marker.version !== version) return {status:"incompatible-active"};
+      try {
+        var health = typeof marker.prewarmProbe === "function" ? marker.prewarmProbe() : null;
+        return {status:"present", observerActive:!!(health && health.observerActive), ready:!!(health && health.ready)};
+      } catch (_) { return {status:"present", observerActive:false, ready:false}; }
+    }
+    window.__SIGNAL_INTERPRETER_PROFILE_PREWARM__ = {
+      origin:origin, profilePath:profilePath, extensionId:extensionId, version:version,
+      nonce:nonce, expiresAt:Date.now()+5000
+    };
+    return {status:"missing", nonce:nonce};
+  }
+  function reportPreparation(tabId, trigger, stage, result) {
+    var status=result&&result.status||"unconfirmed";
+    var runtimeState=status==="missing"?"ABSENT":status==="present"?(result.observerActive===true&&result.ready===true?"PREPARED":"ACTIVE_NOT_READY"):"UNVERIFIED";
+    preparationMetaByTab.set(tabId,{runtimeState,at:Date.now()});if(preparationMetaByTab.size>20)preparationMetaByTab.delete(preparationMetaByTab.keys().next().value);
+    record(stage==="probe"?"AUTO_ANSWER_PREPARATION_PROBE":"AUTO_ANSWER_PREPARATION_RESULT",{
+      tabId:tabId,trigger:trigger||"unknown",preparationStage:stage,preparationOutcome:status,runtimeState:runtimeState,
+      preparationObserverActive:status==="present"?result.observerActive===true:null,
+      preparationReady:status==="present"?result.ready===true:null
+    },runtimeState==="PREPARED"?"info":"warn","background");
+  }
+  function prepareAutoAnswerRuntimeForTab(tabId, trigger) {
+    if (!Number.isInteger(tabId) || tabId < 0 || !cachedConfig.autoAnswerEnabled) return Promise.resolve({status:"not-eligible"});
+    if (autoAnswerPreparationFlights.has(tabId)) return autoAnswerPreparationFlights.get(tabId);
+    var flight = (async function () {
+      if (!(await autoAnswerPreparationSnapshot(tabId))) return {status:"protected-or-ineligible"};
+      var nonce = crypto.randomUUID(), version = chrome.runtime.getManifest().version;
+      var args = [AUTHORIZED_ORIGIN, AUTHORIZED_PROFILE_PATH, chrome.runtime.id, version, nonce];
+      var answers = await runExtensionScript({target:{tabId:tabId}, world:"ISOLATED",
+        func:probePreparedProfile, args:args, injectImmediately:true});
+      var probe = Array.isArray(answers) && answers.find(function (row) { return row && row.frameId === 0; });
+      if (!probe || !probe.result) return {status:"probe-unavailable"};
+      reportPreparation(tabId,trigger,"probe",probe.result);
+      if (probe.result.status !== "missing") {
+        if (probe.result.status !== "present" || !probe.result.observerActive) {
+          record("AUTO_ANSWER_PREPARATION_INCOMPLETE",{trigger:trigger||"unknown",tabId:tabId,
+            reasonCode:probe.result.status,observerActive:probe.result.observerActive===true},"warn","background");
+        }
+        return probe.result;
+      }
+      if (probe.result.nonce !== nonce || typeof probe.documentId !== "string" || !probe.documentId ||
+          !(await autoAnswerPreparationSnapshot(tabId))) return {status:"document-or-safety-changed"};
+      // The content entry checks route and token again before touching any DOM or
+      // existing runtime. Chrome rejects injection if this document was replaced.
+      await runExtensionScript({target:{tabId:tabId,documentIds:[probe.documentId]}, world:"ISOLATED",
+        files:["content.js"], injectImmediately:true});
+      // Read-only follow-up. A successful executeScript is not proof of readiness.
+      var confirmations = await runExtensionScript({target:{tabId:tabId,documentIds:[probe.documentId]},world:"ISOLATED",
+        func:function(origin, profilePath, extensionId, version) {
+          try {
+            var u=new URL(location.href),m=window.__SIGNAL_INTERPRETER_CLOUD_RUNTIME__;
+            if(u.origin!==origin || (u.pathname!==profilePath && u.pathname!==profilePath+"/") ||
+                u.username||u.password||!m||m.active!==true||m.extensionId!==extensionId||m.version!==version||
+                typeof m.prewarmProbe!=="function")return {status:"unconfirmed"};
+            var health=m.prewarmProbe();
+            return {status:"present",observerActive:health.observerActive===true,ready:health.ready===true};
+          }catch(_){return {status:"unconfirmed"};}
+        },args:args.slice(0,4),injectImmediately:true});
+      var after=Array.isArray(confirmations)&&confirmations.find(function(row){return row&&row.frameId===0&&row.documentId===probe.documentId;});
+      var result=after&&after.result||{status:"unconfirmed"};
+      return result;
+    })().catch(function () {
+      record("AUTO_ANSWER_PREPARATION_INCOMPLETE",{trigger:trigger||"unknown",tabId:tabId,
+        reasonCode:"preparation-api-error"},"warn","background");
+      return {status:"api-error"};
+    }).then(function(result){reportPreparation(tabId,trigger,"result",result);return result;}).finally(function () { if(autoAnswerPreparationFlights.get(tabId)===flight)autoAnswerPreparationFlights.delete(tabId); });
+    autoAnswerPreparationFlights.set(tabId,flight);
+    return flight;
+  }
+  function scanAutoAnswerPreparation(trigger) {
+    if (!cachedConfig.autoAnswerEnabled) return Promise.resolve();
+    if (autoAnswerPreparationScan) return autoAnswerPreparationScan;
+    var flight=chrome.tabs.query({url:[AUTHORIZED_ORIGIN+"/*"]}).then(function(tabs){
+      if(!Array.isArray(tabs))return;
+      return Promise.all(tabs.filter(preparedProfileTab).map(function(tab){
+        return prepareAutoAnswerRuntimeForTab(tab.id,trigger);
+      }));
+    }).catch(function(){}).finally(function(){if(autoAnswerPreparationScan===flight)autoAnswerPreparationScan=null;});
+    autoAnswerPreparationScan=flight;
+    return flight;
+  }
+  async function recoverAfterRuntimeBoundary(trigger) {
+    var snapshot = await readHotloadSafetySnapshot(trigger || "runtime-boundary");
+    if (!snapshot || hotloadSnapshotBlocked(snapshot)) {
+      record("HOTLOAD_RUNTIME_BOUNDARY_RECOVERY_DEFERRED", {
+        trigger: trigger || "runtime-boundary",
+        callId: snapshot ? protectedCallReference(snapshot.state) : null,
+        callRoutePresent: !!(snapshot && snapshot.callRoutePresent),
+        reasonCode: snapshot ? "protected-call-context" : "call-state-unverified",
+        policy: "preserve-existing-call-page-without-reinjection"
+      }, "warn", "runtime");
+      return false;
+    }
+    return true;
+  }
   function uid() { return crypto.randomUUID(); }
   function iso() { return new Date().toISOString(); }
   function redactString(value) {
@@ -1004,7 +1195,8 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if (!value || typeof value !== "object") return value;
     var output = {};
     Object.keys(value).slice(0, 500).forEach(function (key) {
-      if (/api.?key|authorization|cookie|password|secret|token/i.test(key)) output[key] = "[REDACTED]";
+      if (/^(?:authorizationLatencyMs|authorizationVerificationMs)$/.test(key)&&typeof value[key]==="number"&&Number.isFinite(value[key])&&value[key]>=0) output[key]=value[key];
+      else if (/api.?key|authorization|cookie|password|secret|token/i.test(key)) output[key] = "[REDACTED]";
       else output[key] = scrub(value[key], depth + 1);
     });
     return output;
@@ -1041,7 +1233,10 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
           exchangeRateUpdatedAt: result.updatedAt || iso(), exchangeRateSource: sources[i].name
         });
         var state = Object.assign(baseState(), stored.effectifState || {}, { exchangeRateError: null });
-        await chrome.storage.local.set({ effectifConfig: config, effectifState: state });
+        await SignalPresenceGuard.writePreferences({
+          usdMxnRate: config.usdMxnRate, exchangeRateDate: config.exchangeRateDate,
+          exchangeRateUpdatedAt: config.exchangeRateUpdatedAt, exchangeRateSource: config.exchangeRateSource
+        }, { effectifState: state });
         record("EXCHANGE_RATE_UPDATED", { pair: "USD/MXN", rate: result.rate, rateDate: result.date || null, source: sources[i].name, reason: reason || "scheduled" }, "info", "background");
         return result.rate;
       } catch (error) { failures.push(String(error)); }
@@ -1143,22 +1338,94 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   function inferEventPhase(action){var a=String(action||"");if(/_REQUESTED$|_QUEUED$/.test(a))return"start";if(/_STARTED$|_CONNECTED$|_SENT$/.test(a))return"started";if(/_COMPLETED$|_UPDATED$|_PERSISTED$|_ACCEPTED$/.test(a))return"completed";if(/_ERROR$|_FAILED$/.test(a))return"error";if(/_REJECTED$|_BLOCKED$/.test(a))return"blocked";if(/_TIMEOUT$/.test(a))return"timeout";if(/_ABORTED$/.test(a))return"aborted";return"event"}
   function inferEventOutcome(action,level){var a=String(action||"");if(level==="error"||/_ERROR$|_FAILED$/.test(a))return"error";if(/_REJECTED$|_BLOCKED$/.test(a))return"blocked";if(/_TIMEOUT$/.test(a))return"timeout";if(/_ACCEPTED$|_COMPLETED$|_PERSISTED$|_UPDATED$|_STARTED$|_CONNECTED$/.test(a))return"success";return"observed"}
   function inferEventCategory(action){var a=String(action||"");if(/^SIGNAL_/.test(a)){if(/CAPTION/.test(a))return"LIVE_CAPTION";if(/UIA/.test(a))return"UIA";if(/BRIDGE/.test(a))return"BRIDGE";if(/SESSION/.test(a))return"SESSION";if(/DIALOGUE/.test(a))return"DIALOGUE";if(/AUDIO/.test(a))return"CAPTURE";if(/PERSIST|SEGMENT/.test(a))return"STORAGE";if(/CONSOLE|LIVE_/.test(a))return"UI";return"SIGNAL"}if(/NETWORK|PORTAL|PLATFORM_SURFACE|PLATFORM_URL|PLATFORM_OFFICIAL_SYNC|PLATFORM_MIRROR/.test(a))return"PORTAL";if(/EXCHANGE/.test(a))return"BILLING";if(/TRANSCRIPTION/.test(a))return"TRANSCRIPT";if(/CALL|MISSED/.test(a))return"SESSION";if(/SOUND/.test(a))return"SOUND";return"RUNTIME"}
+  // Ring custody metadata uses the existing storage read/write. It classifies
+  // only events written under this contract; legacy entries are never assumed durable.
+  function readRingCustody(raw,ring){
+    var seqs=ring.map(function(e){return e&&e.sequence}),last=seqs.length?seqs[seqs.length-1]:0,known=new Set(seqs);
+    var ordered=seqs.every(function(n,i){return Number.isSafeInteger(n)&&n>0&&(!i||n>seqs[i-1])});
+    var valid=ordered&&raw&&raw.schema===2&&raw.throughSequence===last&&
+      (raw.trackedFromSequence===null||Number.isSafeInteger(raw.trackedFromSequence)&&raw.trackedFromSequence>0&&raw.trackedFromSequence<=last)&&
+      Array.isArray(raw.ringOnly)&&raw.ringOnly.length<=500&&new Set(raw.ringOnly).size===raw.ringOnly.length&&
+      raw.ringOnly.every(function(n){return Number.isSafeInteger(n)&&known.has(n)&&raw.trackedFromSequence!==null&&n>=raw.trackedFromSequence})&&
+      Number.isSafeInteger(raw.blockedCount)&&raw.blockedCount>=0;
+    return {schema:2,ordered:ordered,trackedFromSequence:valid?raw.trackedFromSequence:null,throughSequence:last,
+      ringOnly:valid?raw.ringOnly.slice():[],blockedCount:valid?raw.blockedCount:0,
+      lastBlockedSequence:valid&&Number.isSafeInteger(raw.lastBlockedSequence)?raw.lastBlockedSequence:null,
+      lastBlockedAt:valid&&typeof raw.lastBlockedAt==="string"?raw.lastBlockedAt:null};
+  }
+  function ringCustodyRecord(custody,state){
+    return {schema:2,trackedFromSequence:custody.trackedFromSequence,throughSequence:custody.throughSequence,
+      ringOnly:custody.ringOnly,blockedCount:custody.blockedCount,lastBlockedSequence:custody.lastBlockedSequence,
+      lastBlockedAt:custody.lastBlockedAt,state:state};
+  }
+  function rememberRingCustody(custody,state,durable){
+    lastRingCustodyEvidence={at:Date.now(),state:state,durable:durable===true,ringOnlyCount:custody.ringOnly.length,blockedCount:custody.blockedCount};
+  }
+  async function prepareRingEviction(custody,ring){
+    if(ring.length<500&&custody.ordered)return;
+    // Never overwrite the only known copy, and never infer remote membership from a cursor.
+    // A legacy/uncertain oldest row must have an exact durable DB copy before eviction.
+    var oldest=ring[0],seq=oldest&&oldest.sequence;
+    try{
+      if(!custody.ordered||ring.length>500||!Number.isSafeInteger(seq)||seq<=0)throw Error("ring-custody-invalid");
+      if(custody.trackedFromSequence===null||seq<custody.trackedFromSequence||custody.ringOnly.includes(seq)){
+        var repaired=await KhoraTelemetryDB.ensureEventCopy(oldest,{knownRingOnly:custody.ringOnly.includes(seq)});
+        if(!repaired||!(repaired.status==="present"||repaired.status==="restored"))throw Error("ring-custody-repair-unverified");
+      }
+      custody.ringOnly=custody.ringOnly.filter(function(n){return n!==seq});
+    }catch(error){
+      custody.blockedCount=Math.min(Number.MAX_SAFE_INTEGER,custody.blockedCount+1);
+      custody.lastBlockedSequence=Number.isSafeInteger(seq)&&seq>0?seq:null;custody.lastBlockedAt=iso();
+      lastCommitTiming=Object.assign({},lastCommitTiming||{},{previousRingSucceeded:false});
+      // On exceptional saturation, keep the old ring and reject the new observation before allocating a sequence.
+      // Failure to persist the degradation record must not be reported as success.
+      try{await chrome.storage.local.set({effectifRingCustodyV1:ringCustodyRecord(custody,"BLOCKED")});rememberRingCustody(custody,"BLOCKED",true);}catch(_){rememberRingCustody(custody,"BLOCKED_VOLATILE",false);}
+      throw Error("ring-custody-eviction-blocked: "+String(error&&error.message||error));
+    }
+  }
   function appendEvent(input, callback) {
+    var receivedEpochMs=Date.now(),receivedMonoMs=performance.now(),workerOriginMs=performance.timeOrigin;
     var capturedInput = JSON.parse(JSON.stringify(input || {}));
+    if(eventQueueDepth++===0)eventQueueOldestMono=receivedMonoMs;
+    if(!capturedInput.timestamp)capturedInput.timestamp=new Date(receivedEpochMs).toISOString();
     eventQueue = eventQueue.then(async function () {
       input = capturedInput;
-      var stored = await chrome.storage.local.get(["effectifEvents", "effectifEventSequence", "effectifTelemetryHealth"]);
-      var sequence = Number(stored.effectifEventSequence || 0) + 1;
+      var queueStartedMonoMs=performance.now();eventQueueOldestMono=receivedMonoMs;
+      var stored = await chrome.storage.local.get(["effectifEvents", "effectifEventSequence", "effectifTelemetryHealth", "effectifRingCustodyV1"]);
+      var storageReadMs=performance.now()-queueStartedMonoMs;
+      var localSequence=Number(stored.effectifEventSequence||0),sequenceRecoveryMs=null,sequenceRecoveredAboveLocal=null;
+      if(!Number.isSafeInteger(localSequence)||localSequence<0)throw Error("event-sequence-invalid");
+      if(eventSequenceHighWater===null){
+        var recoveryStarted=performance.now();
+        // Reconcile once per worker before allocating. If the durable cursor cannot
+        // be read, fail closed rather than overwrite an event committed before a restart.
+        var latest=await KhoraTelemetryDB.getLatest("events");
+        var syncCursor=(await chrome.storage.local.get(["signalObservationSyncState"])).signalObservationSyncState||{};
+        var floors=[localSequence,latest?.sequence??0,syncCursor.ackedSequence??0,syncCursor.pendingDriveBatch?.summary?.lastSequence??0];
+        for(var cached of Array.isArray(stored.effectifEvents)?stored.effectifEvents:[])floors.push(cached?.sequence??0);
+        if(floors.some(function(n){return !Number.isSafeInteger(n)||n<0}))throw Error("event-sequence-recovery-invalid");
+        eventSequenceHighWater=Math.max(...floors);
+        sequenceRecoveredAboveLocal=eventSequenceHighWater-localSequence;
+        sequenceRecoveryMs=performance.now()-recoveryStarted;
+      }
+      var events=Array.isArray(stored.effectifEvents)?stored.effectifEvents:[];
+      var ringCustody=readRingCustody(stored.effectifRingCustodyV1,events);
+      await prepareRingEviction(ringCustody,events);
+      var sequence=Math.max(localSequence,eventSequenceHighWater)+1;
+      if(!Number.isSafeInteger(sequence))throw Error("event-sequence-overflow");
+      eventSequenceHighWater=sequence;
       var event = Object.assign({
         schema: "khora-effectif-event/v4", id: uid(), sequence: sequence,
         timestamp: iso(), level: "info", source: "background",
         extensionVersion: chrome.runtime.getManifest().version, category: inferEventCategory(input && input.action), component: (input && input.source) || "background", phase: inferEventPhase(input && input.action), outcome: inferEventOutcome(input && input.action, input && input.level || "info"), traceId: (input && input.traceId) || uid(), operationId: (input && input.operationId) || null, parentEventId: (input && input.parentEventId) || null, attempt: Number(input && input.attempt) || 1, durationMs: input && input.durationMs != null ? Number(input.durationMs) : null, session: {}, environment: { extensionVersion: chrome.runtime.getManifest().version, userAgent: typeof navigator!=="undefined"?navigator.userAgent:"", platform: typeof navigator!=="undefined"?navigator.platform:"" }, expected: null, observed: null, reasonCode: null, metrics: {}, privacy: { rawTextStored: false, captionTextStored: false, credentialRedaction: "active" }
       }, input || {});
+      event.sequence=sequence;
       delete event.apiKey; delete event.audio; delete event.text;
       if (event.payload) {
         delete event.payload.apiKey; delete event.payload.audio;
         delete event.payload.text; delete event.payload.dialogText;
       }
+      event.context=Object.assign({},event.context||{},{ingestReceivedEpochMs:receivedEpochMs,ingestWorkerOriginMs:workerOriginMs,ingestQueueWaitMs:queueStartedMonoMs-receivedMonoMs,ingestReadMs:storageReadMs,ingestQueueFailures:eventQueueFailures,sequenceRecoveryMs,sequenceRecoveredAboveLocal,...(lastCommitTiming||{})});
       event.ingestedAt = iso();
       event.ingestDelayMs = Math.max(0, Date.parse(event.ingestedAt) - Date.parse(event.timestamp || event.ingestedAt));
       event.payload = scrub(event.payload || {}, 0);
@@ -1167,28 +1434,178 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       try{var ep=event.payload||{};event.session=Object.assign({},event.session||{},ep.sessionId?{sessionId:ep.sessionId}:{} ,ep.sourceOrigin?{sourceOrigin:ep.sourceOrigin}:{} ,ep.sourceTabId!=null?{sourceTabId:ep.sourceTabId}:{} ,ep.sourceWindowId!=null?{sourceWindowId:ep.sourceWindowId}:{});}catch(_){}
       event.url = redactString(event.url || "");
       var health = Object.assign({ dbWrites: 0, dbErrors: 0, lastWriteAt: null }, stored.effectifTelemetryHealth || {});
+      var dbWriteStarted=performance.now(),dbSucceeded=false;
       try {
         await KhoraTelemetryDB.putEvent(event);
+        dbSucceeded=true;
         health.dbWrites += 1;
         health.lastWriteAt = event.timestamp;
       } catch (dbError) {
         health.dbErrors += 1;
         health.lastError = String(dbError);
       }
-      var events = Array.isArray(stored.effectifEvents) ? stored.effectifEvents : [];
+      var dbWriteMs=performance.now()-dbWriteStarted;
       events.push(event);
       if (events.length > 500) events = events.slice(-500);
+      if(ringCustody.trackedFromSequence===null)ringCustody.trackedFromSequence=sequence;
+      ringCustody.throughSequence=sequence;
+      if(!dbSucceeded)ringCustody.ringOnly.push(sequence);
+      var custodyState=events.some(function(e){return e.sequence<ringCustody.trackedFromSequence})?"LEGACY_UNVERIFIED":ringCustody.ringOnly.length?"RING_ONLY":"TRACKED";
+      var ringWriteStarted=performance.now();
+      lastCommitTiming={previousPersistedSequence:sequence,previousDbWriteMs:dbWriteMs,previousDbSucceeded:dbSucceeded,previousRingSucceeded:false};
       await chrome.storage.local.set({
         effectifEvents: events, effectifLastEvent: event, effectifEventSequence: sequence,
-        effectifTelemetryHealth: health
+        effectifTelemetryHealth: health, effectifRingCustodyV1:ringCustodyRecord(ringCustody,custodyState)
       });
+      lastCommitTiming.previousRingWriteMs=performance.now()-ringWriteStarted;lastCommitTiming.previousRingSucceeded=true;
+      rememberRingCustody(ringCustody,custodyState,true);
       log(event.level, event.action || "EVENT", event.payload);
       try{if(typeof SignalObservationSync!=="undefined"&&SignalObservationSync&&SignalObservationSync.noteEvent)SignalObservationSync.noteEvent(event)}catch(_){}
       if (callback) callback(event);
+      try { if(missedCallMonitor)missedCallMonitor.observe(event).catch(function(){}); } catch(_) {}
     }).catch(function (error) {
+      eventQueueFailures++;
+      if(!lastRingCustodyEvidence||!["BLOCKED","BLOCKED_VOLATILE"].includes(lastRingCustodyEvidence.state))lastRingCustodyEvidence={at:Date.now(),state:"UNKNOWN",durable:false,ringOnlyCount:null,blockedCount:null};
       console.error("[SIGNAL-INTERPRETER] EVENT_LOG_ERROR", String(error));
       if (callback) callback(null);
-    });
+    }).finally(function(){eventQueueDepth=Math.max(0,eventQueueDepth-1);if(eventQueueDepth===0)eventQueueOldestMono=null;});
+  }
+  async function mcRecoverySafe(tabs){
+    if(!Array.isArray(tabs)||tabs.some(function(t){return t&&(potentialCallRoute(t.url)||potentialCallRoute(t.pendingUrl));}))return false;
+    try{return !hotloadSnapshotBlocked(await readHotloadSafetySnapshot("mc-observer-recovery"));}catch(_){return false;}
+  }
+  async function recoverPassiveObserver(tabId){
+    var tabs=await chrome.tabs.query({});
+    if(!(await mcRecoverySafe(tabs)))return;
+    var target=tabs.find(function(t){return t&&t.id===tabId;});
+    if(!target||target.discarded===true||target.frozen===true||target.status==="loading")return;
+    var probe=await runExtensionScript({target:{tabId:tabId},world:"ISOLATED",func:function(origin){
+      try{var u=new URL(location.href);if(u.origin!==origin||/^\/call(?:\/|$)/.test(u.pathname)||window.__SI_MC_OBSERVER_V1__)return false;window.__SI_MC_RECOVERY_PERMIT__={origin:u.origin,path:u.pathname,expiresAt:Date.now()+5000};return true;}catch(_){return false;}
+    },args:[AUTHORIZED_ORIGIN]});
+    var row=Array.isArray(probe)&&probe.find(function(x){return x&&x.frameId===0&&x.result===true&&typeof x.documentId==="string"&&x.documentId;});
+    if(!row||!(await mcRecoverySafe(await chrome.tabs.query({}))))return;
+    return runExtensionScript({target:{tabId:tabId,documentIds:[row.documentId]},files:["missed-call-observation.js"],world:"ISOLATED"});
+  }
+  // Passive, bounded topology history. No tabs/windows queries or mutations here.
+  function createCallTopology(chrome,enabled,clock=()=>Date.now(),mono=()=>performance.now(),workerOrigin=performance.timeOrigin){
+    const LIMIT=32,ROW_LIMIT=20,MAP_LIMIT=64,known=new Map(),hints=new Map();let history=[],seq=0,lost=0,snapshotAt=null,rows=[],counts=null,epoch=0,raceCount=0,snapshotRace=false,snapshotThroughSeq=null;
+    const number=x=>Number.isSafeInteger(x)&&x>=0?x:null;
+    function reset(){known.clear();hints.clear();history=[];snapshotAt=null;rows=[];counts=null;snapshotRace=false;snapshotThroughSeq=null;epoch++;}
+    function active(){if(enabled())return true;if(known.size||hints.size||history.length||snapshotAt!==null)reset();return false;}
+    function classify(raw){
+      try{const u=new URL(raw);if(u.origin!=="https://app.cloudinterpreter.com")return null;const p=u.pathname,m=/^\/call\/([^/?#]+)\/?$/i.exec(p);
+      if(/^\/(?:auth|login|signin)(?:\/|$)/i.test(p))return null;
+      return {screen:m?"CALL":/^\/call(?:\/|$)/i.test(p)?"CALL_UNIDENTIFIED":/^\/(?:rating|rate)(?:\/|$)/i.test(p)?"RATING":/\/(?:appointments?|scheduled)(?:\/|$)/i.test(p)?"APPOINTMENTS":/\/(?:statistics|logs)(?:\/|$)/i.test(p)?"STATISTICS":/^\/profile(?:\/|$)/i.test(p)?"PROFILE":"OTHER",callId:m&&m[1].length<=128&&/^[a-zA-Z0-9_-]+$/.test(m[1])?m[1]:null};}catch(_){return null;}
+    }
+    function row(tab,route){return {tabId:number(tab.id),windowId:number(tab.windowId),openerTabId:number(tab.openerTabId)??hints.get(tab.id)?.openerTabId??known.get(tab.id)?.openerTabId??null,screen:route.screen,callId:route.callId,active:tab.active===true,frozen:typeof tab.frozen==="boolean"?tab.frozen:null,discarded:typeof tab.discarded==="boolean"?tab.discarded:null};}
+    function bounded(map,key,value){if(!map.has(key)&&map.size>=MAP_LIMIT){map.delete(map.keys().next().value);lost++;}map.set(key,value);}
+    function push(kind,r,old){
+      const e={topologyEventSeq:++seq,eventEpochMs:clock(),eventMonoMs:mono(),kind,...r,previousScreen:old?.screen??null};
+      if(history.length===LIMIT){history.shift();lost++;}history.push(e);
+    }
+    function remember(tab,kind){
+      if(!active()||number(tab?.id)===null)return;
+      const old=known.get(tab.id),route=classify(tab.url)||(!tab.url?classify(tab.pendingUrl):null);
+      if(!route){if(old&&typeof tab.url==="string"&&tab.url.length){push("LEFT_PORTAL",{...old,screen:"OUTSIDE",callId:null},old);known.delete(tab.id);}else if(old){lost++;seq++;}return;}
+      const next=row(tab,route);
+      if(!old||old.screen!==next.screen||old.callId!==next.callId||old.windowId!==next.windowId||old.openerTabId!==next.openerTabId||old.frozen!==next.frozen||old.discarded!==next.discarded||old.active!==next.active){
+        push(kind==="CREATED"?"CREATED":!old?"FIRST_SEEN":"CHANGED",next,old);
+      }
+      bounded(known,tab.id,next);hints.delete(tab.id);
+    }
+    function created(tab){if(!active()||number(tab?.id)===null)return;
+      if(classify(tab.url)||(!tab.url&&classify(tab.pendingUrl)))remember(tab,"CREATED");
+      else if(known.has(tab.openerTabId)&&(!tab.url||tab.url==="about:blank"))bounded(hints,tab.id,{openerTabId:number(tab.openerTabId)});
+    }
+    function updated(id,change,tab){if(!active())return;if(!change||!["url","status","frozen","discarded","openerTabId"].some(k=>Object.prototype.hasOwnProperty.call(change,k)))return;remember({...tab,id,url:change.url??tab?.url},"CHANGED");}
+    function removed(id){if(!active())return;const old=known.get(id);if(old){push("REMOVED",old,old);known.delete(id);}hints.delete(id);}
+    function moved(id,info){if(!active())return;const old=known.get(id);if(old){const next={...old,windowId:number(info?.newWindowId)};push("MOVED",next,old);bounded(known,id,next);}}
+    function replaced(added,removedId){if(!active())return;const old=known.get(removedId);if(old){push("REPLACED",old,old);known.delete(removedId);}hints.delete(removedId);/* new tab is unknown until native update/snapshot */}
+    const register=(ev,fn)=>{if(ev&&typeof ev.addListener==="function")ev.addListener((...args)=>{try{fn(...args);}catch(_){lost++;seq++;}});};
+    register(chrome.tabs.onCreated,created);register(chrome.tabs.onUpdated,updated);register(chrome.tabs.onRemoved,removed);register(chrome.tabs.onAttached,moved);register(chrome.tabs.onReplaced,replaced);
+    register(chrome.storage?.onChanged,(changes,area)=>{if(area==="local"&&changes.effectifConfig&&changes.effectifConfig.oldValue?.observationEnabled!==changes.effectifConfig.newValue?.observationEnabled)reset();});
+    function beginSnapshot(){return active()?{seq,epoch,startedAt:clock()}:null;}
+    function snapshot(tabs,ticket=beginSnapshot()){
+      if(!active()||!Array.isArray(tabs)||!ticket)return;
+      // Native updates may arrive during an asynchronous tabs.query. Never replace
+      // newer observations with its potentially older point sample.
+      if(ticket.epoch!==epoch||ticket.seq!==seq){raceCount++;snapshotRace=true;snapshotAt=null;rows=[];counts=null;return;}
+      snapshotRace=false;const next=[],seen=new Set(),routes=new Map(),windows=new Set();let callTabs=0,unidentified=0;
+      for(const tab of tabs){const r=classify(tab?.url);if(!r||number(tab.id)===null||seen.has(tab.id))continue;seen.add(tab.id);remember(tab,"SNAPSHOT");const v=row(tab,r);if(v.screen==="CALL"||v.screen==="CALL_UNIDENTIFIED"){callTabs++;if(v.windowId!==null)windows.add(v.windowId);if(v.callId!==null)routes.set(v.callId,(routes.get(v.callId)||0)+1);else unidentified++;}
+        if(next.length<ROW_LIMIT)next.push(v);}
+      // The query is a point sample, not proof of the time or cause of disappearance.
+      for(const [id,old] of known){if(!seen.has(id)){push("ABSENT_AT_SNAPSHOT",old,old);known.delete(id);}}
+      rows=next;counts={topologyTabCount:seen.size,topologyCallTabs:callTabs,topologyCallWindows:windows.size,topologyDistinctRoutes:routes.size,topologyRepeatedRouteTabs:[...routes.values()].reduce((n,v)=>n+Math.max(0,v-1),0),topologyUnidentifiedCallTabs:unidentified,topologyRowOverflow:Math.max(0,seen.size-next.length)};snapshotAt=ticket.startedAt;snapshotThroughSeq=seq;
+    }
+    function sample(){
+      if(!active())return null;const now=clock(),age=snapshotAt!==null&&now>=snapshotAt?now-snapshotAt:null;
+      return {topologySchema:"call-topology-v1",topologyWorkerOriginMs:workerOrigin,topologyEpoch:epoch,topologySnapshotEpochMs:snapshotAt,topologySnapshotAgeMs:age,topologySnapshotState:snapshotRace?"INDETERMINATE_RACE":age===null?"UNKNOWN":seq!==snapshotThroughSeq?"CHANGED_SINCE_SAMPLE":age>35000?"STALE":"FRESH_POINT_SAMPLE",topologySnapshotThroughSeq:snapshotThroughSeq,topologyRaceCount:raceCount,topologyHistoryState:lost?"LOSS_RECORDED":"WORKER_LOCAL_ONLY",topologyEventsLost:lost,topologyThroughSeq:seq,...counts,topologyRows:rows.map(x=>({...x})),topologyEvents:history.map(x=>({...x}))};
+    }
+    function ack(through,atEpoch){if(atEpoch===epoch)history=history.filter(x=>x.topologyEventSeq>through);}
+    return {beginSnapshot,snapshot,sample,ack};
+  }
+  var callTopology=createCallTopology(chrome,()=>cachedConfig.observationEnabled===true);
+  var missedCallMonitor=SignalMissedCallObservation.createMonitor({chrome:chrome,topologyBegin:()=>callTopology.beginSnapshot(),topology:(tabs,ticket)=>callTopology.snapshot(tabs,ticket),append:appendEvent,mutate:mutateState,readWindow:function(start,end){return KhoraTelemetryDB.getIncidentWindow(start,end);},readEvent:function(sequence){return KhoraTelemetryDB.getEventBySequence(sequence);},archive:function(x){return SignalObservabilityRelay.uploadIncident(x);},readiness:function(tabId){return tabReadiness.get(tabId)||{};},callSafe:mcRecoverySafe,installObserver:recoverPassiveObserver});
+  function evaluateCapacity(row, now, version){
+    var rd=row.readiness||{},pf=row.preflight||{},mc=row.coverage||{},prep=row.preparation||{};
+    var age=Number.isFinite(rd.sourceAt)&&now>=rd.sourceAt?now-rd.sourceAt:null;
+    var runtimeFresh=age!==null&&age<=5000&&rd.runtimeVersion===version&&!!rd.documentRef;
+    var coverageAge=Number.isFinite(mc.sourceAt)&&now>=mc.sourceAt?now-mc.sourceAt:null;
+    var sameDocument=!!rd.documentRef&&rd.documentRef===mc.documentRef;
+    var covered=mc.covered===true&&coverageAge!==null&&coverageAge<=8000&&sameDocument;
+    var prepared=runtimeFresh&&rd.ready===true&&pf.preflightValid===true&&rd.presenceGeneration===pf.preflightGeneration;
+    var state="UNKNOWN",why="RUNTIME_OR_CLOCK_UNKNOWN";
+    if(pf.preflightArmed===false){state="UNAVAILABLE";why="INTENTIONALLY_DISARMED";}
+    else if(runtimeFresh&&rd.ready===false){state="UNAVAILABLE";why="LOCAL_GUARD_BLOCKED";}
+    else if(prepared){state="DEMONSTRATED_LOCAL";why="FRESH_LOCAL_PREDICATES";}
+    else if(runtimeFresh&&rd.ready===true){state="DEGRADED";why="PREFLIGHT_NOT_FRESH_OR_GENERATION";}
+    else if(prep.runtimeState==="ABSENT"&&Number.isFinite(prep.at)&&now>=prep.at&&now-prep.at<=5000){state="UNAVAILABLE";why="RUNTIME_ABSENT_AT_PROBE";}
+    return {capabilityState:state,capabilityReason:why,runtimeFresh,readinessAgeMs:age,coverageAgeMs:coverageAge,sameDocument,notificationCoverage:covered?"FRESH_SAMPLE":mc.responsive===true?"INDETERMINATE":"UNKNOWN",transportState:"UNKNOWN",adjudicationState:"NO_OBSERVABLE",documentRef:rd.documentRef||null,probeRoundtripMs:mc.probeRoundtripMs??null,probeHandlerMs:mc.probeHandlerMs??null,probeOutsideHandlerMs:mc.probeOutsideHandlerMs??null,...(mc.probeTiming||{}),...pf};
+  }
+  function resolveMetaScope(probe,topology,readiness,preparation,now){
+    const ids=new Set(), live=new Set((probe.tabs||[]).map(x=>x.tabId).filter(Number.isInteger));
+    const point=new Set((topology?.topologyRows||[]).map(x=>x.tabId).filter(Number.isInteger));
+    const samePoint=topology?.topologySnapshotState==="FRESH_POINT_SAMPLE"&&topology.topologyRowOverflow===0&&probe.eligible===point.size&&probe.eligible===live.size&&topology.topologyTabCount===point.size&&[...point].every(x=>live.has(x))&&Number.isFinite(probe.at)&&now>=probe.at&&now-probe.at<=35000&&Number.isFinite(topology.topologySnapshotEpochMs)&&probe.at>=topology.topologySnapshotEpochMs&&probe.at-topology.topologySnapshotEpochMs<=10000;
+    for(const x of live)ids.add(x);
+    let cachedOutside=0,overflow=false;
+    const cached=new Set();
+    // Bounded work even if a historical cache has grown unexpectedly.
+    for(const source of [readiness,preparation]){let inspected=0;for(const x of source.keys()){if(++inspected>64){overflow=true;break;}if(!Number.isInteger(x)||live.has(x)||cached.has(x))continue;cached.add(x);cachedOutside++;if(!samePoint&&ids.size<20)ids.add(x);}}
+    return {ids,state:samePoint?"COHERENT_POINT_SAMPLE":"INDETERMINATE",cachedOutside,cacheOverflow:overflow,tabOverflow:Math.max(0,Number.isSafeInteger(probe.eligible)?probe.eligible-live.size:0)+(samePoint?0:Math.max(0,live.size+cachedOutside-ids.size))};
+  }
+  var lastMetaSampleAt=0,metaSampleOutstanding=false,metaSuppressed=0;
+  function sampleMeta(){
+    var now=Date.now();if(!cachedConfig.observationEnabled)return;
+    if(metaSampleOutstanding||now>=lastMetaSampleAt&&now-lastMetaSampleAt<15000){metaSuppressed++;return;}
+    lastMetaSampleAt=now;
+    try{
+      var monitor=missedCallMonitor.metaSnapshot(),probe=monitor.probeLastResult||{},topology=callTopology.sample();
+      var scope=resolveMetaScope(probe,topology,tabReadiness,preparationMetaByTab,now),tabIds=scope.ids;
+      var version=chrome.runtime.getManifest().version,rows=[];
+      for(var tabId of Array.from(tabIds).slice(0,20)){
+        var rd=tabReadiness.get(tabId)||{},mc=(probe.tabs||[]).find(function(x){return x.tabId===tabId;})||{},pf=SignalPresenceGuard.preflightMeta(tabId);
+        rows.push({tabId,...evaluateCapacity({readiness:rd,preflight:pf,coverage:mc,preparation:preparationMetaByTab.get(tabId)},now,version)});
+      }
+      var sync=SignalObservationSync.metaSnapshot(),commit=lastCommitTiming||{},pendingAge=eventQueueDepth&&eventQueueOldestMono!==null?Math.max(0,performance.now()-eventQueueOldestMono):null;
+      var payload={metaSchema:"capacity-v1",metaWorkerOriginMs:performance.timeOrigin,metaSampleEpochMs:now,metaSuppressed,
+        metaTabCount:tabIds.size,metaTabOverflow:Math.max(0,tabIds.size-rows.length,scope.tabOverflow),metaRows:rows,metaScopeState:scope.state,metaCachedOutside:scope.cachedOutside,metaCacheOverflow:scope.cacheOverflow,
+        metaProbeBusy:monitor.probeBusy,metaProbeAgeMs:monitor.probeAgeMs,metaProbeCompletionAgeMs:monitor.probeLastCompletionAgeMs,metaProbeSkipped:monitor.probeSkipped,metaProbeFailures:monitor.probeFailures,
+        metaProbeEligible:probe.eligible??null,metaProbeCovered:probe.covered??null,metaProbeResponsive:probe.responsive??null,metaProbeSchedulerLagMs:probe.lagMs??null,
+        metaEventQueueDepth:eventQueueDepth,metaEventQueueOldestMs:pendingAge,metaEventQueueFailures:eventQueueFailures,metaSequenceHighWater:eventSequenceHighWater,
+        metaLastDbWriteMs:commit.previousDbWriteMs??null,metaLastRingWriteMs:commit.previousRingWriteMs??null,metaLastDbSucceeded:commit.previousDbSucceeded??null,metaLastRingSucceeded:commit.previousRingSucceeded??null,
+        ...sync};
+      payload.metaSyncSequenceDistance=Number.isSafeInteger(eventSequenceHighWater)&&Number.isSafeInteger(sync.metaSyncAckSequence)&&eventSequenceHighWater>=sync.metaSyncAckSequence?eventSequenceHighWater-sync.metaSyncAckSequence:null;
+      var ringEvidence=lastRingCustodyEvidence,ringAge=ringEvidence&&Date.now()>=ringEvidence.at?Date.now()-ringEvidence.at:null;
+      payload.metaRingCustodyState=ringAge===null||ringAge>120000?"UNKNOWN":ringEvidence.state;
+      payload.metaRingCustodySampleAgeMs=ringAge;
+      payload.metaRingCustodyDurable=ringAge!==null&&ringAge<=120000&&ringEvidence.durable===true;
+      payload.metaRingOnlyCount=ringAge!==null&&ringAge<=120000?ringEvidence.ringOnlyCount:null;
+      payload.metaRingBlockedCount=ringAge!==null&&ringAge<=120000?ringEvidence.blockedCount:null;
+      payload.metaEvidenceState=monitor.probeBusy&&monitor.probeAgeMs>8000||pendingAge>5000||sync.metaSyncQueueDepth>2||sync.metaSyncActiveAgeMs>120000||commit.previousDbSucceeded===false||commit.previousRingSucceeded===false||sync.metaSyncFailures>0||["BLOCKED","BLOCKED_VOLATILE","RING_ONLY"].includes(payload.metaRingCustodyState)||sync.metaRetentionProofState==="PARTIAL_IDENTITY"||sync.metaRetentionProofState==="DEGRADED"?"DEGRADED":["UNKNOWN","LEGACY_UNVERIFIED"].includes(payload.metaRingCustodyState)||sync.metaRetentionProofState==="UNKNOWN"||scope.state!=="COHERENT_POINT_SAMPLE"||!rows.length||!rows.every(r=>r.notificationCoverage==="FRESH_SAMPLE")||sync.metaSyncAckSequence===null||sync.metaSyncSampleAgeMs===null||sync.metaSyncSampleAgeMs>120000||sync.metaSyncBacklog===null||sync.metaSyncBacklog>200||(sync.metaSyncBacklog===0&&payload.metaSyncSequenceDistance>0)||payload.metaSyncSequenceDistance===null||payload.metaSyncSequenceDistance>200||sync.metaSyncAckAgeMs===null||sync.metaSyncAckAgeMs>120000||commit.previousDbSucceeded!==true||commit.previousRingSucceeded!==true?"UNKNOWN":"DEMONSTRATED_LOCAL";
+      if(topology)Object.assign(payload,topology);
+      metaSampleOutstanding=true;metaSuppressed=0;
+      appendEvent({action:"OBSERVABILITY_CAPACITY_SAMPLE",payload,level:"info",source:"background"},function(event){metaSampleOutstanding=false;if(event&&topology)callTopology.ack(topology.topologyThroughSeq,topology.topologyEpoch);});
+    }catch(_){metaSampleOutstanding=false;metaSuppressed++;}
   }
   function record(action, payload, level, source) {
     appendEvent({ action: action, payload: payload || {}, level: level || "info", source: source || "background" });
@@ -1333,36 +1750,48 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
   async function initialize() {
     var stored = await chrome.storage.local.get(["effectifConfig", "effectifState", "effectifEvents", "effectifTelemetryMigrated"]);
-    var config = Object.assign({}, DEFAULT_CONFIG, stored.effectifConfig || {}, { transcriptionAvailable: true, transcriptionEnabled: true });
+    var config = Object.assign({}, DEFAULT_CONFIG, stored.effectifConfig || {}, { transcriptionAvailable: false, transcriptionEnabled: false });
     cachedConfig = config;
     var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    var activeCall = hasActiveCall(state);
-    var captureConnected = !!(state.groqCapture && state.groqCapture.status === "connected");
-    if (activeCall) {
-      state.hotLoadLease = Object.assign({}, state.hotLoadLease, {
-        schema: HOTLOAD_SCHEMA, phase: "active-call", callId: state.callId,
-        callStartedAt: state.callStartedAt, callSourceTabId: state.callSourceTabId,
-        modality: state.callModality, runtimeVersion: chrome.runtime.getManifest().version,
-        lastHeartbeatAt: iso()
+    var cloudTabs = await chrome.tabs.query({ url: [AUTHORIZED_ORIGIN + "/*"] }).catch(function (error) {
+      record("INITIALIZE_CALL_STATE_VERIFY_ERROR", { error: String(error) }, "warn", "runtime");
+      return null;
+    });
+    var protectedContext = hasProtectedCallContext(state) || !Array.isArray(cloudTabs) ||
+      cloudTabs.some(function (tab) { return !!(tab && isCloudCallUrl(tab.url)); });
+    if (protectedContext) {
+      await SignalPresenceGuard.writePreferences(function (fresh) {
+        return Object.assign({}, DEFAULT_CONFIG, fresh, { transcriptionAvailable: false, transcriptionEnabled: false });
       });
-      state.transcriptionActive = captureConnected;
-      state.transcriptionTabId = captureConnected ? (state.transcriptionTabId || state.hotLoadLease.transcriptionSessionId || null) : state.transcriptionTabId || null;
-      state.transcriptionStatus = captureConnected
-        ? { phase: "connected", connected: true, engine: "groq" }
-        : Object.assign({}, state.transcriptionStatus || {}, { phase: "recovering", connected: false, engine: "groq" });
-    } else {
-      state.transcriptionActive = captureConnected;
-      state.transcriptionTabId = captureConnected ? (state.transcriptionTabId || null) : null;
-      if (!captureConnected) state.transcriptionStatus = { phase: "idle", connected: false, engine: "groq" };
-        if (state.hotLoadLease && state.hotLoadLease.phase === "active-call") state.hotLoadLease.phase = "closed";
+      record("INITIALIZE_STATE_MUTATION_DEFERRED_PROTECTED_CALL", {
+        callId: protectedCallReference(state),
+        callRoutePresent: Array.isArray(cloudTabs) && cloudTabs.some(function (tab) { return !!(tab && isCloudCallUrl(tab.url)); }),
+        policy: "preserve-effectifState-and-existing-call-runtime"
+      }, "warn", "runtime");
+      return;
     }
-    if (state.hotLoadUpdate && state.hotLoadUpdate.availableVersion === chrome.runtime.getManifest().version) {
+    state.groqCapture = Object.assign({}, state.groqCapture || {}, {
+      status: "disabled", tabAudio: false, microphone: false,
+      microphoneMuted: true, captureScope: "transcription-temporarily-disabled"
+    });
+    state.transcriptionActive = false;
+    state.transcriptionTabId = null;
+    state.transcriptionStatus = {
+      phase: "disabled", connected: false, engine: null,
+      reason: "transcription-temporarily-disabled"
+    };
+    if (state.hotLoadLease && state.hotLoadLease.phase === "active-call") {
+      state.hotLoadLease.phase = "closed";
+    }    if (state.hotLoadUpdate && state.hotLoadUpdate.availableVersion === chrome.runtime.getManifest().version) {
       state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, { phase: "steady", availableVersion: null, deferredForCallId: null, applyingAt: null, applyTrigger: null, currentVersion: chrome.runtime.getManifest().version });
     }
-    await chrome.storage.local.set({ effectifConfig: config, effectifState: cloneStateForStorage(state) });
+    await SignalPresenceGuard.writePreferences(function (fresh) {
+      return Object.assign({}, DEFAULT_CONFIG, fresh, { transcriptionAvailable: false, transcriptionEnabled: false });
+    }, { effectifState: cloneStateForStorage(state) });
     try {
       if (!stored.effectifTelemetryMigrated && Array.isArray(stored.effectifEvents) && stored.effectifEvents.length) {
-        await KhoraTelemetryDB.putEvents(stored.effectifEvents);
+        var legacyCopies=await KhoraTelemetryDB.verifyLegacyRingCopies(stored.effectifEvents);
+        if(legacyCopies.missing||legacyCopies.conflicts)throw Error("legacy-ring-disposition-unverified");
         await chrome.storage.local.set({ effectifTelemetryMigrated: true });
       }
       if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();
@@ -1383,7 +1812,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       offscreenCreation=chrome.offscreen.createDocument({
         url:extensionResource("offscreen.html"),
         reasons:["AUDIO_PLAYBACK"],
-        justification:"Reproducir exclusivamente los tonos breves de control de mute; nunca audio de la conversación."
+        justification:"Reproducir tonos de control de mute y un aviso privado local validado; nunca audio de la conversación."
       }).finally(function(){offscreenCreation=null});
     }
     await offscreenCreation;
@@ -1698,15 +2127,25 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         reason: payload.reason || "dialog-removed"
       }, "info", "background");
       chrome.alarms.create("effectif-pending-call", { when: Date.now() + 2500 });
-    }, "incoming-dialog-closed");
+    }, "incoming-dialog-closed").then(function () {
+      return applyPendingHotloadAfterCall("incoming-dialog-closed");
+    }).catch(function (error) {
+      record("HOTLOAD_PENDING_CALL_RELEASE_ERROR", { error: String(error) }, "warn", "runtime");
+    });
   }
   async function applyPendingHotloadAfterCall(trigger) {
-    var stored = await chrome.storage.local.get(["effectifState"]);
-    var state = normalizeHotloadState(normalizeStateShape(Object.assign(baseState(), stored.effectifState || {})));
-    if (hasActiveCall(state)) return false;
-    if (!state.hotLoadUpdate || !state.hotLoadUpdate.availableVersion) return false;
+    var snapshot = await readHotloadSafetySnapshot(trigger || "call-ended");
+    if (!snapshot || hotloadSnapshotBlocked(snapshot)) return false;
+    var state = snapshot.state;
+    if (!state.hotLoadUpdate || !state.hotLoadUpdate.availableVersion) {
+      await hotloadExistingCloudTabs(trigger || "safe-boundary");
+      await hotloadExistingWebTabs(trigger || "safe-boundary");
+      return false;
+    }
     var deferredCallId = state.hotLoadUpdate.deferredForCallId || null;
-    state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, { phase: "ready-safe", deferredForCallId: null });
+    state.hotLoadUpdate = Object.assign({}, state.hotLoadUpdate, {
+      phase: "ready-safe", deferredForCallId: null
+    });
     await chrome.storage.local.set({ effectifState: cloneStateForStorage(state) });
     record("HOTLOAD_UPDATE_RELEASED_AT_SAFE_BOUNDARY", {
       trigger: trigger || "call-ended", availableVersion: state.hotLoadUpdate.availableVersion,
@@ -1720,6 +2159,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       if (!callId || state.callId === callId ||
           (state.completedCalls || []).some(function (call) { return call.callId === callId; })) return;
       state.callId = callId;
+      var pendingDetectedAt=state.pendingCall&&state.pendingCall.detectedAt||null;
       var incomingAttemptId = event.payload && event.payload.attemptId ||
         state.pendingCall && state.pendingCall.attemptId || null;
       var measuredPlatformSeconds = Number(event.payload && event.payload.evidence && event.payload.evidence.platformTimerSeconds);
@@ -1766,7 +2206,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         evidence: event.payload && event.payload.evidence || null
       }, "info", "background");
       if (incomingAttemptId) record("INCOMING_ATTEMPT_ANSWERED", {
-        attemptId: incomingAttemptId, callId: callId, detectedAt: state.pendingCall && state.pendingCall.detectedAt || null,
+        attemptId: incomingAttemptId, callId: callId, detectedAt: pendingDetectedAt,
         answeredAt: event.timestamp, modality: state.callModality,
         routeConfirmation: event.action === "ANSWER_FLOW_ROUTE_CONFIRMED" ? "auto-answer-flow-confirmed" : "call-route-entered"
       }, "info", "background");
@@ -2671,7 +3111,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     await chrome.storage.local.set({effectifState:cloneStateForStorage(state)});
   }
   async function startGroqCapture(sessionId,audioStreamId,sendResponse) {
-    var result = { ok: false, reasonCode: "native-text-only", error: "Esta versión usa solo Live Caption de Chrome. No captura ni reproduce audio de la llamada." };
+    var result = { ok: false, reasonCode: "transcription-temporarily-disabled", error: "Esta versión usa solo Live Caption de Chrome. No captura ni reproduce audio de la llamada." };
     if (sendResponse) sendResponse(result); return result;
   }
   function withMicrophoneTimeout(promise, timeoutMs, fallback) {
@@ -3011,7 +3451,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
 
   async function processGroqCaptionPreviewChunk() {
-    record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn", "caption");
+    record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn", "caption");
   }
 
   function handleGroqCaptionPreviewChunk(message) {
@@ -3035,7 +3475,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     });
   }
   function handleGroqAudioChunk() {
-    recordSignalDiagnostic("SIGNAL_AUDIO_SOURCE_REJECTED", { reasonCode: "native-text-only", captureScope: "native-text-only" }, "warn");
+    recordSignalDiagnostic("SIGNAL_AUDIO_SOURCE_REJECTED", { reasonCode: "transcription-temporarily-disabled", captureScope: "transcription-temporarily-disabled" }, "warn");
   }
   async function activateSignalSession(sessionId,audioStreamId){
     var data=await loadSignalSessions(),session=data.sessions.find(function(s){return s.id===sessionId});if(!session)return{ok:false,error:"Sesión no encontrada"};
@@ -3083,7 +3523,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if (changeInfo.url || changeInfo.status === "loading" || changeInfo.status === "complete") {
       if (changeInfo.url && !isAuthorizedProfileUrl(changeInfo.url)) {
         tabAvailability.delete(Number(tabId));
-        tabReadiness.delete(Number(tabId));
+        tabReadiness.delete(Number(tabId));preparationMetaByTab.delete(Number(tabId));
       }
       if (changeInfo.url || (tab && isAuthorizedCloudUrl(tab.url))) refreshAllActionIndicators().catch(function () {});
       else refreshActionIndicator(tabId, tab && tab.url).catch(function () {});
@@ -3121,6 +3561,27 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   });
 
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+    if(message){
+    if(message.type==="SIGNAL_OPI_PROVIDER_STATUS"||message.type==="SIGNAL_OPI_INSTALL_GRANT"){
+      if(!opiLiveBroker||!trustedOpiGrantSender(sender)){sendResponse({ok:false,reasonCode:"capture-permission"});return false;}
+      sendResponse(message.type==="SIGNAL_OPI_PROVIDER_STATUS"?opiLiveBroker.status(message.tabId):opiLiveBroker.installGrant(message.tabId,message.token));
+      return false;
+    }
+    if (message.type === "SIGNAL_OPI_SOURCE_CONTEXT" || message.type === "SIGNAL_OPI_SOURCE_PROBE") {
+      const work=message.type==="SIGNAL_OPI_SOURCE_CONTEXT"?readOpiSourceContext(sender):inspectOpiSourceTopology(sender);
+      work.then(sendResponse).catch(function(){sendResponse({ok:false,reasonCode:"source-unavailable"});});
+      return true;
+    }
+    }
+
+    if (message && typeof message.type === "string" && /^(SIGNAL_CAPTION_|SIGNAL_YOUTUBE_CAPTION|SIGNAL_LAB_)/.test(message.type)) {
+      sendResponse({ ok: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
+    }
+    if (message && message.target === "offscreen" && /^SIGNAL_GROQ_(AUDIO_CHUNK|CAPTION_PREVIEW_CHUNK)$/.test(message.type || "")) {
+      sendResponse({ ok: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
+    }
     if (message && /^SIGNAL_LAB_/.test(message.type)) {
       if (!SignalCaptionLab.isSender(sender)) { sendResponse({ok:false,reasonCode:"lab-sender-denied"}); return false; }
       SignalCaptionLab.handle(message).then(sendResponse).catch(function(){sendResponse({ok:false,reasonCode:"lab-operation-failed"});}); return true;
@@ -3201,7 +3662,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if(message.type==="SIGNAL_OBSERVATION_SYNC_NOW"){try{SignalObservationSync.flush("manual").then(function(r){sendResponse(r)}).catch(function(e){sendResponse({ok:false,error:String(e)})})}catch(e){sendResponse({ok:false,error:String(e)})}return true;}
     if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_AUDIO_CHUNK") { handleGroqAudioChunk(message); return false; }
     if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTION_PREVIEW_CHUNK") { handleGroqCaptionPreviewChunk(message); return false; }
-    if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTURE_STATUS") { record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", {reasonCode:"native-text-only",captureScope:"native-text-only"}, "warn", "caption"); return false; }
+    if (message.target === "offscreen" && message.type === "SIGNAL_GROQ_CAPTURE_STATUS") { record("SIGNAL_CAPTION_NON_NATIVE_BLOCKED", {reasonCode:"transcription-temporarily-disabled",captureScope:"transcription-temporarily-disabled"}, "warn", "caption"); return false; }
     if (message.type === "OPEN_SIGNAL_LIVE_WINDOW") {
       var liveTabId=message.tabId!=null?message.tabId:(sender&&sender.tab?sender.tab.id:null);
       var liveSourceUrl=message.sourceUrl||(sender&&sender.tab&&sender.tab.url)||"";
@@ -3218,6 +3679,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if (message.type === "UPDATE_SIGNAL_SESSION") { updateSignalSession(message,sendResponse);return true; }
     if (message.type === "DELETE_SIGNAL_SESSION") { deleteSignalSession(message,sendResponse);return true; }
     if (message.type === "ADD_SIGNAL_SESSION_SEGMENT") { addSignalSessionSegment(message,sendResponse);return true; }
+    if (message.type === "SI_MC_REPORT_V1") { missedCallMonitor.receive(message.report,sender).then(sendResponse,function(){sendResponse({ok:false,error:"missed-observation-report-rejected"});});return true; }
     if (message.type === "EFFECTIF_EVENT") {
       var event = Object.assign({
         timestamp: iso(), tabId: sender.tab ? sender.tab.id : null,
@@ -3229,12 +3691,13 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         event.context = Object.assign({}, event.context || {}, {
           sourceTabId: Number(sender.tab.id),
           sourceWindowId: Number(sender.tab.windowId),
+          browserDocumentRef:typeof sender.documentId==="string"&&/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(sender.documentId)?sender.documentId:null,
           observedTabStatus: sender.tab.status || null,
           observedTabActive: !!sender.tab.active,
           observedTabUrl: String(sender.tab.url || "").replace(/\?.*$/, "").slice(0, 500)
         });
       }
-      appendEvent(event, function () { sendResponse({ ok: true }); });
+      appendEvent(event, function (persisted) { sendResponse(persisted?{ok:true}:{ok:false,reasonCode:"observation-write-failed"}); });
       if (event.action === "PLATFORM_SESSION_STARTED" || event.action === "PLATFORM_SESSION_ENDED") handleSession(event);
       if (event.action === "AVAILABILITY_STATE") {
         var eventTabId = sender.tab && sender.tab.id;
@@ -3264,6 +3727,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
             authorizedProfile: event.payload && event.payload.authorizedProfile === true,
             exactUrl: String(event.payload && event.payload.exactUrl || ""),
             runtimeVersion: String(event.payload && event.payload.runtimeVersion || ""),
+            sourceAt:Date.parse(event.timestamp),documentRef:typeof sender.documentId==="string"&&/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i.test(sender.documentId)?sender.documentId:null,presenceGeneration:Number.isSafeInteger(event.payload?.presenceGeneration)?event.payload.presenceGeneration:null,
             at: Date.now()
           });
           if (event.payload && event.payload.availability) {
@@ -3458,12 +3922,11 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if(message.type==="CLEAR_SIGNAL_INTERPRETER_TRANSCRIPT"){loadSignalSessions().then(async function(data){var id=message.sessionId||data.activeSessionId,s=data.sessions.find(function(x){return x.id===id});if(!s)throw new Error("Sesión no encontrada");await KhoraTelemetryDB.clearSignalSession(id);s.segments=[];s.segmentCount=0;return saveSignalSessions(data.sessions,id).then(function(){broadcastSignalEvent({type:"signal.transcript.clear",sessionId:id,timestamp:iso()});return{ok:true,session:signalSessionCopy(s,true)}})}).then(sendResponse).catch(function(error){sendResponse({ok:false,error:String(error)})});return true;}
     if(message.type==="SIGNAL_GROQ_CAPTURE_START"){startGroqCapture(message.sessionId||signalActiveSessionId,message.audioStreamId).then(sendResponse);return true;}
     if(message.type==="SIGNAL_GROQ_CAPTURE_STOP"){stopGroqCapture("live-ui").then(sendResponse);return true;}
-    if(message.type==="EFFECTIF_START_TRANSCRIPTION"){sendResponse({ok:false,engine:"chrome-live-caption",reasonCode:"native-text-only"});return false;}
-    if(message.type==="EFFECTIF_STOP_TRANSCRIPTION"){stopGroqCapture("effectif-control").then(sendResponse);return true;}
-    if (message.type === "EFFECTIF_WORKER_PROBE" || message.type === "EFFECTIF_TEST_TRANSCRIPTION") {
-      var nativeState=SignalCaptionBridge.getStatus();
-      sendResponse({ok:true,engine:"chrome-live-caption",configured:!!nativeState.connected,captionFresh:!!nativeState.captionFresh,reasonCode:nativeState.reason,captureScope:"native-text-only"});return false;
+    if(message.type==="EFFECTIF_START_TRANSCRIPTION" || message.type==="EFFECTIF_WORKER_PROBE" || message.type==="EFFECTIF_TEST_TRANSCRIPTION") {
+      sendResponse({ ok: false, engine: null, configured: false, captionFresh: false, reasonCode: "transcription-temporarily-disabled" });
+      return false;
     }
+    if(message.type==="EFFECTIF_STOP_TRANSCRIPTION") { stopGroqCapture("effectif-control").then(sendResponse); return true; }
     if (message.type === "EFFECTIF_OPEN_SIDE_PANEL") {
       sendResponse({ ok: false, error: "Módulo reservado: no disponible en esta versión" }); return false;
     }
@@ -3474,6 +3937,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     return false;
   });
   var networkRequests = new Map();
+  var causalNetworkTrace=SignalMissedCallObservation.createNetworkTrace();
   var networkWindow = new Map();
   function networkKey(item){return [item.method||"GET",item.type||"other",item.url||"",String(item.statusCode||0)].join("|");}
   function noteNetworkActivity(item){
@@ -3481,10 +3945,10 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     current.count+=1; current.totalDurationMs+=Number(item.durationMs||0); current.maxDurationMs=Math.max(current.maxDurationMs,Number(item.durationMs||0)); networkWindow.set(key,current);
   }
   function flushNetworkActivity(){
-    if(!networkWindow.size)return;
+    if(!networkWindow.size&&!causalNetworkTrace.hasData()&&!cachedConfig.observationEnabled)return;
     var entries=Array.from(networkWindow.values()).map(function(x){return Object.assign({},x,{avgDurationMs:x.count?Math.round(x.totalDurationMs/x.count):0});}).sort(function(a,b){return b.count-a.count||b.maxDurationMs-a.maxDurationMs;}).slice(0,120);
     networkWindow.clear();
-    record("NETWORK_ACTIVITY_WINDOW",{windowSeconds:15,endpointCount:entries.length,endpoints:entries},"info","webRequest");
+    record("NETWORK_ACTIVITY_WINDOW",{windowSeconds:15,endpointCount:entries.length,endpoints:entries,networkTraceEnabled:!!(cachedConfig.observationEnabled&&cachedConfig.networkTelemetryEnabled),...causalNetworkTrace.take()},"info","webRequest");
   }
 
   async function markObservabilityBuildCheckpoint(reason, previousVersion) {
@@ -3509,23 +3973,42 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     });
   });
   chrome.runtime.onInstalled.addListener(function(details){
-    chrome.storage.local.get(["effectifState"]).then(function (stored) {
+    chrome.storage.local.get(["effectifState"]).then(async function (stored) {
       var priorState = normalizeStateShape(Object.assign(baseState(), stored.effectifState || {}));
-      var activeCall = hasActiveCall(priorState);
+      var cloudTabs = await chrome.tabs.query({ url: [AUTHORIZED_ORIGIN + "/*"] }).catch(function (error) {
+        record("HOTLOAD_INSTALL_CALL_ROUTE_VERIFY_ERROR", { error: String(error) }, "warn", "runtime");
+        return null;
+      });
+      var callRoutePresent = !Array.isArray(cloudTabs) ||
+        cloudTabs.some(function (tab) { return !!(tab && isCloudCallUrl(tab.url)); });
+      var protectedCall = hasProtectedCallContext(priorState) || callRoutePresent;
       record("EXTENSION_VERSION_BOUNDARY", Object.assign({
         currentVersion: chrome.runtime.getManifest().version,
         previousVersion: details && details.previousVersion || null,
         reason: details && details.reason || "installed",
         contract: "version-changes-with-development",
-        hotLoadTransaction: activeCall ? "preserve-call-and-defer-destructive-runtime-boundary" : "safe-boundary"
-      }, activeCall ? { activeCallId: priorState.callId, activeCallSourceTabId: priorState.callSourceTabId } : {}), "info", "runtime");
-      if (activeCall) {
-        priorState.hotLoadLease = Object.assign({}, priorState.hotLoadLease || {}, { schema: HOTLOAD_SCHEMA, phase: "active-call", callId: priorState.callId, runtimeVersion: chrome.runtime.getManifest().version, lastHeartbeatAt: iso() });
-        priorState.hotLoadUpdate = Object.assign({}, priorState.hotLoadUpdate || {}, { schema: HOTLOAD_SCHEMA, phase: "post-install-active-call", currentVersion: chrome.runtime.getManifest().version });
-        return chrome.storage.local.set({ effectifState: cloneStateForStorage(priorState) }).then(function () {
-          record("HOTLOAD_INSTALL_BOUNDARY_ACTIVE_CALL", { callId: priorState.callId, currentVersion: chrome.runtime.getManifest().version, action: "no-offscreen-close-no-transcription-reset" }, "warn", "runtime");
-          return initialize().then(function () { return recoverAfterRuntimeBoundary("onInstalled-active-call"); }).then(function () { return hotloadExistingCloudTabs("onInstalled-active-call"); }).then(function () { return hotloadExistingWebTabs("onInstalled-active-call"); });
-        });
+        hotLoadTransaction: protectedCall ? "preserve-call-and-defer-page-hotload" : "safe-boundary"
+      }, protectedCall ? {
+        activeCallId: priorState.callId || null,
+        activeCallSourceTabId: priorState.callSourceTabId || null,
+        pendingIncoming: hasPendingCallContext(priorState),
+        callRoutePresent: callRoutePresent
+      } : {}), "info", "runtime");
+      if (protectedCall) {
+        if (stored && stored.effectifState) {
+          priorState.hotLoadUpdate = Object.assign({}, priorState.hotLoadUpdate || {}, {
+            schema: HOTLOAD_SCHEMA, phase: "deferred-protected-call",
+            deferredForCallId: protectedCallReference(priorState),
+            currentVersion: chrome.runtime.getManifest().version
+          });
+          await chrome.storage.local.set({ effectifState: cloneStateForStorage(priorState) });
+        }
+        record("HOTLOAD_INSTALL_BOUNDARY_PROTECTED_CALL_DEFERRED", {
+          callId: protectedCallReference(priorState), callRoutePresent: callRoutePresent,
+          currentVersion: chrome.runtime.getManifest().version,
+          action: "no-offscreen-close-no-page-injection-no-microphone-command"
+        }, "warn", "runtime");
+        return null;
       }
       chrome.offscreen.closeDocument().catch(function(){});
       return initialize().then(function () { return hotloadExistingCloudTabs("onInstalled"); }).then(function () { return hotloadExistingWebTabs("onInstalled"); });
@@ -3567,6 +4050,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       record("ACTION_INDICATOR_STARTUP_REFRESH_ERROR",{error:String(error)},"warn","action");
     }).then(function(){
       try{SignalObservationSync.start()}catch(_){};
+      missedCallMonitor.start().then(function(){return missedCallMonitor.probe();}).catch(function(){record("MC_WATCHDOG_ERROR",{observerState:"INDETERMINATE"},"warn","background");});
       SignalObservationSync.flush("startup").catch(function(error){ record("OBSERVATION_SYNC_STARTUP_ERROR",{error:String(error)},"warn","background"); });
       return setCaptionPreviewForActiveCall(false,"native-only-startup").then(function(){return recoverAfterRuntimeBoundary("runtime-start");}).catch(function(error){record("HOTLOAD_RUNTIME_RECOVERY_ERROR",{error:String(error)}, "warn","runtime");}).then(function(){ return hotloadExistingCloudTabs("runtime-start"); }).then(function(){ return hotloadExistingWebTabs("runtime-start"); }).catch(function(error){record("HOTLOAD_EXISTING_TABS_RUNTIME_ERROR",{error:String(error)},"warn","runtime");});
     });
@@ -3581,9 +4065,10 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   refreshExchangeRate("startup").catch(function(){});
   chrome.alarms.onAlarm.addListener(function(alarm){
     if(!alarm)return;
+    if(alarm.name===missedCallMonitor.alarm){missedCallMonitor.probe().then(sampleMeta,sampleMeta);scanAutoAnswerPreparation("coverage-watchdog").catch(function(){});return;}
     if(alarm.name==="signal-network-window"){flushNetworkActivity();hotloadHeartbeat("alarm").catch(function(error){record("HOTLOAD_HEARTBEAT_ERROR",{error:String(error)}, "warn","runtime");});return;}
     if(alarm.name==="signal-observation-sync"||alarm.name==="signal-observation-sync-retry"){
-      SignalObservationSync.flush("alarm").then(function(result){
+      SignalObservationSync.flushAutomatic("alarm").then(function(result){
         if(result && result.ok===false) record("OBSERVATION_SYNC_RETRY_SCHEDULED",{retryMs:result.retryMs||null,error:result.error||null,sequence:result.sequence||null},"warn","background");
       }).catch(function(error){record("OBSERVATION_SYNC_ALARM_ERROR",{error:String(error)},"warn","background");});
       return;
@@ -3657,14 +4142,14 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         status: "missed",
         reason: state.pendingCall.closedAt ? "dialog_closed_without_connect" : "dialog_timeout"
       };
-      state.missedCalls = Number(state.missedCalls || 0) + 1;
-      state.totalCalls = Number(state.totalCalls || 0) + 1;
-      state.dailyMissedCalls = Object.assign({}, state.dailyMissedCalls || {});
-      var day = localDay(missed.detectedAt || iso());
-      state.dailyMissedCalls[day] = Number(state.dailyMissedCalls[day] || 0) + 1;
-      state.missedCallRecords = (state.missedCallRecords || []).concat(missed).slice(-1000);
+      // An unconfirmed attempt is diagnostic evidence, never an official missed call.
+      missed.status="unconfirmed";
       state.pendingCall = null;
-      record("MISSED_CALL_CLASSIFIED", missed, "warn", "alarm");
+      record("INCOMING_ATTEMPT_UNCONFIRMED", missed, "warn", "alarm");
+    }).then(function () {
+      return applyPendingHotloadAfterCall("pending-call-resolved");
+    }).catch(function (error) {
+      record("HOTLOAD_PENDING_CALL_RELEASE_ERROR", { error: String(error) }, "warn", "runtime");
     });
   });
   function sanitizedRequestUrl(raw) {
@@ -3678,6 +4163,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
   }
   chrome.webRequest.onBeforeRequest.addListener(function (details) {
     if (!cachedConfig.observationEnabled || !cachedConfig.networkTelemetryEnabled) return;
+    causalNetworkTrace.start(details);
     var initiator = "";
     try { initiator = new URL(details.initiator || "").origin; } catch (_) {}
     networkRequests.set(details.requestId, {
@@ -3701,11 +4187,12 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     var previous = Number(autoAnswerBootstrapAt.get(tabId) || 0);
     if (now - previous < 3000) return;
     autoAnswerBootstrapAt.set(tabId, now);
-    record("AUTO_ANSWER_BOOTSTRAP_REQUESTED", { tabId: tabId, trigger: trigger || "unknown" }, "info", "background");
+    var bootstrapMonoMs=performance.now(),bootstrapRef=crypto.randomUUID();
+    record("AUTO_ANSWER_BOOTSTRAP_REQUESTED", { tabId: tabId, trigger: trigger || "unknown", bootstrapRef,bootstrapMonoMs,bootstrapWorkerOriginMs:performance.timeOrigin }, "info", "background");
     runExtensionScript({ target: { tabId: tabId }, files: ["content.js"], world: "ISOLATED" }).then(function () {
-      record("AUTO_ANSWER_BOOTSTRAP_INJECTED", { tabId: tabId, trigger: trigger || "unknown" }, "info", "background");
+      record("AUTO_ANSWER_BOOTSTRAP_INJECTED", { tabId: tabId, trigger: trigger || "unknown",bootstrapRef,bootstrapMonoMs,bootstrapWorkerOriginMs:performance.timeOrigin,bootstrapElapsedMs:performance.now()-bootstrapMonoMs }, "info", "background");
     }).catch(function (error) {
-      record("AUTO_ANSWER_BOOTSTRAP_INJECTION_ERROR", { tabId: tabId, trigger: trigger || "unknown", error: String(error) }, "warn", "background");
+      record("AUTO_ANSWER_BOOTSTRAP_INJECTION_ERROR", { tabId: tabId, trigger: trigger || "unknown",bootstrapRef,bootstrapMonoMs,bootstrapWorkerOriginMs:performance.timeOrigin,bootstrapElapsedMs:performance.now()-bootstrapMonoMs, error: String(error) }, "warn", "background");
     });
   }
   chrome.webRequest.onBeforeRequest.addListener(function (details) {
@@ -3717,6 +4204,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     } catch (_) {}
   }, { urls: ["https://app.cloudinterpreter.com/*"] });
   chrome.webRequest.onCompleted.addListener(function (details) {
+    if(cachedConfig.observationEnabled&&cachedConfig.networkTelemetryEnabled)causalNetworkTrace.finish(details);
     var started = networkRequests.get(details.requestId); networkRequests.delete(details.requestId);
     if (!started) return;
     var durationMs = Math.max(0, Date.now() - started.at);
@@ -3736,6 +4224,7 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     if(details.statusCode>=400)record("NETWORK_REQUEST_ERROR",{method:started.method,type:started.type,url:started.url,tabId:started.tabId,statusCode:details.statusCode,durationMs:Math.max(0,Date.now()-started.at)},"warn","webRequest");
   }, { urls: ["https://app.cloudinterpreter.com/*"] });
   chrome.webRequest.onErrorOccurred.addListener(function (details) {
+    if(cachedConfig.observationEnabled&&cachedConfig.networkTelemetryEnabled)causalNetworkTrace.finish(details,true);
     var started = networkRequests.get(details.requestId); networkRequests.delete(details.requestId);
     if (!started) return;
     record("NETWORK_REQUEST_ERROR",{
@@ -3745,9 +4234,22 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       privacy:"request-body-and-headers-not-captured"
     },"warn","webRequest");
   }, { urls: ["https://app.cloudinterpreter.com/*"] });
+  chrome.tabs.onUpdated.addListener(function(tabId,change,tab){
+    if(change && (change.url || change.status==="complete") && preparedProfileTab(tab))
+      prepareAutoAnswerRuntimeForTab(tabId,"profile-navigation").catch(function(){});
+  });
   chrome.windows.onRemoved.addListener(function () {});
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area === "local" && (changes.effectifConfig || changes.signalPresenceGuard)) refreshAllActionIndicators().catch(function () {});
+    if (area === "local") {
+      var policyChange=changes.effectifConfig, armChange=changes.signalPresenceGuard;
+      var before=armChange&&armChange.oldValue||{},after=armChange&&armChange.newValue||{};
+      if ((policyChange && policyChange.newValue && policyChange.newValue.autoAnswerEnabled===true &&
+          (!policyChange.oldValue || policyChange.oldValue.autoAnswerEnabled!==true)) ||
+          (armChange && after.armed===true && (before.armed!==true || before.generation!==after.generation))) {
+        Promise.resolve().then(function(){return scanAutoAnswerPreparation("operator-arm");}).catch(function(){});
+      }
+    }
     if (area !== "local" || !changes.effectifConfig) return;
     var previousConfig = Object.assign({}, DEFAULT_CONFIG, changes.effectifConfig.oldValue || {});
     cachedConfig = Object.assign({}, DEFAULT_CONFIG, changes.effectifConfig.newValue || {});
@@ -3779,6 +4281,407 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
     });
   });
 
+// SI_INCOMING_ROUTE_NOTICE_BEGIN
+  function installIncomingRouteNotice(api, dependencies) {
+    // Independent of presence, offer detection, authorization, click and call audio.
+    if (!api.storage || !api.storage.session || !api.tabs || !api.tabs.onUpdated ||
+        !api.runtime || !api.runtime.onMessage || !api.scripting) return null;
+    const key = "signalIncomingRouteNoticeV1";
+    const now = dependencies.now || Date.now;
+    const uuid = dependencies.uuid || (() => crypto.randomUUID());
+    const report = dependencies.report || (() => {});
+    const origin = "https://app.cloudinterpreter.com";
+    const session = api.storage.session;
+    const maxAge = 10000;
+    let writes = Promise.resolve();
+    let notificationsBound = false; const nativeShown = new Set(), nativePending = new Set();
+    function routeId(raw) {
+      try {
+        const u = new URL(raw);
+        if (u.origin !== origin || u.username || u.password) return null;
+        const m = /^\/call\/([^/?#]+)\/?$/.exec(u.pathname);
+        return m && m[1].length <= 256 ? m[1] : null;
+      } catch (_) { return null; }
+    }
+    function serialize(fn) {
+      const next = writes.then(fn, fn);
+      writes = next.catch(() => {});
+      return next;
+    }
+    async function read() {
+      const value = (await session.get(key))[key];
+      return value && typeof value === "object" ? value : { recent: [], active: null };
+    }
+    async function liveTab(notice) {
+      if (!notice || !Number.isInteger(notice.tabId) || now() >= notice.expiresAt) return null;
+      try {
+        const tab = await api.tabs.get(notice.tabId);
+        if (!tab || tab.id !== notice.tabId || routeId(tab.url) !== notice.callId ||
+            (tab.pendingUrl && routeId(tab.pendingUrl) !== notice.callId)) return null;
+        return tab;
+      } catch (_) { return null; }
+    }
+    function renderNotice(token, expiresAt) {
+      // Runs only in the top-level isolated world. No page text, audio or call ID.
+      if (Date.now() >= expiresAt || !document.documentElement) return false;
+      const prev = globalThis.__siIncomingRouteNotice;
+      if (prev && prev.token === token) return prev.host.isConnected && (typeof prev.refresh!=="function" || prev.refresh());
+      if (prev && typeof prev.dismiss==="function") prev.dismiss();
+      else if (prev && prev.host.isConnected) prev.host.remove();
+      const parent = document.fullscreenElement || document.documentElement;
+      if (!parent || /^(VIDEO|IFRAME|IMG|OBJECT|EMBED|CANVAS)$/.test(parent.tagName)) return false;
+      const host = document.createElement("div");
+      host.setAttribute("data-signal-incoming-notice", "");
+      for (const [name, value] of Object.entries({
+        all:"initial", position:"fixed", top:"18px", right:"18px", width:"min(310px, calc(100vw - 36px))",
+        "z-index":"2147483647", "pointer-events":"none", display:"block", visibility:"visible", opacity:"0"
+      })) host.style.setProperty(name, value, "important");
+      const root = host.attachShadow({mode:"closed"});
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-label","Llamada entrante. Ir a la pestaña de la llamada");
+      for (const [name, value] of Object.entries({
+        all:"initial", display:"flex", "box-sizing":"border-box", width:"100%", padding:"15px 18px",
+        "align-items":"center", gap:"12px", background:"#12392b", color:"#f1fff7", border:"1px solid #5bcf91",
+        "border-radius":"14px", "box-shadow":"0 8px 28px rgba(0,0,0,.28)", cursor:"pointer",
+        "pointer-events":"auto", font:"600 15px system-ui, sans-serif", "text-align":"left"
+      })) button.style.setProperty(name,value);
+      const icon = document.createElement("span");
+      icon.textContent = "☎";
+      icon.setAttribute("aria-hidden","true");
+      icon.style.setProperty("font-size","26px");
+      icon.style.setProperty("color","#83e7ac");
+      const body = document.createElement("span");
+      const heading = document.createElement("strong");
+      heading.textContent = "LLAMADA ENTRANTE";
+      heading.style.setProperty("display","block");
+      heading.style.setProperty("letter-spacing",".3px");
+      const detail = document.createElement("span");
+      detail.textContent = "Ir a la llamada";
+      detail.style.setProperty("display","block");
+      detail.style.setProperty("font","400 12px system-ui, sans-serif");
+      detail.style.setProperty("color","#b6e6ca");
+      detail.style.setProperty("margin-top","4px");
+      body.append(heading,detail); button.append(icon,body); root.append(button); parent.append(host);
+      let stopped = false, frame = 0, expiry = 0, mutation = null, resize = null;
+      let animations = [], previous = null, observed = new Set(), lastGeometry = null;
+      const protectedIds = ["signal-interpreter-earnings-overlay", "signal-interpreter-call-mic-reminder",
+        "signal-interpreter-quick-autoanswer-widget", "__SIGNAL_INTERPRETER_SCREENSHOT_PRIVACY_MASK__"];
+      const portal = location.origin === "https://app.cloudinterpreter.com";
+      const nativeSelector = "button,[role=button],input,select,textarea,a[href],[contenteditable=true],[role=dialog],[role=timer],time,[data-testid*=timer i]";
+      const viewport = () => {
+        const v = window.visualViewport;
+        return v ? {left:v.offsetLeft,top:v.offsetTop,right:v.offsetLeft+v.width,bottom:v.offsetTop+v.height} :
+          {left:0,top:0,right:document.documentElement.clientWidth,bottom:document.documentElement.clientHeight};
+      };
+      const box = e => {
+        const r=e.getBoundingClientRect();
+        return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};
+      };
+      const intersects = (a,b,gap=6) => a.left < b.right+gap && a.right > b.left-gap &&
+        a.top < b.bottom+gap && a.bottom > b.top-gap;
+      const fits = (r,v) => r.left >= v.left && r.top >= v.top && r.right <= v.right+.5 && r.bottom <= v.bottom+.5;
+      function obstacles(v) {
+        const nodes=protectedIds.map(id=>document.getElementById(id)).filter(Boolean);
+        if(portal) {
+          const controls=document.querySelectorAll(nativeSelector);
+          // A dense/unfamiliar surface is not a reason to cover controls.
+          if(controls.length>240) return null;
+          nodes.push(...controls);
+        }
+        const unique=[...new Set(nodes)].filter(n=>n!==host && !host.contains(n));
+        if(resize) {
+          const next=new Set(unique);
+          for(const n of observed) if(!next.has(n)) resize.unobserve(n);
+          for(const n of next) if(!observed.has(n)) resize.observe(n);
+          observed=next;
+        }
+        const result=[];
+        for(const n of unique) {
+          const style=getComputedStyle(n);
+          if(style.display==="none"||style.visibility==="hidden"||style.visibility==="collapse") continue;
+          const r=box(n);
+          if(r.width>0&&r.height>0&&intersects(r,v,0)) result.push(r);
+        }
+        return result;
+      }
+      function stopAnimations() {
+        for(const a of animations) if(a && typeof a.cancel==="function") a.cancel();
+        animations=[];
+      }
+      function dismiss() {
+        if(stopped) return;
+        stopped=true; stopAnimations();
+        if(frame) cancelAnimationFrame(frame);
+        if(expiry) clearTimeout(expiry);
+        if(mutation) mutation.disconnect();
+        if(resize) resize.disconnect();
+        window.removeEventListener("resize",schedule);
+        window.removeEventListener("scroll",schedule,true);
+        document.removeEventListener("fullscreenchange",schedule);
+        document.removeEventListener("transitionend",schedule,true);
+        if(window.visualViewport) {
+          window.visualViewport.removeEventListener("resize",schedule);
+          window.visualViewport.removeEventListener("scroll",schedule);
+        }
+        if(host.isConnected) host.remove();
+      }
+      function reposition(initial=false) {
+        if(stopped||!host.isConnected||Date.now()>=expiresAt) { dismiss(); return false; }
+        if((document.fullscreenElement||document.documentElement)!==parent) return false;
+        const v=viewport(), protectedRects=obstacles(v), measured=box(host);
+        if(!protectedRects||measured.width<=0||measured.height<=0) return false;
+        const geometry=JSON.stringify([v,measured.width,measured.height,protectedRects]);
+        if(lastGeometry!==null && geometry!==lastGeometry) stopAnimations();
+        lastGeometry=geometry;
+        const w=measured.width,h=measured.height,margin=18;
+        const at=(x,y)=>({left:x,top:y,right:x+w,bottom:y+h,width:w,height:h});
+        const safe=r=>fits(r,v)&&protectedRects.every(p=>!intersects(r,p));
+        const options=[
+          at(v.right-w-margin,v.top+margin),at(v.left+margin,v.top+margin),
+          at(v.left+margin,v.bottom-h-margin),at(v.right-w-margin,v.bottom-h-margin),
+          at(v.left+margin,(v.top+v.bottom-h)/2),at(v.right-w-margin,(v.top+v.bottom-h)/2)
+        ];
+        if(previous) options.unshift(at(previous.left,previous.top));
+        for(const next of options) {
+          if(!safe(next)) continue;
+          if(!previous||previous.left!==next.left||previous.top!==next.top) stopAnimations();
+          host.style.setProperty("left",next.left+"px","important");
+          host.style.setProperty("top",next.top+"px","important");
+          host.style.setProperty("right","auto","important");
+          host.style.setProperty("bottom","auto","important");
+          // Fixed descendants of transformed/fullscreen ancestors may not use viewport coordinates.
+          const actual=box(host);
+          if(!safe(actual)) continue;
+          previous=actual;
+          host.style.setProperty("opacity","1","important");
+          if(initial && !(typeof matchMedia==="function"&&matchMedia("(prefers-reduced-motion: reduce)").matches) &&
+              typeof button.animate==="function") {
+            try {
+              // Never sweep across a protected control. Preserve right-to-left motion where safe.
+              const fullSweep={...actual,right:v.right};
+              const smallSweep={...actual,right:actual.right+12};
+              const shift=safe(fullSweep)?"calc(100% + 22px)":safe(smallSweep)?"12px":"0px";
+              animations.push(button.animate([{transform:"translateX("+shift+")",opacity:.2},{transform:"translateX(0)",opacity:1}],
+                {duration:300,easing:"cubic-bezier(.22,.61,.36,1)",fill:"none"}));
+              animations.push(button.animate([{transform:"scale(1)"},{transform:"scale(.98)"},{transform:"scale(1)"}],
+                {duration:1500,delay:350,iterations:3,easing:"ease-in-out"}));
+            } catch(_) {}
+          }
+          return true;
+        }
+        return false;
+      }
+      function unavailable() {
+        dismiss();
+        try { chrome.runtime.sendMessage({type:"SIGNAL_INCOMING_ROUTE_NOTICE_VISUAL_UNAVAILABLE",token}).catch(()=>{}); } catch(_) {}
+      }
+      function schedule() {
+        if(stopped||frame) return;
+        frame=requestAnimationFrame(()=>{
+          frame=0;
+          // Reposition cancels an in-flight entrance only when geometry changes.
+          if(!reposition()) unavailable();
+        });
+      }
+      globalThis.__siIncomingRouteNotice = {token,host,dismiss,refresh:()=>{
+        if(stopped||!host.isConnected) return false;
+        if(reposition()) return true;
+        dismiss(); return false;
+      }};
+      if(typeof ResizeObserver==="function") resize=new ResizeObserver(schedule);
+      if(!reposition(true)) { dismiss(); return false; }
+      if(resize) resize.observe(host);
+      if(typeof MutationObserver==="function") {
+        mutation=new MutationObserver(records=>{
+          if(records.some(r=>r.target!==host&&!host.contains(r.target))) schedule();
+        });
+        mutation.observe(document.documentElement,{childList:true,subtree:true,attributes:true,
+          attributeFilter:["style","class","hidden","aria-hidden"]});
+      }
+      window.addEventListener("resize",schedule);
+      window.addEventListener("scroll",schedule,true);
+      document.addEventListener("fullscreenchange",schedule);
+      document.addEventListener("transitionend",schedule,true);
+      if(window.visualViewport) {
+        window.visualViewport.addEventListener("resize",schedule);
+        window.visualViewport.addEventListener("scroll",schedule);
+      }
+      button.addEventListener("click", event => {
+        if (!event.isTrusted || Date.now() >= expiresAt) return;
+        event.preventDefault(); event.stopPropagation();
+        dismiss();
+        try { chrome.runtime.sendMessage({type:"SIGNAL_INCOMING_ROUTE_NOTICE_FOCUS",token}).catch(()=>{}); } catch (_) {}
+      });
+      expiry=setTimeout(dismiss,Math.max(0,expiresAt-Date.now()));
+      return true;
+    }
+    function dismissNotice(token) {
+      const entry=globalThis.__siIncomingRouteNotice;
+      if(entry && entry.token===token) {
+        if(typeof entry.dismiss==="function") entry.dismiss();
+        else if(entry.host.isConnected) entry.host.remove();
+      }
+      return true;
+    }
+    async function currentNotice(notice) {
+      if (!await liveTab(notice)) return false;
+      const active=(await read()).active;
+      return !!active && active.token===notice.token && now()<notice.expiresAt;
+    }
+    async function nativeFallback(notice) {
+      if (!api.notifications || !api.notifications.create || !api.permissions ||
+          !await api.permissions.contains({permissions:["notifications"]})) return false;
+      if (!await currentNotice(notice)) return false;
+      if(nativeShown.has(notice.token)) return true;
+      if(nativePending.has(notice.token)) return false;
+      nativePending.add(notice.token); bindNotifications();
+      const expiry=setTimeout(() => {
+        clearNative(notice);nativeShown.delete(notice.token);nativePending.delete(notice.token);
+      },Math.max(0,notice.expiresAt-now()));
+      try {
+        await api.notifications.create("si-incoming-"+notice.token,{
+          type:"basic",iconUrl:api.runtime.getURL(dependencies.iconPath),
+          title:"Llamada entrante",message:"Ir a la pestaña de Signal Interpreter",
+          priority:1,silent:true,requireInteraction:false
+        });
+        if(!await currentNotice(notice)) {clearTimeout(expiry);clearNative(notice);return false;}
+        nativeShown.add(notice.token);
+        return true;
+      } catch(error) {clearTimeout(expiry);clearNative(notice);throw error;}
+      finally {nativePending.delete(notice.token);}
+    }
+    function clearNative(notice) {
+      try {
+        if (api.notifications && api.notifications.clear) {
+          Promise.resolve(api.notifications.clear("si-incoming-"+notice.token)).catch(()=>{});
+        }
+      } catch (_) {}
+    }
+    async function showTab(tabId, notice) {
+      if (!Number.isInteger(tabId) || now() >= notice.expiresAt) return false;
+      try {
+        const result=await api.scripting.executeScript({
+          target:{tabId,frameIds:[0]},world:"ISOLATED",func:renderNotice,args:[notice.token,notice.expiresAt]
+        });
+        return Array.isArray(result) && result.some(r=>r.result===true);
+      } catch (_) { return false; }
+    }
+    async function showActive(notice) {
+      if (!await liveTab(notice)) return;
+      const tabs=await api.tabs.query({active:true});
+      const outcomes=await Promise.all((tabs||[]).filter(t=>Number.isInteger(t.id)).map(t=>showTab(t.id,notice)));
+      if (!outcomes.length || outcomes.some(x=>!x)) await nativeFallback(notice);
+    }
+    function focus(token) {
+      return serialize(async () => {
+        const state=await read();
+        const notice=state.active;
+        if (!notice || notice.token!==token) return false;
+        const tab=await liveTab(notice);
+        if (!tab) return false;
+        // No navigation, new tabs or focus unless the user explicitly clicked.
+        const activated=await api.tabs.update(tab.id,{active:true});
+        if (!activated || activated.id!==tab.id || routeId(activated.url)!==notice.callId ||
+            (activated.pendingUrl && routeId(activated.pendingUrl)!==notice.callId)) return false;
+        if (Number.isInteger(activated.windowId) && api.windows && api.windows.update) {
+          await api.windows.update(activated.windowId,{focused:true});
+        }
+        await session.set({[key]:{recent:state.recent,active:null}});
+        clearNative(notice);
+        try {
+          const tabs=await api.tabs.query({active:true});
+          await Promise.allSettled((tabs||[]).filter(t=>Number.isInteger(t.id)).map(t=>
+            api.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},world:"ISOLATED",func:dismissNotice,args:[token]})));
+        } catch (_) {}
+        return true;
+      }).catch(()=>false);
+    }
+    function bindNotifications() {
+      if (notificationsBound || !api.notifications || !api.notifications.onClicked) return;
+      api.notifications.onClicked.addListener(id=>{
+        if (typeof id==="string" && id.startsWith("si-incoming-")) void focus(id.slice(12));
+      });
+      notificationsBound=true;
+    }
+    bindNotifications();
+    if (api.permissions && api.permissions.onAdded) api.permissions.onAdded.addListener(bindNotifications);
+    api.runtime.onMessage.addListener((message,sender,respond)=>{
+      if (!message || !["SIGNAL_INCOMING_ROUTE_NOTICE_FOCUS","SIGNAL_INCOMING_ROUTE_NOTICE_VISUAL_UNAVAILABLE"].includes(message.type)) return false;
+      if (!sender || sender.id!==api.runtime.id || !sender.tab || !Number.isInteger(sender.tab.id) ||
+          typeof message.token!=="string") return false;
+      if(message.type==="SIGNAL_INCOMING_ROUTE_NOTICE_VISUAL_UNAVAILABLE") {
+        // A slow OS notification must never hold the claim/focus serialization queue.
+        Promise.resolve().then(async()=>{
+          const state=await read(), notice=state.active;
+          if(!notice||notice.token!==message.token) return false;
+          return nativeFallback(notice);
+        }).then(ok=>respond({ok})).catch(()=>respond({ok:false})); return true;
+      }
+      focus(message.token).then(ok=>respond({ok})); return true;
+    });
+    function activate(tabId, changeInfo) {
+      const route=changeInfo && routeId(changeInfo.url);
+      if (!route || !Number.isInteger(tabId)) return Promise.resolve(false);
+      const detectedAt=now();
+      return serialize(async ()=>{
+        const state=await read();
+        const recent=(Array.isArray(state.recent)?state.recent:[]).filter(x=>x && x.until>detectedAt);
+        if (recent.some(x=>x.callId===route)) return null;
+        const notice={token:uuid(),tabId,callId:route,detectedAt,expiresAt:detectedAt+maxAge};
+        if (!await liveTab(notice)) return null;
+        // Claim before side effects; session storage survives service-worker restarts.
+        recent.push({callId:route,until:detectedAt+86400000});
+        await session.set({[key]:{recent:recent.slice(-128),active:notice}});
+        return notice;
+      }).then(notice=>{
+        if (!notice) return false;
+        // Parallel, deferred and never awaited by the acceptance path.
+        void Promise.resolve().then(()=>showActive(notice)).catch(()=>report("visual-unavailable"));
+        void Promise.resolve().then(()=>dependencies.privateVoice(notice,liveTab)).catch(()=>report("private-audio-unavailable"));
+        return true;
+      }).catch(()=>{report("notice-state-unavailable");return false;});
+    }
+    api.tabs.onUpdated.addListener((tabId,changeInfo)=>{
+      if (changeInfo && typeof changeInfo.url==="string") void activate(tabId,changeInfo);
+      if (changeInfo && changeInfo.status==="complete") void refreshActive(tabId);
+    });
+    async function refreshActive(tabId) {
+      try {
+        const state=await read(), notice=state.active;
+        if (!notice || now()>=notice.expiresAt || !await liveTab(notice)) return;
+        const tab=await api.tabs.get(tabId);
+        if (!tab || !tab.active) return;
+        if (!await showTab(tabId,notice)) await nativeFallback(notice);
+      } catch (_) {}
+    }
+    if(api.tabs.onActivated) api.tabs.onActivated.addListener(info=>{if(info)void refreshActive(info.tabId);});
+    if(api.windows && api.windows.onFocusChanged) api.windows.onFocusChanged.addListener(windowId=>{
+      if(windowId<0) return;
+      api.tabs.query({active:true,windowId}).then(tabs=>(tabs||[]).forEach(t=>void refreshActive(t.id))).catch(()=>{});
+    });
+    return {activate,focus,routeId,read,refreshActive};
+  }
+  installIncomingRouteNotice(chrome,{
+    iconPath:extensionResource("icons/icon128.png"),
+    report:code=>{try{record("INCOMING_ROUTE_NOTICE_DIAGNOSTIC",{reason:code},"warn","background");}catch(_){}},
+    privateVoice:async function(notice,liveTab) {
+      const deadline=notice.detectedAt+1500;
+      if(Date.now()>=deadline) return;
+      const proof=(await chrome.storage.local.get("signalIncomingPrivateAudioProof")).signalIncomingPrivateAudioProof;
+      if(!proof || proof.schema!=="si-private-audio-proof/v1" || proof.operatorAccepted!==true ||
+         proof.privateEndpoint!==true || proof.digitalIsolationPassed!==true || proof.acousticIsolationPassed!==true ||
+         proof.unplugIsolationPassed!==true || proof.captureScopeVerified!==true || proof.hardwareFailClosedPassed!==true ||
+         typeof proof.sinkId!=="string" || !proof.sinkId || /^(default|communications)$/i.test(proof.sinkId) ||
+         typeof proof.topologyFingerprint!=="string" || !proof.topologyFingerprint || !proof.evidenceRef ||
+         !Number.isFinite(proof.validUntil) || Date.now()>=proof.validUntil) return;
+      if(!await liveTab(notice) || Date.now()>=deadline) return;
+      await ensureOffscreen();
+      if(Date.now()>=deadline || !await liveTab(notice)) return;
+      await chrome.runtime.sendMessage({target:"offscreen",type:"SI_PRIVATE_INCOMING_VOICE",deadline});
+    }
+  });
+  // SI_INCOMING_ROUTE_NOTICE_END
   function checkMicrophoneCommandShortcut(trigger) {
     if (!chrome.commands || typeof chrome.commands.getAll !== "function") return;
     chrome.commands.getAll(function (commands) {
@@ -3830,14 +4733,12 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
       return;
     }
     if (command === "toggle-global-overlays") {
-      chrome.storage.local.get(["effectifConfig"], function (stored) {
-        var config = Object.assign({}, DEFAULT_CONFIG, stored.effectifConfig || {});
-        config.overlaysGlobalEnabled = config.overlaysGlobalEnabled === false;
-        chrome.storage.local.set({ effectifConfig: config }, function () {
-          record(config.overlaysGlobalEnabled ? "GLOBAL_OVERLAYS_ENABLED" : "GLOBAL_OVERLAYS_DISABLED",
-            { source: "keyboard-command", hotkey: "Ctrl+Shift+8" }, "info", "keyboard");
-        });
-      });
+      SignalPresenceGuard.writePreferences(function (fresh) {
+        return { overlaysGlobalEnabled: fresh.overlaysGlobalEnabled === false };
+      }).then(function (saved) {
+        record(saved.overlaysGlobalEnabled ? "GLOBAL_OVERLAYS_ENABLED" : "GLOBAL_OVERLAYS_DISABLED",
+          { source: "keyboard-command", hotkey: "Ctrl+Shift+8" }, "info", "keyboard");
+      }).catch(function () {});
       return;
     }
     if (command !== "toggle-auto-answer") return;
@@ -3861,6 +4762,11 @@ importScripts("presence-guard.js","live-caption-core.js","live-caption-bridge.js
         tabId: tabId, status: changeInfo.status || "url-change",
         route: routeShape(url), active: !!tab.active
       }, "info", "tabs");
+      if (!isCloudCallUrl(url)) {
+        applyPendingHotloadAfterCall("cloud-safe-route-observed").catch(function (error) {
+          record("HOTLOAD_SAFE_ROUTE_RELEASE_ERROR", { tabId: tabId, error: String(error) }, "warn", "runtime");
+        });
+      }
       reconcilePlatformTelemetry(changeInfo.status === "complete" ? "tab-complete" : "tab-url-change")
         .catch(function (error) {
           record("PLATFORM_TELEMETRY_RECONCILE_ERROR", {

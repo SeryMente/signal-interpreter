@@ -1,29 +1,33 @@
-import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';
-const scope={globalThis:{}};vm.runInNewContext(fs.readFileSync('extension/live-caption-core.js','utf8'),scope);const core=scope.globalThis.SignalCaptionCore;let checks=0;
+import assert from 'node:assert/strict';
+import {createOpiSession, PROFILE, ROLE} from '../extension/tra-opi/engine.mjs';
+// Provider labels are input evidence, never language detection/role inference.
+// Mixed-window recognition is a separate real acceptance gate.
 const cases=[
- {text:'Thank you for calling. Muchas gracias por esperar.',en:'Thank you for calling.',es:'Muchas gracias por esperar.'},
- {text:'Muchas gracias por esperar. We do not provide times.',es:'Muchas gracias por esperar.',en:'We do not provide times.'},
- {text:'ocho y diez. A ocho y cuatro.',es:'ocho y diez. A ocho y cuatro.',not:'en'},
- {text:'Your appointment is at eight forty five. Bueno entonces me pueden ayudar.',en:'Your appointment is at eight forty five.',es:'Bueno entonces me pueden ayudar.'},
- {text:'No, we cannot provide times.',en:'No, we cannot provide times.',not:'es'},
- {text:'No, no era todo lo que quería saber.',es:'No, no era todo lo que quería saber.',not:'en'},
- {text:'atenderme. Thank you so much for calling.',es:'atenderme.',en:'Thank you so much for calling.'},
- {text:'We can help you. zxqv 123 Muchas gracias.',unknown:'zxqv 123'},
- {text:'123 456 789',unknown:'123 456 789'},
- {text:'ZXQV',unknown:'ZXQV'}
+ [['Thank you for calling.','en'],['Muchas gracias por esperar.','es']],
+ [['Muchas gracias por esperar.','es'],['We do not provide times.','en']],
+ [['ocho y diez. A ocho y cuatro.','es']],
+ [['Your appointment is at eight forty five.','en'],['Bueno entonces me pueden ayudar.','es']],
+ [['No, we cannot provide times.','en']],
+ [['No, no era todo lo que quería saber.','es']],
+ [['atenderme.','es'],['Thank you so much for calling.','en']],
+ [['We can help you.','en'],['zxqv 123',null],['Muchas gracias.','es']],
+ [['123 456 789',null]],[['ZXQV',null]]
 ];
-for(const test of cases){
- const text=core.normalizeText(test.text),parts=core.segmentCaptionText(text);
- assert.equal(parts.map(p=>p.text).join(''),text,'all normalized source characters retained');checks++;
- for(const language of ['en','es','unknown'])if(test[language]){const lane=parts.filter(p=>p.language===language).map(p=>p.text).join('').trim();assert(lane.includes(test[language]),JSON.stringify({test:test.text,language,lane}));checks++;}
- if(test.not){assert(!parts.some(p=>p.language===test.not));checks++;}
- assert(parts.every(p=>p.speakerVerified===false));checks++;
+const binding={sessionId:'obs-compat',callId:'synthetic',tabId:7,explicitStart:true};
+const policy=()=>({...binding,callActive:true,captureAuthorized:true,providerAuthorized:true,microphoneAllowed:true});
+const sources=[{id:'mic',kind:'microphone',role:ROLE.interpreter},{id:'remote',kind:'remote'}];
+function wav(){
+ const b=new ArrayBuffer(44+PROFILE.frames*2),v=new DataView(b),tag=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
+ tag(0,'RIFF');v.setUint32(4,b.byteLength-8,true);tag(8,'WAVE');tag(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);tag(36,'data');v.setUint32(40,b.byteLength-44,true);return b;
 }
-let text='Thank you for calling.';
-for(const incoming of ['Thank you for calling. Muchas gracias por esperar.','Thank you for calling. Muchas gracias por esperar. We can help you.']){
- text=core.mergeCaptionText(text,incoming);const parts=core.segmentCaptionText(text);assert.equal(parts.map(p=>p.text).join(''),incoming);assert(parts.some(p=>p.language==='en'));assert(parts.some(p=>p.language==='es'));checks+=3;
+for(const rows of cases){
+ const session=createOpiSession({binding,sources,getPolicy:policy,send:async w=>({sessionId:w.sessionId,source:w.source,sequence:w.sequence,model:PROFILE.model,segments:rows.map(([text,language],i)=>({startMs:w.startMs+i*500,endMs:w.startMs+i*500+400,text,...(language?{language}:{}),role:ROLE.lep,speakerVerified:false}))})});
+ for(const source of ['remote','mic'])assert.equal((await session.enqueue({...binding,source,sequence:1,startMs:0,endMs:PROFILE.windowMs,wav:wav()})).ok,true);
+ for(const source of ['remote','mic']){
+  const actual=session.snapshot().rows.filter(r=>r.source===source);
+  assert.deepEqual(actual.map(r=>[r.text,r.language]),rows.map(([t,l])=>[t,l??'unknown']));
+  assert(actual.every(r=>r.role===(source==='mic'?ROLE.interpreter:ROLE.unknown)&&r.speakerId===null));
+ }
+ session.clear();assert.deepEqual(session.snapshot().rows,[]);
 }
-assert.equal(core.roleForSource('yo','en'),'INTÉRPRETE');assert.equal(core.roleForSource('yo','es'),'INTÉRPRETE');checks+=2;
-// Existing short-fragment uncertainty must survive: no voice/source guessed.
-assert.equal(core.segmentCaptionText('ZXQV')[0].language,'unknown');checks++;
-console.log(JSON.stringify({suite:'caption-language-spans',checks,result:'PASS',environment:'Node / synthetic nonclinical phrases',speakerDiarization:false,windowsAcceptance:false}));
+console.log(JSON.stringify({suite:'caption-language-spans',cases:cases.length,result:'PASS',environment:'synthetic provider labels only',realRecognition:false,speakerDiarization:false}));

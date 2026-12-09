@@ -101,6 +101,7 @@ async function captureOne(tab,reason){
   }
 }
 async function captureActive(reason){
+  return {ok:true,skipped:"screenshots-disabled-pending-privacy-review",results:[]};
   var tabs=await chrome.tabs.query({active:true,url:[TARGET_ORIGIN+"/*"]});
   var results=[];
   for(var i=0;i<(tabs||[]).length;i+=1){
@@ -113,7 +114,7 @@ function request(reason){
   return queue;
 }
 function start(){
-  try{chrome.alarms.create(ALARM_NAME,{delayInMinutes:0.1,periodInMinutes:PERIOD_MINUTES});}catch(error){rec("PLATFORM_SCREENSHOT_ALARM_ERROR",{error:String(error)},"warn");}
+  try{chrome.alarms.clear(ALARM_NAME);}catch(_){}
 }
 function configure(options){configured=Object.assign(configured,options||{});return{ok:true,alarm:ALARM_NAME,periodMinutes:PERIOD_MINUTES,maxRawBytes:MAX_RAW_BYTES};}
 global.SignalPlatformScreenshot={configure:configure,start:start,captureActive:captureActive,request:request,constants:{alarm:ALARM_NAME,periodMinutes:PERIOD_MINUTES,maxRawBytes:MAX_RAW_BYTES,targetOrigin:TARGET_ORIGIN}};

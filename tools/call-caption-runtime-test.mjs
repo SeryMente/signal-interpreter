@@ -1,23 +1,20 @@
-import fs from "node:fs";
-import vm from "node:vm";
-import assert from "node:assert/strict";
-const background=fs.readFileSync("extension/background.js","utf8");
-function harness(){
- const local={effectifState:{callId:"call-a",callSourceTabId:7},effectifConfig:{}};
- const events=[];let closed=0,starts=0,stops=0,context={};let forbidden=0;
- const poison=()=>{forbidden++;throw new Error("audio path forbidden");};
- const sb={Date,Number,String,Object,Promise,normalizeHotloadState:x=>x,normalizeStateShape:x=>x,baseState:()=>({}),hasActiveCall:s=>!!s.callId,record:(action,payload)=>events.push({action,payload}),
-  chrome:{storage:{local:{get:async()=>structuredClone(local)}},offscreen:{hasDocument:async()=>true,closeDocument:async()=>{closed++;}},tabCapture:{getMediaStreamId:poison}},
-  SignalGroqTranscriber:{ready:poison,transcribe:poison},SignalCaptionBridge:{getContext:()=>context,start(tabId,callId){context={tabId,callId};starts++;},stop(){context={};stops++;}}};
- sb.runExtensionScript=spec=>sb.chrome.scripting.executeScript(spec); sb.SignalCaptionLab=sb.SignalCaptionLab||{active:()=>false}; vm.createContext(sb);vm.runInContext(background.slice(background.indexOf("  var captionControlQueue"),background.indexOf("\n  try {\n    SignalCaptionBridge.onCaption")),sb);
- return {sb,local,events,counts:()=>({closed,starts,stops,forbidden})};
-}
-const h=harness();await Promise.all([h.sb.setCaptionPreviewForActiveCall(true,"call-start"),h.sb.setCaptionPreviewForActiveCall(true,"native-recovery")]);
-assert.deepEqual(h.counts(),{closed:1,starts:1,stops:0,forbidden:0});
-assert.ok(h.events.some(e=>e.payload.captureScope==="native-text-only"&&e.payload.audioReplay===false));
-h.local.effectifState.callId=null;assert.equal((await h.sb.setCaptionPreviewForActiveCall(false,"call-ended")).enabled,false);assert.equal(h.counts().stops,1);
-h.local.effectifState.callId="call-b";await h.sb.setCaptionPreviewForActiveCall(true,"new-call");assert.equal(h.counts().starts,2);
-h.local.effectifConfig.liveCaptionOverlayEnabled=false;await h.sb.setCaptionPreviewForActiveCall(true,"disabled");assert.equal(h.counts().stops,2);
-assert.equal(h.counts().forbidden,0);
-assert.ok(background.indexOf('checkpointCallObservability("call-ended", closedCallId, finalState).then')<background.indexOf('return reconcileOfficialEarningsAfterCall(closedCallId)'));
-console.log("CALL_CAPTION_NATIVE_ONLY_RUNTIME_TEST=PASS");
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const bg=fs.readFileSync('extension/background.js','utf8'),stub=fs.readFileSync('extension/transcription-disabled.js','utf8');
+const local={effectifState:{callId:'call-a',callStartedAt:'2026-01-01',callSourceTabId:7},effectifConfig:{}};
+const events=[];let closed=0,forbidden=0;const poison=()=>{forbidden++;throw Error('audio path forbidden')};
+const sb={Date,Number,String,Object,Promise,normalizeHotloadState:x=>x,normalizeStateShape:x=>x,baseState:()=>({}),hasActiveCall:s=>!!(s.callId&&s.callStartedAt),record:(action,payload)=>events.push({action,payload}),chrome:{storage:{local:{get:async()=>structuredClone(local)}},offscreen:{hasDocument:async()=>true,closeDocument:async()=>{closed++;}},tabCapture:{getMediaStreamId:poison},runtime:{connectNative:poison,sendNativeMessage:poison}},SignalGroqTranscriber:{ready:poison,transcribe:poison},fetch:poison};
+sb.self=sb;vm.createContext(sb);vm.runInContext(stub,sb);
+const start=bg.indexOf('  var captionControlQueue'),end=bg.indexOf('\n  try {\n    SignalCaptionBridge.onCaption',start);assert(start>=0&&end>start);vm.runInContext(bg.slice(start,end),sb);
+const a=await Promise.all([sb.setCaptionPreviewForActiveCall(true,'call-start'),sb.setCaptionPreviewForActiveCall(true,'native-recovery')]);
+assert.equal(closed,1);assert.equal(forbidden,0);
+assert(a.every(r=>r.captionMode==='transcription-temporarily-disabled'&&!r.audioCaptured&&!r.audioReplayed));
+assert(events.some(e=>e.payload.captureScope==='transcription-temporarily-disabled'&&e.payload.audioReplay===false&&!e.payload.microphone&&!e.payload.tabAudio));
+assert.equal(sb.SignalCaptionBridge.getStatus().active,false);assert.equal(sb.SignalCaptionBridge.getContext().callId,null);
+local.effectifState.callId=null;assert.equal((await sb.setCaptionPreviewForActiveCall(false,'call-ended')).enabled,false);
+local.effectifState.callId='call-b';await sb.setCaptionPreviewForActiveCall(true,'new-call');assert.equal(sb.SignalCaptionBridge.isFresh(),false);assert.equal(sb.SignalCaptionBridge.getContext().callId,null);
+local.effectifConfig.liveCaptionOverlayEnabled=false;assert.equal((await sb.setCaptionPreviewForActiveCall(true,'disabled')).enabled,false);assert.equal(forbidden,0);assert.equal(closed,1);
+const checkpoint=bg.indexOf('checkpointCallObservability("call-ended", closedCallId, finalState).then'),earn=bg.indexOf('return reconcileOfficialEarningsAfterCall(closedCallId)');
+assert(checkpoint>=0&&earn>checkpoint);
+console.log('CALL_CAPTION_DISABLED_RUNTIME_TEST=PASS');
