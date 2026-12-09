@@ -10,19 +10,21 @@ const helper=content.slice(content.indexOf('  function clearAuthorizationRetry('
 const fn=diagnosticHelper+helper+content.slice(content.indexOf('  async function autoAnswer() {'),content.indexOf('  function emitAutoAnswerReadiness'));
 let checks=0;
 function harness({mode='Audio interpreting',grant=true,grantError='not-authorized',labLocked=false,presenceArmed=true,autoEnabled=true,availability='online',buttonPresent=true}={}){
- let clicks=0,release=null,route=false,visible=true,dialogVisible=true,events=[],releaseRequests=[],timers=[],authorizationRequests=0,grantValue=grant;
+ let clicks=0,release=null,route=false,visible=true,dialogVisible=true,events=[],releaseRequests=[],timers=[],authorizationRequests=0,grantValue=grant,lastGrantExpiry=0;
+ const fixtureArm="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
  const button={disabled:false,isConnected:true,textContent:'Connect',getAttribute:()=>null,click(){clicks++}};
  const dialog={innerText:'Caller is requesting interpretation '+mode,querySelectorAll:()=>buttonPresent?[button]:[],contains:el=>el===button};
  const ctx={
   Date,Promise,Set,WeakSet,Map,Array,Math,performance,crypto,
   chrome:{runtime:{sendMessage:(message)=>{
    if(message.type==='SIGNAL_PRESENCE_RELEASE'){releaseRequests.push(message);return Promise.resolve({ok:true,released:true});}
+   if(message.type==='SIGNAL_PRESENCE_VALIDATE')return Promise.resolve({ok:true,generation:2,armIdentity:fixtureArm,expiresAt:lastGrantExpiry});
    if(message.type==='SIGNAL_PRESENCE_AUTHORIZE')authorizationRequests++;
    return new Promise(r=>{release=r});
   }}},
   document:{querySelectorAll:()=>dialogVisible?[dialog]:[]},
-  config:{autoAnswerEnabled:autoEnabled,observationEnabled:true},
-  labSafetyLock:labLocked,presenceState:{armed:presenceArmed,generation:2,reason:presenceArmed?'explicit-availability':'worker-start-confirm-again'},
+  config:{autoAnswerEnabled:autoEnabled,observationEnabled:true},revokedAuthorizationRequestId:null,
+  labSafetyLock:labLocked,presenceState:{armed:presenceArmed,generation:2,armIdentity:fixtureArm,reason:presenceArmed?'explicit-availability':'worker-start-confirm-again'},
   clickedAttempts:new Set(),pendingAttempts:new Set(),pendingConnect:new WeakSet(),
   authorizationRetryCounts:new Map(),authorizationRetryTimers:new Map(),authorizationRetryExhausted:new Set(),
   lastIncomingSignature:'',incomingAttemptId:null,lastIncomingDialogElement:null,lastIncomingBlockedSignature:'',
@@ -50,7 +52,7 @@ function harness({mode='Audio interpreting',grant=true,grantError='not-authorize
  vm.createContext(ctx);vm.runInContext(fn+'\nthis.run=autoAnswer;',ctx);
  return {
   ctx,button,dialog,clicks:()=>clicks,events:()=>events,
-  release:()=>{if(release)release(grantValue?{ok:true,generation:2,expiresAt:Date.now()+500}: {ok:false,error:grantError});},
+  release:()=>{if(release){lastGrantExpiry=Date.now()+500;release(grantValue?{ok:true,generation:2,armIdentity:fixtureArm,expiresAt:lastGrantExpiry}: {ok:false,error:grantError});}},
   setGrant:(value,error='not-authorized')=>{grantValue=value;grantError=error;},
   authorizationRequests:()=>authorizationRequests,
   releaseRequests:()=>releaseRequests,timers:()=>timers,

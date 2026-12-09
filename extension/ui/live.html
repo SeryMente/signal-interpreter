@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Signal Interpreter · Live</title>
+  <title>Signal Interpreter · Historial de transcripción</title>
   <link rel="icon" type="image/png" sizes="16x16" href="../icons/icon16.png">
   <link rel="stylesheet" href="live.css">
 </head>
@@ -11,7 +11,7 @@
   <header class="topbar">
     <div class="brand">
       <span>SIGNAL INTERPRETER</span>
-      <strong>LIVE</strong>
+      <strong id="readerBrand">HISTORIAL</strong>
     </div>
     <div class="live-state"><i id="groqDot"></i><span id="groqStatus">HISTORIAL · SIN CAPTURA</span><span class="sep">·</span><span id="participantSummary">2 PARTICIPANTES</span></div>
     <div class="toolbar">
@@ -21,7 +21,7 @@
       <button data-view="triptych" class="tool">TRÍPTICO</button>
       <button id="focusBtn" class="tool">FOCO</button>
       <button id="exportDiagnostic" class="tool">DESCARGAR LOG</button><button id="syncDiagnostic" class="tool">SINCRONIZAR LOG</button>
-      <button id="captureToggle" class="tool" disabled title="La voz se inicia desde el control de la llamada">INICIA DESDE LLAMADA</button>
+      <button id="captureToggle" class="tool" disabled title="La captura de transcripción está desactivada temporalmente">CAPTURA DESACTIVADA</button>
       <button id="clear" class="tool danger">LIMPIAR</button>
     </div>
   </header>
@@ -64,17 +64,17 @@
 
     <aside class="controls">
       <section class="status-card"><div><span>MICRÓFONO</span><b id="micText">Esperando</b></div><div><span>AUDIO DE PESTAÑA</span><b id="audioText">Esperando</b></div>
-        <div><span>CAPTURA</span><b id="groqText">Desconectado</b></div>
-        <div><span>FUENTE</span><b>Historial conservado</b></div>
-        <div><span>ENTRADA</span><b>Texto; sin adquisición de audio</b></div>
+        <div><span>TRANSCRIPCIÓN</span><b id="groqText">Desactivada temporalmente</b></div>
+        <div><span>FUENTE</span><b id="readerSource">Historial conservado</b></div>
+        <div><span>ENTRADA</span><b id="readerInput">Texto; sin adquisición de audio</b></div>
         <div><span>SEGMENTOS</span><b id="segmentCount">0</b></div>
       </section>
 
       <section class="speaker-card">
         <span class="eyebrow">ASIGNACIÓN RÁPIDA</span>
-        <p>Esta ventana conserva sesiones históricas y notas manuales. Los subtítulos nativos nuevos aparecen en el overlay de la llamada; no se graba audio.</p>
+        <p id="readerExplanation">Esta ventana conserva sesiones históricas y notas manuales. En modo historial no se adquiere ni graba audio.</p>
         <div class="hotkeys"><kbd>1</kbd> CLIENTE <kbd>2</kbd> YO</div>
-        <div id="participantDetection" class="detection">Captura de audio deshabilitada</div>
+        <div id="participantDetection" class="detection">Transcripción automática desactivada</div>
       </section>
 
       <section class="composer"><div class="mic-head"><span class="eyebrow">NOTA MANUAL</span><span class="eyebrow">SIN AUDIO</span></div>
