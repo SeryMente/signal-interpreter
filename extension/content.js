@@ -483,21 +483,27 @@
   }
   function readAvailabilityState() {
     var candidates = document.querySelectorAll("button,[role='button'],[aria-label],[title],[data-testid]");
-    var controls = [];
-    // Same first 320 visible controls, without layout reads for the unused tail.
-    for (var i = 0; i < candidates.length && controls.length < 320; i += 1) {
-      if (visibleElement(candidates[i])) controls.push(candidates[i]);
-    }
-    var signals = controls.map(function (element) {
-      return normalized([
+    var onlinePattern = /(?:click to go offline|you are online|go offline|status[:\s]+online|online status)/i;
+    var visibleCount = 0;
+    var signals = [];
+    // Preserve the original first 320 visible controls and online precedence.
+    // A complete positive match cannot be changed by appending other signals.
+    // Ambiguous/offline and phrases spanning controls still use the full snapshot.
+    for (var i = 0; i < candidates.length && visibleCount < 320; i += 1) {
+      var element = candidates[i];
+      if (!visibleElement(element)) continue;
+      visibleCount += 1;
+      var signal = normalized([
         element.getAttribute("aria-label") || "",
         element.getAttribute("title") || "",
         element.getAttribute("data-testid") || "",
         element.textContent || ""
       ].join(" "));
-    }).filter(Boolean);
+      if (onlinePattern.test(signal)) return "online";
+      if (signal) signals.push(signal);
+    }
     var text = signals.join(" ");
-    if (/(?:click to go offline|you are online|go offline|status[:\s]+online|online status)/i.test(text)) return "online";
+    if (onlinePattern.test(text)) return "online";
     if (/(?:click to go online|you are offline|go online|status[:\s]+offline|offline status)/i.test(text)) return "offline";
     return "unknown";
   }
@@ -1022,9 +1028,11 @@
     }
     var modality = /Audio interpreting/i.test(incomingText) ? "OPI" :
       /Video interpreting/i.test(incomingText) ? "VRI" : "UNKNOWN";
-    var button = Array.from(incomingDialog.querySelectorAll("button,[role='button']")).filter(visibleElement).find(function (element) {
+    // Read labels first; perform layout reads only for possible Connect controls.
+    // find() preserves the first visible match and stops at that match.
+    var button = Array.from(incomingDialog.querySelectorAll("button,[role='button']")).find(function (element) {
       var label = normalized(element.getAttribute("aria-label") || element.textContent || "");
-      return /^Connect$/i.test(label);
+      return /^Connect$/i.test(label) && visibleElement(element);
     }) || null;
     var signature = modality + "|" + !!button + "|" + (button ? !!button.disabled : "none");
     var newIncoming = !incomingAttemptId || incomingDialog !== lastIncomingDialogElement;

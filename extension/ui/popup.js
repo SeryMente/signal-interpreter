@@ -430,6 +430,14 @@
       });
     });
   });
+  var incomingNoticeFallback=$("enableIncomingNoticeFallback");
+  if(incomingNoticeFallback && chrome.permissions && chrome.permissions.request){
+    incomingNoticeFallback.addEventListener("click",function(){
+      chrome.permissions.request({permissions:["notifications"]}).then(function(ok){
+        status(ok?"Avisos visuales del sistema habilitados":"Avisos del sistema no habilitados",!ok);
+      }).catch(function(){status("No se pudo habilitar el aviso del sistema",true);});
+    });
+  }
   $("sound").addEventListener("click", function () {
     chrome.runtime.sendMessage({ type: "EFFECTIF_TEST_SOUND", volume: config.volume }, function (response) {
       status(response && response.ok ? "Sonido reproducido" : "No se pudo reproducir el sonido", !(response && response.ok));

@@ -170,11 +170,11 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
   incomingAttemptId:null,lastAvailability:'',routeTemplate:()=>'/profile/<ID>',location:{origin:'https://example.invalid',pathname:'/profile/fixture'},RUNTIME_VERSION:'fixture',
   emit:(action,payload)=>emitted.push({action,payload}),setInterval:()=>1,clearInterval(){}};
  vm.createContext(ctx);vm.runInContext(helpers+';this.detect=detectAvailability;this.readiness=autoAnswerReadiness;this.read=readAvailabilityState;',ctx);
- assert.equal(ctx.detect(),'online');assert.equal(scans,1);assert.equal(visibleReads,639);assert.equal(writes,1);
+ assert.equal(ctx.detect(),'online');assert.equal(scans,1);assert.equal(visibleReads,1,'complete online match avoids unused layout reads');assert.equal(writes,1);
  assert.equal(ctx.detect(),'online');assert.equal(scans,2);assert.equal(writes,1,'unchanged favicon is not written again');
  assert.equal(emitted.filter(e=>e.action==='AUTO_ANSWER_READINESS').length,2,'readiness evidence retained');
  assert.equal(emitted.filter(e=>e.action==='AVAILABILITY_STATE').length,1,'state transitions retained');
- status='offline';assert.equal(ctx.detect(),'offline');assert.equal(end,1);assert.equal(writes,2);
+ status='offline';const beforeOffline=visibleReads;assert.equal(ctx.detect(),'offline');assert.equal(visibleReads-beforeOffline,639,'offline still examines the entire bounded visible set');assert.equal(end,1);assert.equal(writes,2);
  assert.equal(ctx.readiness().ready,false,'fresh offline check blocks');assert.equal(scans,4);
  status='unknown';assert.equal(ctx.readiness().ready,false,'unknown remains fail closed');
  status='online';ctx.presenceState.armed=false;assert.equal(ctx.readiness().ready,false,'presence remains required');
@@ -193,4 +193,224 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
  assert.ok(obs.indexOf('autoAnswer("mutation")')<obs.indexOf('mapScreen("mutation")'));
  assert.ok(!obs.includes('syncPageFavicon()'));
  console.log('P0_LIGHTWEIGHT=PASS (bounded equivalent scan, single observation, unchanged favicon, offline/unknown/guard transitions, fresh checks, priority)');
+}
+
+
+/* EXT-018 follow-up: differential stable-DOM proof against the prior exact algorithm. */
+{
+ const src=fs.readFileSync('extension/content.js','utf8').replace(/\r\n/g,'\n');
+ const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);assert.ok(i>=0&&j>i);return src.slice(i,j);};
+ const actual=cut('  function readAvailabilityState() {','  function syncPageFavicon(');
+ const currentButton=cut('    var button = Array.from(incomingDialog.querySelectorAll','    var signature = modality');
+ const normalize=v=>String(v||'').replace(/\s+/g,' ').trim();
+ const oldRead=(elements,visible)=>{const controls=[];for(let i=0;i<elements.length&&controls.length<320;i++)if(visible(elements[i]))controls.push(elements[i]);const text=controls.map(e=>normalize([e.getAttribute('aria-label')||'',e.getAttribute('title')||'',e.getAttribute('data-testid')||'',e.textContent||''].join(' '))).filter(Boolean).join(' ');
+  if(/(?:click to go offline|you are online|go offline|status[:\s]+online|online status)/i.test(text))return 'online';if(/(?:click to go online|you are offline|go online|status[:\s]+offline|offline status)/i.test(text))return 'offline';return 'unknown';};
+ const el=(label,visible=true,title='',testid='',text='')=>({visible,textContent:text,getAttribute:k=>({'aria-label':label,title,'data-testid':testid})[k]??null});
+ let list=[],layout=0;const ctx={Array,normalized:normalize,document:{querySelectorAll:()=>list},visibleElement:e=>{layout++;return e.visible;},incomingDialog:{querySelectorAll:()=>list}};
+ vm.createContext(ctx);vm.runInContext(actual+';this.read=readAvailabilityState;',ctx);
+ const choose=new vm.Script(currentButton+';this.selection=button;');
+ let count=0,buttons=0;
+ function check(elements){list=elements;layout=0;const ref=oldRead(list, e=>e.visible);const result=ctx.read();assert.equal(result,ref,'stable DOM availability equivalence case '+count);count++;return {result,layout};}
+ const blank=()=>el('other');const blanks=n=>Array.from({length:n},blank);
+ assert.deepEqual(check([el('You are online'),...blanks(9999)]),{result:'online',layout:1});
+ assert.deepEqual(check([...blanks(319),el('You are online'),el('offline status')]),{result:'online',layout:320});
+ assert.deepEqual(check([...blanks(320),el('You are online')]),{result:'unknown',layout:320});
+ assert.equal(check([el('You are offline'),el('Go offline')]).result,'online','original online precedence preserved');
+ assert.equal(check([el('You are'),el('online')]).result,'online','cross-control positive phrase retained');
+ assert.equal(check([el('status:'),el(''),el('offline')]).result,'offline','cross-control negative phrase retained');
+ assert.equal(check([el('You are online',false),el('You are offline')]).result,'offline');
+ assert.equal(check([el('You are offline',false),el('unknown')]).result,'unknown');
+ assert.equal(check([el('',true,'status:', 'online','')]).result,'online');
+ let seed=20261208;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
+ const phrases=['','other','status:','online','offline','Click to go','go offline','go online','You are','online status','offline status','  YOU   ARE ONLINE  ','hidden','status','\tOnline','Status : OFFLINE'];
+ for(let k=0;k<512;k++){const n=rand(801);const controls=Array.from({length:n},()=>el(phrases[rand(phrases.length)],rand(5)!==0,phrases[rand(phrases.length)],'',phrases[rand(phrases.length)]));check(controls);}
+ function compareButtons(elements){list=elements;layout=0;const ref=list.filter(e=>e.visible).find(e=>/^Connect$/i.test(normalize(e.getAttribute('aria-label')||e.textContent||'')))||null;choose.runInContext(ctx);assert.equal(ctx.selection,ref);buttons++;return layout;}
+ assert.equal(compareButtons([el('Connect'),...blanks(9999)]),1);
+ assert.equal(compareButtons([...blanks(9999),el('Connect')]),1);
+ assert.equal(compareButtons(blanks(10000)),0);
+ const hidden=el('Connect',false),first=el(' Connect '),second=el('Connect');first.disabled=true;
+ assert.equal(compareButtons([hidden,first,second]),2);assert.equal(ctx.selection,first,'disabled first visible match must not be replaced');
+ assert.equal(compareButtons([el('Other',true,'','', 'Connect'),el('',true,'','','CONNECT')]),1);
+ for(let k=0;k<256;k++){const n=rand(301);compareButtons(Array.from({length:n},()=>el(['Connect',' CONNECT ','Other','', 'Disconnect'][rand(5)],rand(3)!==0,'','',rand(2)?'Connect':'Other')));}
+ console.log(JSON.stringify({result:'P0_EARLY_EXIT_PASS',availabilityCases:count,buttonCases:buttons,layoutReadsFirstOnline10000:1,layoutReadsLastConnect10000:1,layoutReadsNoConnect10000:0,guardsUnchanged:true,synthetic:true}));
+}
+
+
+/* SI-AUTO-EXT-017: route-notice regression. Test the actual packaged functions. */
+{
+ const source=fs.readFileSync('extension/background.js','utf8');
+ const section=source.slice(source.indexOf('function installIncomingRouteNotice(api, dependencies)'),source.indexOf('  installIncomingRouteNotice(chrome,{'));
+ assert.ok(section.startsWith('function installIncomingRouteNotice') && section.length>1000);
+ const context=vm.createContext({URL,Date,console,setTimeout:()=>0,clearTimeout:()=>{}});
+ vm.runInContext(section+';this.install=installIncomingRouteNotice;',context);
+ const evt=()=>({handlers:[],addListener(fn){this.handlers.push(fn)},emit(...a){this.handlers.forEach(f=>f(...a))}});
+ const url='https://app.cloudinterpreter.com/call/';
+ const state={};
+ let clock=1000,seq=0,perm=true, restricted=new Set();
+ let tabs=new Map([[7,{id:7,windowId:4,url:url+'A',active:false}],[9,{id:9,windowId:1,url:'https://example.com',active:true}]]);
+ let injected=[],created=[],cleared=[],activated=[],focused=[],voice=[];
+ const make=()=>({
+  runtime:{id:'ext',getURL:p=>'chrome-extension://ext/'+p,onMessage:evt()},
+  storage:{session:{get:async k=>({[k]:state[k]}),set:async v=>Object.assign(state,JSON.parse(JSON.stringify(v)))}},
+  tabs:{onUpdated:evt(),onActivated:evt(),get:async id=>tabs.get(id),query:async()=>[...tabs.values()].filter(t=>t.active),
+    update:async(id,opt)=>{assert.deepEqual(JSON.parse(JSON.stringify(opt)),{active:true});activated.push(id);return tabs.get(id)}},
+  windows:{onFocusChanged:evt(),update:async(id,opt)=>{assert.deepEqual(JSON.parse(JSON.stringify(opt)),{focused:true});focused.push(id)}},
+  scripting:{executeScript:async spec=>{if(restricted.has(spec.target.tabId))throw Error('restricted');injected.push(spec);return [{result:true}]}},
+  permissions:{contains:async()=>perm,onAdded:evt()},
+  notifications:{onClicked:evt(),create:async(id,o)=>{assert.equal(o.silent,true);created.push({id,o})},clear:async id=>cleared.push(id)}
+ });
+ const deps={now:()=>clock,uuid:()=>('token-'+(++seq)),iconPath:'extension/icons/icon128.png',privateVoice:async n=>voice.push(n),report:()=>{}};
+ let a=make(), n=context.install(a,deps);
+ const wait=()=>new Promise(r=>setImmediate(r));
+ assert.equal(n.routeId(url+'A'),'A');
+ for(const bad of ['https://app.cloudinterpreter.com/profile/A','https://app.cloudinterpreter.com/call/A/rating','https://example.com/call/A','http://app.cloudinterpreter.com/call/A','https://app.cloudinterpreter.com/call/'])assert.equal(n.routeId(bad),null);
+ assert.equal(await n.activate(7,{status:'complete'}),false,'status-only must not announce');
+ assert.equal(await n.activate(7,{url:url+'WRONG'}),false,'stale route');
+ assert.equal(await n.activate(7,{url:url+'A'}),true);await wait();
+ assert.equal(injected.length,1);assert.equal(injected[0].target.tabId,9);
+ assert.equal(voice.length,1);assert.equal(activated.length,0);assert.equal(focused.length,0);
+ assert.equal(await n.activate(7,{url:url+'A'}),false,'duplicate');
+ const overlayFn=injected[0].func.toString();
+ const nodes=[],animations=[],messages=[];
+ class FakeNode {
+  constructor(tag){this.tagName=tag.toUpperCase();this.isConnected=false;this.children=[];this.handlers={};this.styles={};this.style={setProperty:(k,v)=>{this.styles[k]=v}};this.clientWidth=1366;this.clientHeight=768;nodes.push(this)}
+  contains(n){return n===this||this.children.some(c=>c.contains(n))}
+  getBoundingClientRect(){const left=parseFloat(this.styles.left)||1038,top=parseFloat(this.styles.top)||18;return {left,top,right:left+310,bottom:top+72,width:310,height:72}}
+  setAttribute(){} attachShadow(){this.shadow=new FakeNode('shadow');return this.shadow}
+  append(...items){for(const i of items){this.children.push(i);i.isConnected=true}}
+  remove(){this.isConnected=false}
+  addEventListener(k,cb){this.handlers[k]=cb}
+  animate(frames,opts){animations.push({frames,opts})}
+ }
+ const noop=()=>{};const win={addEventListener:noop,removeEventListener:noop,visualViewport:null};
+ const doc={documentElement:new FakeNode('html'),fullscreenElement:null,createElement:t=>new FakeNode(t),getElementById:()=>null,querySelectorAll:()=>[],addEventListener:noop,removeEventListener:noop};
+ const geometry={window:win,location:{origin:"https://fixture.invalid"},requestAnimationFrame:()=>1,cancelAnimationFrame:noop,clearTimeout:noop,getComputedStyle:()=>({display:"block",visibility:"visible"})};
+ const dom=vm.createContext({...geometry,Date:{now:()=>clock},document:doc,matchMedia:()=>({matches:false}),setTimeout:()=>0,chrome:{runtime:{sendMessage:async m=>messages.push(m)}}});
+ assert.equal(vm.runInContext('('+overlayFn+')("notice-1",11000)',dom),true);
+ assert.equal(animations.length,2);assert.match(animations[0].frames[0].transform,/translateX/);assert.equal(animations[0].opts.duration,300);
+ assert.match(animations[1].frames[1].transform,/scale/);
+ const button=nodes.find(x=>x.tagName==='BUTTON');
+ button.handlers.click({isTrusted:false});assert.equal(messages.length,0);
+ button.handlers.click({isTrusted:true,preventDefault(){},stopPropagation(){}});await wait();
+ assert.equal(messages.length,1);assert.equal(messages[0].token,'notice-1');
+ assert.equal(vm.runInContext('('+overlayFn+')("notice-1",11000)',dom),false,'dismissed notice is not redrawn');
+ const reduced=vm.createContext({...geometry,Date:{now:()=>clock},document:doc,matchMedia:()=>({matches:true}),setTimeout:()=>0,chrome:{runtime:{sendMessage:async()=>{}}}});
+ const priorAnim=animations.length;assert.equal(vm.runInContext('('+overlayFn+')("notice-r",11000)',reduced),true);assert.equal(animations.length,priorAnim);
+ // A service worker restart shares the session storage and must not repeat voice.
+ a=make();n=context.install(a,deps);assert.equal(await n.activate(7,{url:url+'A'}),false);await wait();assert.equal(voice.length,1);
+ const notice=(await n.read()).active;assert.equal(await n.focus('wrong-token'),false);
+ // Move the original tab into another window before click. The tab ID is authoritative.
+ tabs.get(7).windowId=22;assert.equal(await n.focus(notice.token),true);
+ assert.deepEqual(activated,[7]);assert.deepEqual(focused,[22]);assert.equal(await n.focus(notice.token),false);
+ // Restricted page: silent native fallback, click focuses only the existing tab.
+ restricted.add(9);tabs.get(7).url=url+'B';clock=2000;
+ a.tabs.onUpdated.emit(7,{url:url+'B'});await wait();await wait();
+ assert.equal(created.length,1);assert.equal(created[0].o.silent,true);
+ const nativeId=created[0].id; a.notifications.onClicked.emit(nativeId);await wait();await wait();
+ assert.deepEqual(activated,[7,7]);assert.deepEqual(focused,[22,22]);
+ // Permission denial remains quiet; stale tab and expired token must not focus.
+ perm=false;tabs.get(7).url=url+'C';clock=3000;
+ assert.equal(await n.activate(7,{url:url+'C'}),true);await wait();assert.equal(created.length,1);
+ const c=(await n.read()).active;tabs.get(7).url='https://app.cloudinterpreter.com/profile/A';
+ assert.equal(await n.focus(c.token),false);
+ tabs.get(7).url=url+'D';clock=4000;assert.equal(await n.activate(7,{url:url+'D'}),true);await wait();
+ const late=(await n.read()).active;clock=15000;assert.equal(await n.focus(late.token),false);
+ // No APIs for creation/navigation exist in the harness, and none were invoked.
+ assert.deepEqual(activated,[7,7]);
+ // Late visual unavailability uses only the existing silent native fallback.
+ perm=true;restricted.clear();tabs.get(7).url=url+'E';clock=16000;
+ assert.equal(await n.activate(7,{url:url+'E'}),true);await wait();
+ const eNotice=(await n.read()).active, beforeFallback=created.length, beforeFocus=focused.length, beforeVoice=voice.length;
+ const listener=a.runtime.onMessage.handlers[0];
+ const fallback=(token,sender={id:'ext',tab:{id:9}})=>new Promise(resolve=>{
+   const admitted=listener({type:'SIGNAL_INCOMING_ROUTE_NOTICE_VISUAL_UNAVAILABLE',token},sender,resolve);
+   if(!admitted)resolve({ok:false,rejected:true});
+ });
+ assert.equal((await fallback(eNotice.token,{id:'other',tab:{id:9}})).ok,false);
+ assert.equal((await fallback('wrong-token')).ok,false);
+ assert.equal((await fallback(eNotice.token)).ok,true);
+ assert.equal(created.length,beforeFallback+1);assert.equal(created.at(-1).o.silent,true);
+ assert.equal((await fallback(eNotice.token)).ok,true);assert.equal(created.length,beforeFallback+1);
+ assert.equal(focused.length,beforeFocus);assert.equal(voice.length,beforeVoice);
+ perm=false;tabs.get(7).url=url+'F';clock=17000;assert.equal(await n.activate(7,{url:url+'F'}),true);await wait();
+ const fNotice=(await n.read()).active;assert.equal((await fallback(fNotice.token)).ok,false);
+ assert.equal(created.length,beforeFallback+1);
+ perm=true;tabs.get(7).url='https://app.cloudinterpreter.com/profile/A';
+ assert.equal((await fallback(fNotice.token)).ok,false);assert.equal(created.length,beforeFallback+1);
+ console.log('LATE_VISUAL_FALLBACK=PASS (wrong sender/token, silent dedupe, no focus/voice, denied permission, stale route)');
+ const manifest=JSON.parse(fs.readFileSync('manifest.json','utf8'));
+ assert.ok(manifest.optional_permissions.includes('notifications'));
+ assert.ok(!manifest.permissions.includes('notifications'),'no mandatory warning permission');
+ console.log('INCOMING_ROUTE_NOTICE=PASS (route, dedupe, restart, animation, reduced motion, trusted click, moved window, stale/expired tab, silent fallback)');
+ const off=fs.readFileSync('extension/offscreen.js','utf8');
+ const privateSource=off.slice(off.indexOf('// SI_PRIVATE_INCOMING_VOICE_BEGIN'),off.indexOf('// SI_PRIVATE_INCOMING_VOICE_END'));
+ assert.ok(privateSource.includes('setSinkId') && !privateSource.includes('getUserMedia'));
+ const voiceMatch=off.match(/const SI_PRIVATE_VOICE_WAV="data:audio\/wav;base64,([^"]+)";/);
+ assert.ok(voiceMatch);
+ const {createHash}=await import('node:crypto');
+ assert.equal(createHash('sha256').update(Buffer.from(voiceMatch[1],'base64')).digest('hex'),'0df933ae49db851b45166ac757149d789e376fc16409efb79927486f3f4f035f');
+ const audioCtx=vm.createContext({Date,setTimeout:()=>1,clearTimeout:()=>{}});
+ vm.runInContext(privateSource+';this.play=playPrivateIncomingVoice;',audioCtx);
+ const proof={schema:'si-private-audio-proof/v1',operatorAccepted:true,privateEndpoint:true,digitalIsolationPassed:true,acousticIsolationPassed:true,unplugIsolationPassed:true,captureScopeVerified:true,hardwareFailClosedPassed:true,sinkId:'headset-only',topologyFingerprint:'fp',evidenceRef:'synthetic',validUntil:9000};
+ const fixture=(p,opts={})=>{
+   let plays=0,pauses=0,change=()=>{},proofChange=()=>{},handlers={},srcWrites=0;
+   const audio={sinkId:'',setSinkId:async function(id){if(opts.deny)throw Error('denied');this.sinkId=opts.wrong?'default':id;if(opts.change)change()},
+     set src(v){srcWrites++;},addEventListener:(k,f)=>handlers[k]=f,play:async()=>{plays++;if(opts.revoke)proofChange();else handlers.ended()},pause:()=>{pauses++},removeAttribute(){},load(){}};
+   const args={now:()=>1000,storage:{get:async()=>({signalIncomingPrivateAudioProof:p})},
+     media:{enumerateDevices:async()=>opts.absent?[]:[{kind:'audiooutput',deviceId:'headset-only',groupId:'x'}],addEventListener:(k,cb)=>change=cb,removeEventListener(){}},
+     makeAudio:()=>audio,voiceSource:'data:audio/wav;base64,SYNTHETIC',digest:async()=>opts.topology?'bad':'fp',subscribeProof:fn=>{proofChange=fn;return()=>{}}};
+   return {args,plays:()=>plays,pauses:()=>pauses,srcWrites:()=>srcWrites};
+ };
+ for(const p of [null,{...proof,sinkId:'default'},{...proof,acousticIsolationPassed:false},{...proof,hardwareFailClosedPassed:false},{...proof,validUntil:1000}]){
+   const m=fixture(p);assert.equal(await audioCtx.play(2000,m.args),false);assert.equal(m.plays(),0);assert.equal(m.srcWrites(),0);
+ }
+ for(const opt of [{absent:true},{deny:true},{wrong:true},{change:true},{topology:true}]){
+   const m=fixture(proof,opt);assert.equal(await audioCtx.play(2000,m.args),false);assert.equal(m.plays(),0);assert.equal(m.srcWrites(),0);
+ }
+ const ok=fixture(proof);assert.equal(await audioCtx.play(2000,ok.args),true);assert.equal(ok.plays(),1);assert.equal(ok.srcWrites(),1);
+ const revoked=fixture(proof,{revoke:true});assert.equal(await audioCtx.play(2000,revoked.args),false);assert.ok(revoked.pauses()>0);
+ console.log('PRIVATE_FEMALE_VOICE=PASS (asset hash, fail-closed proof, endpoint, topology, revocation; synthetic only)');
+}
+
+
+/* EXT-017 C06: pending native fallback must not serialize future notice claims. */
+{
+ const bg=fs.readFileSync('extension/background.js','utf8');
+ const section=bg.slice(bg.indexOf('function installIncomingRouteNotice(api, dependencies)'),bg.indexOf('  installIncomingRouteNotice(chrome,{'));
+ const ctx=vm.createContext({URL,Date,setTimeout:()=>1,clearTimeout:()=>{}});
+ vm.runInContext(section+';this.install=installIncomingRouteNotice;',ctx);
+ const evt=()=>({handlers:[],addListener(fn){this.handlers.push(fn)}});
+ const route='https://app.cloudinterpreter.com/call/';
+ const tabs=new Map([[7,{id:7,active:false,url:route+'fixture-a'}],[8,{id:8,active:false,url:route+'fixture-b'}],[9,{id:9,active:true,url:'https://fixture.invalid/'}]]);
+ let clock=1000,seq=0,stored={},creates=[],clears=[],voices=[],releases=[],entered;
+ let blocked=new Promise(r=>entered=r);
+ const api={runtime:{id:'fixture-extension',onMessage:evt(),getURL:p=>p},storage:{session:{get:async k=>({[k]:stored[k]}),set:async v=>Object.assign(stored,JSON.parse(JSON.stringify(v)))}},
+ tabs:{onUpdated:evt(),onActivated:evt(),get:async id=>tabs.get(id),query:async()=>[tabs.get(9)],update:async id=>tabs.get(id)},windows:{onFocusChanged:evt(),update:async()=>{}},
+ scripting:{executeScript:async()=>[{result:true}]},permissions:{contains:async()=>true,onAdded:evt()},
+ notifications:{onClicked:evt(),create:async(id,opts)=>{assert.equal(opts.silent,true);creates.push(id);await new Promise(r=>{releases.push(r);entered()})},clear:async id=>{clears.push(id);return true}}};
+ const n=ctx.install(api,{now:()=>clock,uuid:()=>('notice-'+(++seq)),iconPath:'fixture.png',privateVoice:async v=>voices.push(v.callId)});
+ const message=token=>new Promise(resolve=>{assert.equal(api.runtime.onMessage.handlers[0]({type:'SIGNAL_INCOMING_ROUTE_NOTICE_VISUAL_UNAVAILABLE',token},{id:api.runtime.id,tab:{id:9}},resolve),true)});
+ const flush=async()=>{for(let i=0;i<12;i++)await new Promise(r=>setImmediate(r))};
+ assert.equal(await n.activate(7,{url:route+'fixture-a'}),true);const a=(await n.read()).active;
+ const pending=message(a.token);await blocked;
+ let duplicateSettled=false,nextSettled=false;
+ const duplicate=message(a.token).then(v=>{duplicateSettled=true;return v});
+ clock=2000;
+ const incoming=n.activate(8,{url:route+'fixture-b'}).then(v=>{nextSettled=true;return v});
+ try {
+  await flush();assert.equal(duplicateSettled,true,'pending duplicate may not claim delivery');
+  assert.equal((await duplicate).ok,false);assert.equal(creates.length,1);
+  assert.equal(nextSettled,true,'next notice claim must not wait for OS fallback');
+  assert.equal((await n.read()).active.callId,'fixture-b');assert.deepEqual(voices,['fixture-a','fixture-b']);
+ }finally{releases.shift()();}
+ assert.equal(await incoming,true);assert.equal((await pending).ok,false,'superseded fallback must not report delivery');
+ assert.ok(clears.includes('si-incoming-'+a.token),'late stale result cleared');
+ const b=(await n.read()).active;blocked=new Promise(r=>entered=r);
+ const fresh=message(b.token);await blocked;releases.shift()();assert.equal((await fresh).ok,true);
+ assert.equal((await message(b.token)).ok,true);assert.equal(creates.length,2);
+ tabs.get(8).url=route+'fixture-c';clock=3000;assert.equal(await n.activate(8,{url:route+'fixture-c'}),true);
+ const c=(await n.read()).active;blocked=new Promise(r=>entered=r);const expiring=message(c.token);await blocked;
+ clock=c.expiresAt;releases.shift()();assert.equal((await expiring).ok,false);assert.ok(clears.includes('si-incoming-'+c.token));
+ assert.equal((await message(c.token)).ok,false);assert.equal(creates.length,3);
+ console.log('EXT017_C06_FALLBACK_CONCURRENCY=PASS (pending duplicate, nonblocking next claim, stale completion, valid dedupe, expiry)');
 }
