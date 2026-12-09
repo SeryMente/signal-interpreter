@@ -163,3 +163,39 @@ test("policy engine change requires explicit manifest authorization", () => {
   assert.equal(result.ok, false);
   assert.ok(result.errors.some(error => error.includes("explicit criticalPathAuthorization")));
 });
+
+
+test("standing routine policy accepts only verified bounded patch releases", async () => {
+  const {evaluateRoutineAuthorization, ROUTINE_RELEASE_POLICY} = await import("../scope-guard.mjs");
+  const good = {mode:"AUTOMATIC_TRUSTED", sameRepo:true, auditPassed:true, baselineAncestor:true, trustedBaseAncestor:true,
+    reference:ROUTINE_RELEASE_POLICY.id,baselineVersion:"0.10.64",candidateVersion:"0.10.65",manifestVersionOnly:true,
+    inventorySamePaths:true,trustedPolicyIntact:true,changes:[
+      {status:"M",path:".github/sprint-scope.json"},
+      {status:"M",path:"extension/content.js",sameMode:true},
+      {status:"M",path:"manifest.json",sameMode:true},
+      {status:"M",path:"payload-sha256.json",sameMode:true},
+      {status:"M",path:"tools/verify-release-package.mjs",sameMode:true,versionOnly:true},
+      {status:"M",path:".github/workflows/extension-package.yml",sameMode:true,versionOnly:true},
+      {status:"M",path:"tools/scope-guard.mjs",trustedPolicyInherited:true}
+    ]};
+  assert.equal(evaluateRoutineAuthorization(good).ok,true);
+  const cases=[
+    {mode:"REPLAY_DIAGNOSTIC"},{sameRepo:false},{auditPassed:false},{baselineAncestor:false},{trustedBaseAncestor:false},
+    {reference:"candidate self-approval"},{candidateVersion:"0.10.64"},{candidateVersion:"0.10.63"},
+    {candidateVersion:"0.11.0"},{manifestVersionOnly:false},{inventorySamePaths:false},{trustedPolicyIntact:false},
+    ...[
+      {status:"D",path:"extension/content.js"},
+      {status:"D",path:"tools/presence-guard-test.mjs"},
+      {status:"A",path:"extension/unknown.js"},
+      {status:"M",path:"extension/mic-guard-main.js"},
+      {status:"M",path:"extension/tra-opi/capture.mjs"},
+      {status:"M",path:"extension/content.js",sameMode:false},
+      {status:"M",path:"tools/presence-guard-test.mjs",versionOnly:false},
+      {status:"M",path:".github/workflows/observability-audit.yml",versionOnly:true},
+      {status:"M",path:".github/workflows/scope-guard.yml"},
+      {status:"D",path:"docs/readme.md"}
+    ].map(c=>({changes:[...good.changes,c]}))
+  ];
+  for (const bad of cases) assert.equal(evaluateRoutineAuthorization({...good,...bad}).ok,false,JSON.stringify(bad));
+  assert.equal(evaluateRoutineAuthorization({...good,changes:[...good.changes,{status:"A",path:"docs/release-note.md"}]}).ok,true);
+});

@@ -189,3 +189,115 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1].rep
     process.exitCode = 1;
   });
 }
+
+// Standing, bounded operator authorization; policy comes exclusively from trusted main.
+// The immutable floor is the installed 0.10.64 cut, not a candidate-declared baseline.
+export const ROUTINE_RELEASE_POLICY = Object.freeze({
+  id: "SI-ROUTINE-20261209-R01",
+  floor: "6b7d9f50b149dd92cd0b5b73eab538ddaf79ff4d",
+  authority: "Interprete, 2026-12-09, OBS conversation 6b199eec-3008-83e8-8358-055f6022a985: replace repetitive approval friction while preserving prior work."
+});
+const routineRuntime = new Set([
+  "extension/background.js", "extension/content.js", "extension/presence-guard.js",
+  "extension/quick-autoanswer-widget.js", "extension/telemetry-db.js",
+  "extension/observability-relay.js", "extension/observation-sync.js",
+  "extension/missed-call-observation.js", "extension/ui/dashboard-navigation.js",
+  "extension/ui/popup.js", "extension/ui/popup.html", "extension/ui/popup.css"
+]);
+const releaseMetadata = new Set([
+  "INSTALAR.ps1", "PROBAR.ps1", "INSTRUCCIONES-ENTREGA.txt",
+  "README.md", "extension/README.md", ".github/workflows/extension-package.yml"
+]);
+const isVersion = v => typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v);
+const higherPatch = (oldV, newV) => {
+  if (!isVersion(oldV) || !isVersion(newV)) return false;
+  const a = oldV.split(".").map(Number), b = newV.split(".").map(Number);
+  return a.every(Number.isSafeInteger) && b.every(Number.isSafeInteger)
+    && a[0] === b[0] && a[1] === b[1] && b[2] > a[2];
+};
+export function evaluateRoutineAuthorization(e) {
+  const reasons = [];
+  if (e.mode !== "AUTOMATIC_TRUSTED") reasons.push("automatic trusted provenance required");
+  if (!e.sameRepo) reasons.push("same repository required");
+  if (!e.auditPassed) reasons.push("successful exact audit required");
+  if (!e.baselineAncestor || !e.trustedBaseAncestor) reasons.push("certified ancestry required");
+  if (!e.reference || !e.reference.includes(ROUTINE_RELEASE_POLICY.id)) reasons.push("standing authority reference missing");
+  if (!higherPatch(e.baselineVersion, e.candidateVersion)) reasons.push("strict patch version increase required");
+  if (!e.manifestVersionOnly) reasons.push("manifest capability or configuration change");
+  if (!e.inventorySamePaths) reasons.push("inventory path set changed");
+  if (!e.trustedPolicyIntact) reasons.push("trusted enforcement change");
+  for (const c of e.changes || []) {
+    if (c.path === SCOPE_MANIFEST) {
+      if (c.status !== "M") reasons.push("scope declaration not a modification");
+      continue;
+    }
+    if (c.trustedPolicyInherited === true && c.status !== "D") continue;
+    if (c.status !== "M") {
+      if (c.status === "A" && isPolicyExempt(c.path)) continue;
+      reasons.push("non-modification path: " + c.path);
+      continue;
+    }
+    if (c.sameMode === false) { reasons.push("file mode changed: " + c.path); continue; }
+    if (isPolicyExempt(c.path) || c.path === "payload-sha256.json" || c.path === "manifest.json") continue;
+    if (routineRuntime.has(c.path)) continue;
+    if ((releaseMetadata.has(c.path) || c.path.startsWith("tools/")) && c.versionOnly === true) continue;
+    reasons.push("outside routine standing scope: " + c.path);
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])]));
+  return value;
+}
+function inventoryPaths(value) {
+  if (!Array.isArray(value?.files)) throw Error("invalid inventory");
+  const paths = value.files.map(e => e.path);
+  if (paths.some(p => typeof p !== "string" || !p || p.startsWith("/") || p.includes("\\") || p.split("/").includes("..")) || new Set(paths).size !== paths.length) throw Error("invalid inventory paths");
+  return paths.sort();
+}
+export function inspectRoutineRelease({root = process.cwd(), base, head, mode, sameRepo, auditPassed}) {
+  const ancestor = (a,b) => {
+    try { git(root, ["merge-base", "--is-ancestor", a, b]); return true; }
+    catch { return false; }
+  };
+  const floor = ROUTINE_RELEASE_POLICY.floor;
+  const baselineAncestor = ancestor(floor, head);
+  const trustedBaseAncestor = ancestor(base, head);
+  const baseline = ancestor(floor, base) ? base : floor;
+  const show = (sha, p) => git(root, ["show", sha + ":" + p]);
+  const entry = (sha,p) => git(root, ["ls-tree", sha, "--", p]).split("\t")[0].trim().split(/\s+/);
+  const statusList = (a,b) => {
+    const raw = git(root, ["diff","--name-status","-z","--no-renames",a,b,"--"]).split("\0").filter(Boolean);
+    if (raw.length % 2) throw Error("unexpected git change records");
+    const out=[]; for(let i=0;i<raw.length;i+=2) out.push({status:raw[i],path:raw[i+1]}); return out;
+  };
+  try {
+    const oldM = JSON.parse(show(baseline,"manifest.json")), newM = JSON.parse(show(head,"manifest.json"));
+    const oldV=oldM.version,newV=newM.version;
+    delete oldM.version; delete newM.version;
+    const scope=JSON.parse(show(head,SCOPE_MANIFEST));
+    const baseChanges=statusList(base,head);
+    const trustedPolicyIntact = !baseChanges.some(c => c.path !== SCOPE_MANIFEST && isPolicyCriticalPath(c.path));
+    const changes=statusList(baseline,head).map(c=>{
+      const p=c.path;
+      if (p!==SCOPE_MANIFEST && isPolicyCriticalPath(p) && !baseChanges.some(x=>x.path===p))
+        return {...c,trustedPolicyInherited:true};
+      if (c.status!=="M") return c;
+      const oldEntry=entry(baseline,p),newEntry=entry(head,p);
+      const sameMode=oldEntry[0]===newEntry[0] && oldEntry[1]==="blob" && newEntry[1]==="blob" && /^100(644|755)$/.test(newEntry[0]);
+      if (releaseMetadata.has(p) || p.startsWith("tools/")) {
+        const before=show(baseline,p),after=show(head,p);
+        return {...c,sameMode,versionOnly:isVersion(oldV)&&isVersion(newV)&&before.includes(oldV)&&before.split(oldV).join(newV)===after};
+      }
+      return {...c,sameMode};
+    });
+    const e={mode,sameRepo,auditPassed,baselineAncestor,trustedBaseAncestor,reference:scope.criticalPathAuthorization?.approvalReference,
+      baselineVersion:oldV,candidateVersion:newV,manifestVersionOnly:JSON.stringify(canonical(oldM))===JSON.stringify(canonical(newM)),
+      inventorySamePaths:JSON.stringify(inventoryPaths(JSON.parse(show(baseline,"payload-sha256.json"))))===JSON.stringify(inventoryPaths(JSON.parse(show(head,"payload-sha256.json")))),
+      trustedPolicyIntact,changes};
+    return {...evaluateRoutineAuthorization(e),baseline,policy:ROUTINE_RELEASE_POLICY.id};
+  } catch(error) {
+    return {ok:false,reasons:["unable to verify trusted routine evidence: "+String(error.message||error)],baseline,policy:ROUTINE_RELEASE_POLICY.id};
+  }
+}

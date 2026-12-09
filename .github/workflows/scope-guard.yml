@@ -56,7 +56,7 @@ jobs:
           const ev=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,"utf8"));
           const auto=env.GITHUB_EVENT_NAME==="workflow_run";
           const runId=auto?String(ev.workflow_run?.id||""):env.SOURCE_RUN_ID;
-          let mode="MANUAL_DIAGNOSTIC",base=env.INPUT_BASE||env.WORKFLOW_SHA,head=env.INPUT_HEAD,policy=env.WORKFLOW_SHA,number="",source="";
+          let audit_ok="false",mode="MANUAL_DIAGNOSTIC",base=env.INPUT_BASE||env.WORKFLOW_SHA,head=env.INPUT_HEAD,policy=env.WORKFLOW_SHA,number="",source="";
           if(auto||runId){
             assert(/^[1-9][0-9]*$/.test(runId),"invalid source run id");
             if(auto)assert.equal(ev.action,"completed");
@@ -66,7 +66,7 @@ jobs:
             assert(res.ok,"source run metadata unavailable: "+res.status);
             const run=await res.json();
             assert.equal(String(run.id),runId);assert.equal(run.event,"pull_request");
-            assert.equal(run.status,"completed");assert.equal(run.path,".github/workflows/observability-audit.yml");
+            assert.equal(run.status,"completed");audit_ok=String(run.conclusion==="success");assert.equal(run.path,".github/workflows/observability-audit.yml");
             assert.equal(run.name,"signal-observability-audit");assert(sha(run.head_sha));
             assert.equal(run.repository?.full_name?.toLowerCase(),repo.toLowerCase());
             const linked=run.pull_requests||[];assert(linked.length<=1,"ambiguous source PR");
@@ -94,7 +94,7 @@ jobs:
           }
           for(const x of [base,head,policy])assert(sha(x),"invalid exact SHA");
           if(number)assert(/^[1-9][0-9]*$/.test(number));
-          for(const [k,v] of Object.entries({base,head,policy,number,source,mode}))appendFileSync(env.GITHUB_OUTPUT,k+"="+v+"\n");
+          for(const [k,v] of Object.entries({base,head,policy,number,source,mode,audit_ok}))appendFileSync(env.GITHUB_OUTPUT,k+"="+v+"\n");
           console.log("GATE_MODE="+mode+" BASE="+base+" HEAD="+head+" POLICY="+policy+" PR="+number+" SOURCE_RUN="+source);
           NODE
 
@@ -128,7 +128,7 @@ jobs:
           SCOPE_GUARD_HEAD_SHA: ${{ steps.refs.outputs.head }}
         run: node tools/scope-guard.mjs --repo-root .
 
-      - name: Require maintainer label and revalidate exact PR
+      - name: Evaluate standing routine authority or require exceptional maintainer label
         if: steps.refs.outputs.mode != 'MANUAL_DIAGNOSTIC'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -136,11 +136,13 @@ jobs:
           PR_NUMBER: ${{ steps.refs.outputs.number }}
           BASE_SHA: ${{ steps.refs.outputs.base }}
           HEAD_SHA: ${{ steps.refs.outputs.head }}
+          GATE_MODE: ${{ steps.refs.outputs.mode }}
+          AUDIT_OK: ${{ steps.refs.outputs.audit_ok }}
         run: |
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
           import {execFileSync} from "node:child_process";
-          import {isCriticalPath} from "./tools/scope-guard.mjs";
+          import {isCriticalPath,inspectRoutineRelease} from "./tools/scope-guard.mjs";
           const e=process.env;
           const pr=JSON.parse(execFileSync("gh",["api","repos/"+e.GH_REPO+"/pulls/"+e.PR_NUMBER],{encoding:"utf8"}));
           assert.equal(pr.state,"open");assert.equal(pr.base.ref,"main");
@@ -150,8 +152,15 @@ jobs:
           const paths=execFileSync("git",["diff","--name-only","-z","--no-renames",e.BASE_SHA+"..."+e.HEAD_SHA,"--"],{encoding:"utf8",maxBuffer:16*1024*1024}).split("\0").filter(Boolean);
           const critical=paths.filter(isCriticalPath);
           if(critical.length){
-            assert(pr.labels.some(l=>l.name==="critical-path-authorized"),"SCOPE_LOCK=FAIL: critical-path-authorized maintainer label missing");
-            console.log("SCOPE_LOCK_CRITICAL_LABEL=PASS");
+            const routine=inspectRoutineRelease({root:process.cwd(),base:e.BASE_SHA,head:e.HEAD_SHA,
+              mode:e.GATE_MODE,sameRepo:pr.head.repo.full_name.toLowerCase()===e.GH_REPO.toLowerCase(),auditPassed:e.AUDIT_OK==="true"});
+            if(routine.ok){
+              console.log("SCOPE_LOCK_CRITICAL_LABEL=NOT_REQUIRED_ROUTINE "+routine.policy+" BASELINE="+routine.baseline);
+            }else{
+              console.log("SCOPE_LOCK_ROUTINE_NOT_APPLICABLE="+JSON.stringify(routine.reasons));
+              assert(pr.labels.some(l=>l.name==="critical-path-authorized"),"SCOPE_LOCK=FAIL: exceptional scope requires critical-path-authorized maintainer label");
+              console.log("SCOPE_LOCK_CRITICAL_LABEL=PASS");
+            }
           }else console.log("SCOPE_LOCK_CRITICAL_LABEL=NOT_REQUIRED");
           console.log("GATE_EXACT_LIVE_PR=PASS HEAD="+e.HEAD_SHA+" BASE="+e.BASE_SHA);
           NODE
