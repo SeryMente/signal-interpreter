@@ -33,7 +33,7 @@
     return {ok:true,context:fresh,sources:checked.sources,captureAuthorized:false,rolesVerified:false};
   }
   // No autonomous topology probe, capture or UI activation.
-  root.SignalOpiCallDocument=Object.freeze({readContext:()=>requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT"),probe:()=>requestOpiSource("SIGNAL_OPI_SOURCE_PROBE"),resolveSources});
+  root.SignalOpiCallDocument=Object.freeze({readContext:()=>requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT"),probe:()=>requestOpiSource("SIGNAL_OPI_SOURCE_PROBE"),resolveSources,getR04Host});
   // Reuse the existing extension-owned live TAB. Never inject a presentation
   // into the platform DOM or access the microphone by a new acquisition path.
   const VIEW_PORT="signal-opi-view/v1";
@@ -59,9 +59,86 @@
     return true;
   });
   let activeView=null;
+  // R04 host lives in this isolated call document only. The OVE integration
+  // supplies the authenticated tab claim/gesture adapter. It cannot supply
+  // source authority, grants, tokens for the provider, or startController.
+  let r04HostPromise=null,r04Integration=null,r04Busy=false,r04Binding=null,r04Controller=null;
+  function getR04Host(integration){
+    if(r04HostPromise)return integration===r04Integration?r04HostPromise:Promise.reject(Error("integration-already-bound"));
+    if(typeof integration?.authorizeClaim!=="function"||typeof integration?.authorizeAction!=="function")return Promise.reject(Error("view-authority-required"));
+    r04Integration=integration;
+    r04HostPromise=(async()=>{
+      const [mod,view,wire]=await Promise.all([loadController(),import(chrome.runtime.getURL("extension/tra-opi/session-view-owner.mjs")),import(chrome.runtime.getURL("extension/tra-opi/view-wire.mjs"))]);
+      const proofs=new WeakSet();let sessionContext=null;
+      const issue=extra=>{const p=Object.freeze({isTrusted:true,...extra});proofs.add(p);return p};
+      const current=b=>!!b&&currentCallId()===b.callId&&r04Controller?.isViewCurrent()===true&&api.same(sessionContext,{...b,ok:true})===true;
+      const technical=v=>{try{integration.onTechnicalState?.(v)}catch{}};
+      const owner=view.createOpiViewOwner({
+        authorizeStart:(c,p)=>proofs.has(p)&&p.explicitStart===true&&api.same(c,sessionContext)===true,
+        authorizeView:(b,_op,p)=>proofs.has(p)&&current(b),
+        authorityCurrent:current,onHealth:h=>{try{integration.onHealth?.(h)}catch{}},
+        startController:async({context,signal,onSnapshot,onStop})=>{
+          const ctl=await mod.startDocumentOpiSession({
+            explicitStart:true,signal,openPort:()=>chrome.runtime.connect({name:mod.PORT}),
+            resolveSources:async()=>{const r=await resolveSources();return r.ok&&api.same(context,r.context)?r:deny(r.reasonCode||"identity-lost")},
+            sourceStillCurrent:(meta,sources)=>{
+              if(currentCallId()!==context.callId||meta.documentId!==context.documentId||meta.tabId!==context.tabId||meta.callStartedAt!==context.callStartedAt)return false;
+              const observed={ok:true,micGuardActive:true,outgoingTrackIds:[sources[0].track.id],renderedTrackIds:sources.slice(1).map(s=>s.track.id)};
+              const check=api.resolveDocumentTracks(document,observed);
+              return check.ok&&check.sources.length===sources.length&&check.sources.every((s,i)=>s.track===sources[i].track)
+            },
+            subscribeState:fn=>{chrome.storage.onChanged.addListener(fn);return()=>chrome.storage.onChanged.removeListener(fn)},
+            workletUrl:chrome.runtime.getURL("extension/tra-opi/pcm-worklet.js"),
+            onSnapshot,onTechnicalState:technical,
+            onStop:code=>{r04Binding=null;r04Controller=null;onStop(code)}
+          });
+          r04Controller=ctl;return ctl
+        }
+      });
+      const producer=wire.createOpiWireProducer({owner,authorizeClaim:x=>proofs.has(x.proof)&&current(x.binding)});
+      const live=b=>!!r04Binding&&wire.equalViewBinding(b,r04Binding)&&current(b);
+      const gesture=e=>typeof Event==="function"&&e instanceof Event&&e.isTrusted===true;
+      const permitted=(b,op,proof)=>{if(!live(b))return false;try{return integration.authorizeAction(b,op,proof)===true}catch{return false}};
+      window.addEventListener("pagehide",()=>{owner.revoke();r04Binding=null;r04Controller=null},{once:true});
+      async function start(event){
+        if(!gesture(event)||activeView||r04Busy||r04Binding)return deny("capture-permission");
+        r04Busy=true;
+        try{
+          const context=await requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT");
+          if(!context?.ok)return context;
+          sessionContext=context;
+          const r=await owner.start({context,proof:issue({explicitStart:true})});
+          if(r.ok)r04Binding=Object.freeze({...r.binding});
+          return r
+        }finally{r04Busy=false}
+      }
+      function connectView(x){
+        if(!live(x?.binding))return null;
+        let authorized=false;try{authorized=integration.authorizeClaim(x)===true}catch{}
+        if(!authorized)return null;
+        const v=producer.connect({...x,proof:issue({})});
+        if(!v)return null;
+        return Object.freeze({receive:v.receive,ready:v.ready,disconnect:v.disconnect})
+      }
+      function action(b,token,op,proof){
+        if(!permitted(b,op,proof))return false;
+        const v=producer.get(token);if(!v)return false;
+        if(op==="commit")return v.commit(issue({}));
+        if(op==="rollback")return v.rollback(issue({}));
+        if(op==="expectClose")return v.expectClose();
+        if(op==="cancelClose")return v.cancelClose();
+        if(op==="confirmedClose")return v.confirmedClose(issue({}));
+        return false
+      }
+      function stop(event){return gesture(event)&&!!r04Binding&&owner.stop({binding:r04Binding,proof:issue({explicitStop:true})})}
+      return Object.freeze({start,stop,connectView,action,getBinding:()=>live(r04Binding)?{...r04Binding}:null,getHealth:owner.getHealth})
+    })();
+    return r04HostPromise
+  }
+
   chrome.runtime.onConnect?.addListener(port=>{
     if(port?.name!==VIEW_PORT)return;
-    if(!trustedView(port.sender)||!currentCallId()||activeView){try{port.disconnect();}catch{}return;}
+    if(!trustedView(port.sender)||!currentCallId()||activeView||r04Busy||r04Binding){try{port.disconnect();}catch{}return;}
     let closed=false,started=false,controller=null,queued=null,outstanding=0,serial=0,ackTimer=null;
     const abort=new AbortController();
     function close(reason="operator-stop",notify=true){

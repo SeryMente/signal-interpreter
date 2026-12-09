@@ -2,8 +2,9 @@
 // This module has no browser, storage, network, media or grant API. The calling
 // isolated document must authenticate identity and view gestures/transport.
 const validId=x=>typeof x==="string"&&x.length>0&&x.length<=200;
-const validBinding=b=>!!b&&validId(b.sessionId)&&validId(b.callId)&&validId(b.documentId)&&Number.isSafeInteger(b.tabId)&&b.tabId>=0&&typeof b.callStartedAt==="string"&&Number.isFinite(Date.parse(b.callStartedAt));
-const same=(a,b)=>validBinding(a)&&validBinding(b)&&["sessionId","callId","documentId","tabId","callStartedAt"].every(k=>a[k]===b[k]);
+const validControllerBinding=b=>!!b&&validId(b.sessionId)&&validId(b.callId)&&validId(b.documentId)&&Number.isSafeInteger(b.tabId)&&b.tabId>=0&&typeof b.callStartedAt==="string"&&Number.isFinite(Date.parse(b.callStartedAt));
+const validBinding=b=>validControllerBinding(b)&&Number.isSafeInteger(b.generation)&&b.generation>=1;
+const same=(a,b)=>validBinding(a)&&validBinding(b)&&["sessionId","callId","documentId","tabId","callStartedAt","generation"].every(k=>a[k]===b[k]);
 const sameContext=(a,b)=>!!a&&!!b&&["callId","documentId","tabId","callStartedAt"].every(k=>a[k]===b[k]);
 const modes=new Set(["EMBEBIDO","PESTANA"]);
 const reasons=new Set(["provider-unconfigured","grant-missing","session-active","identity-lost","source-topology-unresolved","source-unavailable","source-adapter-unavailable","source-route","source-track-changed","source-track-collision","outgoing-track-reference-unavailable","remote-track-reference-unavailable","capture-permission","invalid-window","provider-unavailable","provider-rejected","provider-rate-limit","provider-response","cancelled","timeout","operator-stop","backlog","sequence-gap","lab-active","view-unavailable"]);
@@ -88,8 +89,8 @@ export function createOpiViewOwner({startController,authorizeStart,authorizeView
    try{
      const c=await startController({context,signal:abort.signal,onSnapshot:s=>publish(s,epoch),onStop:code=>{if(epoch===lifecycle)failClosed(reason(code))}});
      if(epoch!==lifecycle){try{c?.stop("cancelled")}catch{}return denied("cancelled")}
-     if(!c||!validBinding(c.binding)||!sameContext(c.binding,context)||typeof c.snapshot!=="function"||typeof c.stop!=="function"||typeof c.assignRole!=="function"){try{c?.stop("capture-permission")}catch{}throw Object.assign(Error("binding"),{code:"capture-permission"})}
-     controller=c;session=Object.freeze({...c.binding});starting=false;
+     if(!c||!validControllerBinding(c.binding)||!sameContext(c.binding,context)||typeof c.snapshot!=="function"||typeof c.stop!=="function"||typeof c.assignRole!=="function"){try{c?.stop("capture-permission")}catch{}throw Object.assign(Error("binding"),{code:"capture-permission"})}
+     controller=c;session=Object.freeze({...c.binding,generation:epoch});starting=false;
      if(!requireLive(session))return denied("identity-lost");
      publish(c.snapshot(),epoch);
      if(!session)return denied("identity-lost");

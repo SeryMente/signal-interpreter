@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createOpiViewOwner} from "../../extension/tra-opi/session-view-owner.mjs";
 const ctx={callId:"synthetic-call",documentId:"synthetic-doc",tabId:4,callStartedAt:"2026-12-09T00:00:00Z"};
-const binding={...ctx,sessionId:"synthetic-session"};
+const binding={...ctx,sessionId:"synthetic-session",generation:1};
 const proof={isTrusted:true,explicitStart:true,explicitStop:true,allowed:true};
 const snapshot=(rows=[])=>({state:"active",rows,gaps:[],pending:0,microphonePaused:false});
 const rows=[{id:"s1",role:"POR IDENTIFICAR",language:"es",text:"hola",startMs:0,endMs:20,ids:["s1"]},{id:"s2",role:"INTÉRPRETE",language:"en",text:"hello",startMs:20,endMs:40,ids:["s2"]}];
