@@ -1,9 +1,9 @@
 name: Scope Lock
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
-    branches: [main]
+  workflow_run:
+    workflows: [signal-observability-audit]
+    types: [completed]
   workflow_dispatch:
     inputs:
       base_sha:
@@ -11,72 +11,160 @@ on:
         required: true
         type: string
       head_sha:
-        description: Candidate PR SHA to inspect
+        description: Exact candidate SHA to inspect
         required: true
+        type: string
+      source_run_id:
+        description: Optional completed audit run ID for exact PR replay (diagnostic, not automatic)
+        required: false
         type: string
 
 permissions:
+  actions: read
   contents: read
   pull-requests: read
   issues: read
 
 concurrency:
-  group: scope-lock-${{ github.event.pull_request.number || github.run_id }}
+  group: scope-lock-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   scope-guard:
     name: scope-guard
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout trusted policy revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.ref_name }}
-          fetch-depth: 0
-          persist-credentials: true
-
-      - name: Resolve candidate refs
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-        run: |
-          set -euo pipefail
-          test -n "$BASE_SHA"
-          test -n "$HEAD_SHA"
-          git fetch --no-tags "https://github.com/$HEAD_REPO.git" "$HEAD_SHA"
-          git cat-file -e "$BASE_SHA^{commit}"
-          git cat-file -e "$HEAD_SHA^{commit}"
-          echo "SCOPE_BASE=$BASE_SHA"
-          echo "SCOPE_HEAD=$HEAD_SHA"
-
-      - name: Enforce declared PR scope and critical-path authorization
-        env:
-          SCOPE_GUARD_BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
-          SCOPE_GUARD_HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
-        run: node tools/scope-guard.mjs --repo-root .
-
-      - name: Require maintainer label for critical-path modifications
-        if: github.event_name == 'pull_request_target'
+      - name: Resolve exact live PR and trusted policy
+        id: refs
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          INPUT_BASE: ${{ inputs.base_sha }}
+          INPUT_HEAD: ${{ inputs.head_sha }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import {readFileSync,appendFileSync} from "node:fs";
+          import {execFileSync} from "node:child_process";
+          const env=process.env,repo=env.GH_REPO;
+          assert(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo));
+          const sha=x=>typeof x==="string"&&/^[0-9a-f]{40}$/.test(x);
+          const gh=(route,args=[])=>JSON.parse(execFileSync("gh",["api","--method","GET",route,...args],{encoding:"utf8",maxBuffer:8*1024*1024}));
+          const ev=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,"utf8"));
+          const auto=env.GITHUB_EVENT_NAME==="workflow_run";
+          const runId=auto?String(ev.workflow_run?.id||""):env.SOURCE_RUN_ID;
+          let mode="MANUAL_DIAGNOSTIC",base=env.INPUT_BASE||env.WORKFLOW_SHA,head=env.INPUT_HEAD,policy=env.WORKFLOW_SHA,number="",source="";
+          if(auto||runId){
+            assert(/^[1-9][0-9]*$/.test(runId),"invalid source run id");
+            if(auto)assert.equal(ev.action,"completed");
+            // Authenticate metadata reads with the job's read-only token to avoid shared-IP limits.
+            // Never expose or persist the token. Fail closed if unavailable.
+            const res=await fetch("https://api.github.com/repos/"+repo+"/actions/runs/"+runId,{headers:{"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Authorization":"Bearer "+env.GH_TOKEN}});
+            assert(res.ok,"source run metadata unavailable: "+res.status);
+            const run=await res.json();
+            assert.equal(String(run.id),runId);assert.equal(run.event,"pull_request");
+            assert.equal(run.status,"completed");assert.equal(run.path,".github/workflows/observability-audit.yml");
+            assert.equal(run.name,"signal-observability-audit");assert(sha(run.head_sha));
+            assert.equal(run.repository?.full_name?.toLowerCase(),repo.toLowerCase());
+            const linked=run.pull_requests||[];assert(linked.length<=1,"ambiguous source PR");
+            let pr;
+            if(linked.length===1){
+              assert(Number.isSafeInteger(linked[0].number)&&linked[0].number>0);
+              pr=gh("repos/"+repo+"/pulls/"+linked[0].number);
+              assert.equal(linked[0].head.sha,pr.head.sha,"source head changed");
+              assert.equal(linked[0].base.sha,pr.base.sha,"source base changed; recertify audit");
+            }else{
+              // GitHub can omit pull_requests for fork runs. Only an unambiguous,
+              // current PR matching the exact repository, branch and immutable SHA is accepted.
+              assert(run.head_repository?.owner?.login&&run.head_branch);
+              const matches=gh("repos/"+repo+"/pulls",["-f","state=open","-f","base=main","-f","head="+run.head_repository.owner.login+":"+run.head_branch,"-f","per_page=100"])
+                .filter(p=>p.head.sha===run.head_sha&&p.head.repo?.id===run.head_repository.id);
+              assert.equal(matches.length,1,"no unique live PR for source run");pr=matches[0];
+            }
+            assert.equal(pr.state,"open");assert.equal(pr.base.ref,"main");
+            assert.equal(pr.base.repo.full_name.toLowerCase(),repo.toLowerCase());
+            assert.equal(pr.head.repo.id,run.head_repository.id);assert.equal(pr.head.ref,run.head_branch);
+            assert.equal(pr.head.sha,run.head_sha,"candidate advanced; recertify");
+            base=pr.base.sha;head=pr.head.sha;policy=base;number=String(pr.number);source=runId;
+            if(auto){assert.equal(env.WORKFLOW_SHA,base,"trusted workflow/base revision differs; recertify");mode="AUTOMATIC_TRUSTED";}
+            else {assert.equal(env.INPUT_HEAD,head);if(env.INPUT_BASE)assert.equal(env.INPUT_BASE,base);mode="REPLAY_DIAGNOSTIC";}
+          }
+          for(const x of [base,head,policy])assert(sha(x),"invalid exact SHA");
+          if(number)assert(/^[1-9][0-9]*$/.test(number));
+          for(const [k,v] of Object.entries({base,head,policy,number,source,mode}))appendFileSync(env.GITHUB_OUTPUT,k+"="+v+"\n");
+          console.log("GATE_MODE="+mode+" BASE="+base+" HEAD="+head+" POLICY="+policy+" PR="+number+" SOURCE_RUN="+source);
+          NODE
+
+      - name: Checkout trusted policy revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.refs.outputs.policy }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch candidate commit as data only
+        env:
+          BASE_SHA: ${{ steps.refs.outputs.base }}
+          HEAD_SHA: ${{ steps.refs.outputs.head }}
+          PR_NUMBER: ${{ steps.refs.outputs.number }}
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
-          critical="$(printf '%s\n' "$changed" | grep -E '^(manifest\.json|extension/(content|presence-guard|mic-guard-main|background)\.js|extension/live-caption-|bridge/windows-uia/|INSTALAR\.ps1|PROBAR\.ps1|PREPARAR-Y-CARGAR\.cmd|\.github/sprint-scope\.json|\.github/workflows/(package-integrity|scope-guard|version-consistency)\.yml|tools/(scope-guard|version-consistency)\.mjs|tools/tests/(scope-guard|version-consistency)-test\.mjs)' || true)"
-          if [ -n "$critical" ]; then
-            labels="$(gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels" --jq '.[].name')"
-            if ! grep -Fxq "critical-path-authorized" <<<"$labels"; then
-              echo "SCOPE_LOCK=FAIL: critical files changed without maintainer-applied critical-path-authorized label."
-              echo "$critical"
-              exit 1
-            fi
-            echo "SCOPE_LOCK_CRITICAL_LABEL=PASS"
+          if [ -n "$PR_NUMBER" ]; then
+            git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
           else
-            echo "SCOPE_LOCK_CRITICAL_LABEL=NOT_REQUIRED"
+            git fetch --no-tags origin "$HEAD_SHA"
+          fi
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          git cat-file -e "$BASE_SHA^{commit}"
+          git cat-file -e "$HEAD_SHA^{commit}"
+          echo "GATE_FETCH_EXACT_HEAD=$HEAD_SHA"
+
+      - name: Enforce declared PR scope and critical-path authorization
+        env:
+          SCOPE_GUARD_BASE_SHA: ${{ steps.refs.outputs.base }}
+          SCOPE_GUARD_HEAD_SHA: ${{ steps.refs.outputs.head }}
+        run: node tools/scope-guard.mjs --repo-root .
+
+      - name: Require maintainer label and revalidate exact PR
+        if: steps.refs.outputs.mode != 'MANUAL_DIAGNOSTIC'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.refs.outputs.number }}
+          BASE_SHA: ${{ steps.refs.outputs.base }}
+          HEAD_SHA: ${{ steps.refs.outputs.head }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import {execFileSync} from "node:child_process";
+          import {isCriticalPath} from "./tools/scope-guard.mjs";
+          const e=process.env;
+          const pr=JSON.parse(execFileSync("gh",["api","repos/"+e.GH_REPO+"/pulls/"+e.PR_NUMBER],{encoding:"utf8"}));
+          assert.equal(pr.state,"open");assert.equal(pr.base.ref,"main");
+          assert.equal(pr.base.repo.full_name.toLowerCase(),e.GH_REPO.toLowerCase());
+          assert.equal(pr.base.sha,e.BASE_SHA,"base changed during gate");
+          assert.equal(pr.head.sha,e.HEAD_SHA,"head changed during gate");
+          const paths=execFileSync("git",["diff","--name-only","-z","--no-renames",e.BASE_SHA+"..."+e.HEAD_SHA,"--"],{encoding:"utf8",maxBuffer:16*1024*1024}).split("\0").filter(Boolean);
+          const critical=paths.filter(isCriticalPath);
+          if(critical.length){
+            assert(pr.labels.some(l=>l.name==="critical-path-authorized"),"SCOPE_LOCK=FAIL: critical-path-authorized maintainer label missing");
+            console.log("SCOPE_LOCK_CRITICAL_LABEL=PASS");
+          }else console.log("SCOPE_LOCK_CRITICAL_LABEL=NOT_REQUIRED");
+          console.log("GATE_EXACT_LIVE_PR=PASS HEAD="+e.HEAD_SHA+" BASE="+e.BASE_SHA);
+          NODE
+
+      - name: Record gate provenance
+        if: always()
+        env:
+          GATE_MODE: ${{ steps.refs.outputs.mode }}
+          HEAD_SHA: ${{ steps.refs.outputs.head }}
+          BASE_SHA: ${{ steps.refs.outputs.base }}
+          SOURCE_RUN: ${{ steps.refs.outputs.source }}
+        run: |
+          printf 'GATE_PROVENANCE=%s HEAD=%s BASE=%s SOURCE_RUN=%s\n' "$GATE_MODE" "$HEAD_SHA" "$BASE_SHA" "$SOURCE_RUN"
+          if [ "$GATE_MODE" != "AUTOMATIC_TRUSTED" ]; then
+            echo "DIAGNOSTIC_ONLY: not the automatic trusted gate."
           fi
