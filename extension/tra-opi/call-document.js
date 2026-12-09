@@ -63,35 +63,71 @@
   // supplies the authenticated tab claim/gesture adapter. It cannot supply
   // source authority, grants, tokens for the provider, or startController.
   let r04HostPromise=null,r04Integration=null,r04Busy=false,r04Binding=null,r04Controller=null,r04HasPendingErasure=()=>false;
+  let r04DocumentRetired=false,r04RevokeHost=()=>{};
+  // Retire before async imports/context/grants can resolve, including bfcache.
+  // Never revive an old isolated document or start a session from page events.
+  window.addEventListener("pagehide",()=>{r04DocumentRetired=true;r04RevokeHost()},{once:true});
   function getR04Host(integration){
+    if(r04DocumentRetired)return Promise.reject(Error("identity-lost"));
     if(r04HostPromise)return integration===r04Integration?r04HostPromise:Promise.reject(Error("integration-already-bound"));
     if(typeof integration?.authorizeClaim!=="function"||typeof integration?.authorizeAction!=="function")return Promise.reject(Error("view-authority-required"));
     r04Integration=integration;
     r04HostPromise=(async()=>{
       const [mod,view,wire]=await Promise.all([loadController(),import(chrome.runtime.getURL("extension/tra-opi/session-view-owner.mjs")),import(chrome.runtime.getURL("extension/tra-opi/view-wire.mjs"))]);
-      const proofs=new WeakSet();let sessionContext=null;
+      const proofs=new WeakSet();let activeAttempt=null;
+      const terminalStages=new Set(["PROVIDER_UNCONFIGURED","GRANT_MISSING","SOURCE_UNAVAILABLE","REVOKED","STOPPED","VIEW_CLEANUP_UNVERIFIED","FAILED"]);
+      function finishAttempt(a){
+        if(!a||a!==activeAttempt)return;
+        activeAttempt=null;r04Binding=null;r04Controller=null;
+        try{a.sink?.revoke()}catch{}
+        a.sink=null;
+      }
+      function attemptFor(context){
+        const a={context,sink:null};activeAttempt=a;
+        // The authenticated integration binds OBS's own fresh private epoch
+        // closures per attempt. No session/call IDs or snapshots are supplied.
+        try{
+          const sink=integration.bindObservation?.();
+          if(sink&&typeof sink.onTechnicalState==="function"&&typeof sink.onHealth==="function"&&typeof sink.revoke==="function"){
+            if(activeAttempt===a&&!r04DocumentRetired)a.sink=sink;
+            else sink.revoke();
+          }
+        }catch{}
+        return a;
+      }
+      function emitTechnical(a,v){if(a&&a===activeAttempt)try{a.sink?.onTechnicalState(v)}catch{}}
+      function emitHealth(h){
+        const a=activeAttempt;if(!a)return;
+        try{a.sink?.onHealth(h)}catch{}
+        // VIEW_FAILURE can mean only a failed staged view; committed-view
+        // failure is terminal only when the controller has stopped.
+        if(terminalStages.has(h.stage)||h.stage==="VIEW_FAILURE"&&!r04Controller)finishAttempt(a);
+      }
       const issue=extra=>{const p=Object.freeze({isTrusted:true,...extra});proofs.add(p);return p};
-      const current=b=>!!b&&currentCallId()===b.callId&&r04Controller?.isViewCurrent()===true&&api.same(sessionContext,{...b,ok:true})===true;
-      const technical=v=>{try{integration.onTechnicalState?.(v)}catch{}};
+      const current=b=>!r04DocumentRetired&&!!b&&!!activeAttempt&&currentCallId()===b.callId&&r04Controller?.isViewCurrent()===true&&api.same(activeAttempt.context,{...b,ok:true})===true;
+      // Direct cached callbacks are deliberately not reused across attempts.
       const owner=view.createOpiViewOwner({
-        authorizeStart:(c,p)=>proofs.has(p)&&p.explicitStart===true&&api.same(c,sessionContext)===true,
+        authorizeStart:(c,p)=>!r04DocumentRetired&&!!activeAttempt&&proofs.has(p)&&p.explicitStart===true&&api.same(c,activeAttempt.context)===true,
         authorizeView:(b,_op,p)=>proofs.has(p)&&current(b),
-        authorityCurrent:current,onHealth:h=>{try{integration.onHealth?.(h)}catch{}},
+        authorityCurrent:current,onHealth:emitHealth,
         startController:async({context,signal,onSnapshot,onStop})=>{
+          const a=activeAttempt;
+          if(!a||r04DocumentRetired||signal.aborted||!api.same(a.context,context))throw Object.assign(Error("identity-lost"),{code:"identity-lost"});
           const ctl=await mod.startDocumentOpiSession({
             explicitStart:true,signal,openPort:()=>chrome.runtime.connect({name:mod.PORT}),
-            resolveSources:async()=>{const r=await resolveSources();return r.ok&&api.same(context,r.context)?r:deny(r.reasonCode||"identity-lost")},
+            resolveSources:async()=>{if(activeAttempt!==a||r04DocumentRetired)return deny("identity-lost");const r=await resolveSources();return activeAttempt===a&&!r04DocumentRetired&&r.ok&&api.same(context,r.context)?r:deny(r.reasonCode||"identity-lost")},
             sourceStillCurrent:(meta,sources)=>{
-              if(currentCallId()!==context.callId||meta.documentId!==context.documentId||meta.tabId!==context.tabId||meta.callStartedAt!==context.callStartedAt)return false;
+              if(activeAttempt!==a||r04DocumentRetired||currentCallId()!==context.callId||meta.documentId!==context.documentId||meta.tabId!==context.tabId||meta.callStartedAt!==context.callStartedAt)return false;
               const observed={ok:true,micGuardActive:true,outgoingTrackIds:[sources[0].track.id],renderedTrackIds:sources.slice(1).map(s=>s.track.id)};
               const check=api.resolveDocumentTracks(document,observed);
               return check.ok&&check.sources.length===sources.length&&check.sources.every((s,i)=>s.track===sources[i].track)
             },
             subscribeState:fn=>{chrome.storage.onChanged.addListener(fn);return()=>chrome.storage.onChanged.removeListener(fn)},
             workletUrl:chrome.runtime.getURL("extension/tra-opi/pcm-worklet.js"),
-            onSnapshot,onTechnicalState:technical,
-            onStop:code=>{r04Binding=null;r04Controller=null;onStop(code)}
+            onSnapshot:s=>{if(activeAttempt===a&&!r04DocumentRetired)onSnapshot(s)},onTechnicalState:v=>emitTechnical(a,v),
+            onStop:code=>{if(activeAttempt!==a)return;r04Binding=null;r04Controller=null;onStop(code)}
           });
+          if(activeAttempt!==a||r04DocumentRetired||signal.aborted){ctl.stop("cancelled");throw Object.assign(Error("cancelled"),{code:"cancelled"})}
           r04Controller=ctl;return ctl
         }
       });
@@ -100,19 +136,23 @@
       const live=b=>!!r04Binding&&wire.equalViewBinding(b,r04Binding)&&current(b);
       const gesture=e=>typeof Event==="function"&&e instanceof Event&&e.isTrusted===true;
       const permitted=(b,op,proof,details)=>{if(op!=="verifyRemoval"&&!live(b))return false;try{return integration.authorizeAction(b,op,proof,details)===true}catch{return false}};
-      window.addEventListener("pagehide",()=>{owner.revoke();r04Binding=null;r04Controller=null},{once:true});
+      r04RevokeHost=()=>{owner.revoke();finishAttempt(activeAttempt)};
+      if(r04DocumentRetired)r04RevokeHost();
       async function start(event){
+        if(r04DocumentRetired)return deny("identity-lost");
         if(producer.hasPendingErasure())return deny("view-unavailable");
         if(!gesture(event)||activeView||r04Busy||r04Binding)return deny("capture-permission");
-        r04Busy=true;
+        r04Busy=true;let a=null;
         try{
           const context=await requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT");
+          if(r04DocumentRetired)return deny("identity-lost");
           if(!context?.ok)return context;
-          sessionContext=context;
+          a=attemptFor(context);
+          if(r04DocumentRetired||activeAttempt!==a)return deny("identity-lost");
           const r=await owner.start({context,proof:issue({explicitStart:true})});
-          if(r.ok)r04Binding=Object.freeze({...r.binding});
+          if(r.ok){if(r04DocumentRetired||activeAttempt!==a){owner.revoke();return deny("identity-lost")}r04Binding=Object.freeze({...r.binding})}
           return r
-        }finally{r04Busy=false}
+        }finally{if(a&&!r04Binding)finishAttempt(a);r04Busy=false}
       }
       function connectView(x){
         if(!live(x?.binding))return null;
@@ -144,7 +184,7 @@
 
   chrome.runtime.onConnect?.addListener(port=>{
     if(port?.name!==VIEW_PORT)return;
-    if(!trustedView(port.sender)||!currentCallId()||activeView||r04Busy||r04Binding||r04HasPendingErasure()){try{port.disconnect();}catch{}return;}
+    if(r04DocumentRetired||!trustedView(port.sender)||!currentCallId()||activeView||r04Busy||r04Binding||r04HasPendingErasure()){try{port.disconnect();}catch{}return;}
     let closed=false,started=false,controller=null,queued=null,outstanding=0,serial=0,ackTimer=null;
     const abort=new AbortController();
     function close(reason="operator-stop",notify=true){
