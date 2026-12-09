@@ -32,7 +32,7 @@ export function createOpiViewOwner({startController,authorizeStart,authorizeView
    try{onHealth(health)}catch{}
  }
  function alive(b=session){if(!same(b,session))return false;try{return authorityCurrent(session)===true}catch{return false}}
- function clearPending(v){if(v?.timer!==null){clearTimer(v.timer);v.timer=null}if(v){v.pending=0;v.queued=null}}
+ function clearPending(v){if(v&&v.timer!==null){clearTimer(v.timer);v.timer=null}if(v){v.pending=0;v.queued=null}}
  function purge(v){if(!v)return true;clearPending(v);v.closed=true;try{return v.purge()===true}catch{return false}}
  function failClosed(code="identity-lost"){
    code=reason(code);lifecycle++;starting=false;
@@ -59,7 +59,7 @@ export function createOpiViewOwner({startController,authorizeStart,authorizeView
    failClosed("view-unavailable");
  }
  function send(v,packet){
-   if(!v||v.closed||!packet||!requireLive(v.binding))return;
+   if(!v||v.closed||v.suspended||!packet||!requireLive(v.binding))return;
    if(v.pending){v.queued=packet;return}
    v.pending=packet.sequence;
    // Set pending first, and tolerate synchronous ACKs from an embedded renderer.
@@ -77,6 +77,7 @@ export function createOpiViewOwner({startController,authorizeStart,authorizeView
    if(!session)return;
    if(current)send(current,latest);
    if(staged)send(staged,latest);
+   if(epoch!==lifecycle||!session)return;
    // The engine already resolves order/role/deduplication. No text/count/ID in health.
    report(snapshot.rows.length?"ACTIVE":"ACTIVE_NO_TEXT",null,"AVAILABLE");
  }
@@ -99,17 +100,18 @@ export function createOpiViewOwner({startController,authorizeStart,authorizeView
  }
  function attach({binding,mode,proof,deliver,purge:erase}={}){
    if(!modes.has(mode)||staged||current?.mode===mode||typeof deliver!=="function"||typeof erase!=="function"||!permitted(binding,"attach:"+mode,proof))return denied("capture-permission");
-   const v={binding:copy(session),mode,deliver,purge:erase,pending:0,queued:null,timer:null,closed:false,rendered:0};
+   const v={binding:copy(session),mode,deliver,purge:erase,pending:0,queued:null,timer:null,closed:false,suspended:false,rendered:0};
    staged=v;
    const handle=Object.freeze({
+     suspend(p){if(v.closed||(v!==current&&v!==staged)||!permitted(v.binding,"suspend:"+mode,p))return false;v.suspended=true;clearPending(v);return true},
      ack(n){
-       if(v.closed||(v!==current&&v!==staged)||!requireLive(v.binding)||!Number.isSafeInteger(n)||n!==v.pending||n<=v.rendered)return false;
+       if(v.closed||v.suspended||(v!==current&&v!==staged)||!requireLive(v.binding)||!Number.isSafeInteger(n)||n!==v.pending||n<=v.rendered)return false;
        clearTimer(v.timer);v.timer=null;v.pending=0;v.rendered=n;
        const q=v.queued;v.queued=null;if(q&&q.sequence>n)send(v,q);return true;
      },
-     ready(){return !v.closed&&v===staged&&requireLive(v.binding)&&v.rendered>0},
+     ready(){return !v.closed&&!v.suspended&&v===staged&&requireLive(v.binding)&&v.rendered>0},
      commit(p){
-       if(v!==staged||v.closed||v.rendered===0||!permitted(v.binding,"commit:"+mode,p))return denied("capture-permission");
+       if(v!==staged||v.closed||v.suspended||v.rendered===0||!permitted(v.binding,"commit:"+mode,p))return denied("capture-permission");
        const old=current;
        if(old&&!purge(old)){failClosed("view-unavailable");return denied("view-unavailable")}
        current=v;staged=null;report(latest?.snapshot.rows.length?"ACTIVE":"ACTIVE_NO_TEXT",null,"AVAILABLE");
@@ -126,7 +128,7 @@ export function createOpiViewOwner({startController,authorizeStart,authorizeView
      },
      disconnect(){if(v===staged||v===current)viewFailure(v)},
      assign(id,role,p){
-       if(v.closed||v!==current||!["CLIENTE","LEP"].includes(role)||typeof id!=="string"||id.length>512||!permitted(v.binding,"assign:"+mode,p))return false;
+       if(v.closed||v.suspended||v!==current||!["CLIENTE","LEP"].includes(role)||typeof id!=="string"||id.length>512||!permitted(v.binding,"assign:"+mode,p))return false;
        try{return controller.assignRole(id,role)===true}catch{return false}
      }
    });

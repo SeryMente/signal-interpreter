@@ -62,7 +62,7 @@
   // R04 host lives in this isolated call document only. The OVE integration
   // supplies the authenticated tab claim/gesture adapter. It cannot supply
   // source authority, grants, tokens for the provider, or startController.
-  let r04HostPromise=null,r04Integration=null,r04Busy=false,r04Binding=null,r04Controller=null;
+  let r04HostPromise=null,r04Integration=null,r04Busy=false,r04Binding=null,r04Controller=null,r04HasPendingErasure=()=>false;
   function getR04Host(integration){
     if(r04HostPromise)return integration===r04Integration?r04HostPromise:Promise.reject(Error("integration-already-bound"));
     if(typeof integration?.authorizeClaim!=="function"||typeof integration?.authorizeAction!=="function")return Promise.reject(Error("view-authority-required"));
@@ -95,12 +95,14 @@
           r04Controller=ctl;return ctl
         }
       });
-      const producer=wire.createOpiWireProducer({owner,authorizeClaim:x=>proofs.has(x.proof)&&current(x.binding)});
+      const producer=wire.createOpiWireProducer({owner,authorizeClaim:x=>proofs.has(x.proof)&&current(x.binding),onCleanup:x=>{try{integration.onCleanup?.(x)}catch{}}});
+      r04HasPendingErasure=producer.hasPendingErasure;
       const live=b=>!!r04Binding&&wire.equalViewBinding(b,r04Binding)&&current(b);
       const gesture=e=>typeof Event==="function"&&e instanceof Event&&e.isTrusted===true;
-      const permitted=(b,op,proof)=>{if(!live(b))return false;try{return integration.authorizeAction(b,op,proof)===true}catch{return false}};
+      const permitted=(b,op,proof,details)=>{if(op!=="verifyRemoval"&&!live(b))return false;try{return integration.authorizeAction(b,op,proof,details)===true}catch{return false}};
       window.addEventListener("pagehide",()=>{owner.revoke();r04Binding=null;r04Controller=null},{once:true});
       async function start(event){
+        if(producer.hasPendingErasure())return deny("view-unavailable");
         if(!gesture(event)||activeView||r04Busy||r04Binding)return deny("capture-permission");
         r04Busy=true;
         try{
@@ -116,13 +118,17 @@
         if(!live(x?.binding))return null;
         let authorized=false;try{authorized=integration.authorizeClaim(x)===true}catch{}
         if(!authorized)return null;
-        const v=producer.connect({...x,proof:issue({})});
+        const verifyErasure=typeof integration.verifyErasure==="function"?(receipt,identity)=>integration.verifyErasure(receipt,identity):undefined;
+        const v=producer.connect({...x,verifyErasure,proof:issue({})});
         if(!v)return null;
-        return Object.freeze({receive:v.receive,ready:v.ready,disconnect:v.disconnect})
+        return Object.freeze({receive:v.receive,ready:v.ready,erasureVerified:v.erasureVerified,disconnect:v.disconnect})
       }
-      function action(b,token,op,proof){
-        if(!permitted(b,op,proof))return false;
-        const v=producer.get(token);if(!v)return false;
+      function action(b,token,op,proof,details){
+        if(!permitted(b,op,proof,details))return false;
+        const v=producer.get(token);if(!v||!v.matches(b))return false;
+        if(op==="requestErasure")return v.requestErasure(issue({}));
+        if(op==="verifyRemoval")return v.verifyRemoval();
+        if(op==="assign")return v.assign(details?.id,details?.role,issue({}));
         if(op==="commit")return v.commit(issue({}));
         if(op==="rollback")return v.rollback(issue({}));
         if(op==="expectClose")return v.expectClose();
@@ -131,14 +137,14 @@
         return false
       }
       function stop(event){return gesture(event)&&!!r04Binding&&owner.stop({binding:r04Binding,proof:issue({explicitStop:true})})}
-      return Object.freeze({start,stop,connectView,action,getBinding:()=>live(r04Binding)?{...r04Binding}:null,getHealth:owner.getHealth})
+      return Object.freeze({start,stop,connectView,action,getBinding:()=>live(r04Binding)?{...r04Binding}:null,getHealth:owner.getHealth,getCleanup:producer.getCleanup})
     })();
     return r04HostPromise
   }
 
   chrome.runtime.onConnect?.addListener(port=>{
     if(port?.name!==VIEW_PORT)return;
-    if(!trustedView(port.sender)||!currentCallId()||activeView||r04Busy||r04Binding){try{port.disconnect();}catch{}return;}
+    if(!trustedView(port.sender)||!currentCallId()||activeView||r04Busy||r04Binding||r04HasPendingErasure()){try{port.disconnect();}catch{}return;}
     let closed=false,started=false,controller=null,queued=null,outstanding=0,serial=0,ackTimer=null;
     const abort=new AbortController();
     function close(reason="operator-stop",notify=true){

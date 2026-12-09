@@ -35,3 +35,29 @@ test("rejected purge fails closed instead of leaking competing views",async()=>{
 test("role assignment restricted to authorized committed view and remote roles",async()=>{const f=fixture();await start(f);const v=show(f,"EMBEBIDO"),n=f.view("PESTANA");assert.equal(n.handle.assign("s1","LEP",proof),false);assert.equal(v.handle.assign("s1","INTÉRPRETE",proof),false);assert.equal(v.handle.assign("s1","LEP",{...proof,allowed:false}),false);assert.equal(v.handle.assign("s1","LEP",proof),true);assert.equal(f.counts().assigns,1)});
 test("technical status excludes text, content, call/session ids and credentials",async()=>{const f=fixture();await start(f);show(f,"EMBEBIDO");f.emit(snapshot(rows));for(const h of f.health){assert.deepEqual(Object.keys(h).sort(),["availability","reasonCode","schema","stage","view"]);assert.doesNotMatch(JSON.stringify(h),/synthetic-call|synthetic-session|hola|hello|token|secret/i)}});
 test("controller-originated stop clears both views and text",async()=>{const f=fixture();await start(f);const v=show(f,"EMBEBIDO"),n=f.view("PESTANA");f.finish();assert.equal(v.purges(),1);assert.equal(n.purges(),1);assert.equal(f.view("EMBEBIDO").ok,false);assert.equal(f.owner.getHealth().stage,"REVOKED")});
+
+test("C03 isolated wire waits for exact erase ACK, then commits new view without stopping controller",async()=>{
+ const {createOpiWireProducer}=await import("../../extension/tra-opi/view-wire.mjs");
+ const context={callId:"synthetic-c",tabId:4,documentId:"synthetic-d",callStartedAt:"2026-12-09T00:00:00Z"};
+ const proof={isTrusted:true,explicitStart:true};let stops=0,assigns=0;
+ const owner=createOpiViewOwner({startController:async()=>({binding:{...context,sessionId:"synthetic-s"},snapshot:()=>({state:"active",rows:[],gaps:[],microphonePaused:false}),stop:()=>stops++,assignRole:()=>{assigns++;return true}}),authorizeStart:()=>true,authorizeView:(_b,_o,p)=>p===proof,authorityCurrent:()=>true});
+ const s=await owner.start({context,proof});assert.equal(s.ok,true);
+ const producer=createOpiWireProducer({owner,authorizeClaim:x=>x.identity==="attested",nonceFactory:()=>"nonce_synthetic_123456"});
+ function connect(kind,token,asyncErase){
+   const messages=[];
+   const v=producer.connect({binding:s.binding,viewToken:token,kind,identity:"attested",proof,send:m=>{messages.push(m);return true},purge:()=>!asyncErase,verifyErasure:asyncErase?(_r,x)=>x.identity==="attested":undefined});
+   const env=(op,rest={})=>({op,binding:s.binding,viewToken:token,generation:s.binding.generation,...rest});
+   assert.equal(v.receive(env("attach",{kind})),true);assert.equal(v.receive(env("ack",{sequence:messages[0].sequence})),true);
+   return {v,messages,env};
+ }
+ try{
+  const a=connect("TAB","synthetic_token_1",true);assert.equal(a.v.commit(proof),true);
+  assert.equal(a.v.assign("id","LEP",proof),true);
+  const b=connect("EMBEDDED","synthetic_token_2",false);assert.equal(b.v.commit(proof),false);
+  assert.equal(a.v.requestErasure(proof),true);const receipt=a.messages.find(m=>m.type==="purge");
+  assert.equal(a.v.assign("id","LEP",proof),false);assert.equal(a.v.receive(a.env("purged",{nonce:"wrong_nonce_123456"})),false);
+  assert.equal(b.v.commit(proof),false);assert.equal(producer.hasPendingErasure(),true);
+  assert.equal(a.v.receive(a.env("purged",{nonce:receipt.nonce})),true);
+  assert.equal(b.v.commit(proof),true);assert.equal(stops,0);assert.equal(assigns,1);assert.equal(producer.hasPendingErasure(),false);
+ }finally{owner.revoke()}
+});
