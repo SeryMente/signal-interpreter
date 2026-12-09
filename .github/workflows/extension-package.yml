@@ -78,6 +78,9 @@ jobs:
           grep -Fq '# TRA_NI_BROWSER_LOOPBACK=' "$RUNNER_TEMP/tra-bilateral-result.log"
           grep -Fq '# TRA_NI_PACKAGED_DOCUMENT=PASS' "$RUNNER_TEMP/tra-bilateral-result.log"
           grep -Fq '# TRA_NI_EXISTING_TAB=PASS' "$RUNNER_TEMP/tra-bilateral-result.log"
+      - name: Verify integral overlay behavior in isolated Chromium (synthetic only)
+        run: |
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node tools/ove-integral-overlay-regression.mjs
       - name: Build complete operator-root ZIP
         shell: bash
         run: |
