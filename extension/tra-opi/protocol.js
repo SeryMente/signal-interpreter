@@ -46,9 +46,11 @@ async function readJsonBounded(body,max,signal){
   const bytes=await readBounded(body,max,signal);
   try{return JSON.parse(new TextDecoder().decode(bytes));}finally{bytes.fill(0);}
 }
-function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,checkUpload=()=>{}}){
+function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,checkUpload=()=>{},admissionProof}){
   const url=new URL(endpoint);
   if(url.protocol!=="https:"||url.username||url.password||url.hash||url.search||typeof getSessionToken!=="function"||typeof fetchImpl!=="function"||typeof checkUpload!=="function")throw fail("capture-permission");
+  if(admissionProof!==undefined&&(typeof admissionProof!=="string"||!/^[0-9a-f]{64}$/.test(admissionProof)))throw fail("capture-permission");
+  const proofHeaders=admissionProof===undefined?{}:{"X-MSI-OPI-Admission":admissionProof};
   return async(w,{signal}={})=>{
     const meta=windowMetadata(w);validateWav(w.wav);
     if(signal?.aborted)throw fail("cancelled");
@@ -58,7 +60,7 @@ function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,
     // Fresh server attestation for this exact window BEFORE audio leaves the
     // browser. A session-start authorization is not sufficient.
     let preflight;
-    try{preflight=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({schema:"msi-opi-window-preflight/v1",binding:meta}),signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
+    try{preflight=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json",...proofHeaders},body:JSON.stringify({schema:"msi-opi-window-preflight/v1",binding:meta}),signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
     catch{throw fail(signal?.aborted?"cancelled":"provider-unavailable");}
     if(signal?.aborted){cancelBody(preflight.body);throw fail("cancelled");}
     if(!preflight.ok){cancelBody(preflight.body);throw fail(preflight.status===401||preflight.status===403?"capture-permission":preflight.status>=500?"provider-unavailable":"provider-rejected");}
@@ -78,7 +80,7 @@ function createRelayClient({endpoint,getSessionToken,fetchImpl=globalThis.fetch,
     if(signal?.aborted)throw fail("cancelled");
     if(permit.expiresAt<=Date.now())throw fail("capture-permission");
     let response;
-    try{response=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/octet-stream","X-MSI-OPI":JSON.stringify(meta)},body:w.wav,signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
+    try{response=await fetchImpl(url.href,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/octet-stream","X-MSI-OPI":JSON.stringify(meta),...proofHeaders},body:w.wav,signal,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});}
     catch{throw fail(signal?.aborted?"cancelled":"provider-unavailable");}
     if(signal?.aborted){cancelBody(response.body);throw fail("cancelled");}
     if(!response.ok){
@@ -142,7 +144,7 @@ function normalizeLease(lease,requested,now=Date.now()){
 function sameLeaseAuthority(a,b){
   return a?.sessionId===b?.sessionId&&sameStart(a?.binding,b?.binding)&&JSON.stringify(a?.sources)===JSON.stringify(b?.sources);
 }
-function createRelayPreflight({endpoint,getSessionToken,fetchImpl=root.fetch}){
+function createRelayPreflight({endpoint,getSessionToken,fetchImpl=root.fetch,requireAdmissionProof=false}){
   let url;try{url=new URL(endpoint);}catch{throw fail("capture-permission");}
   if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||
     typeof getSessionToken!=="function"||typeof fetchImpl!=="function")throw fail("capture-permission");
@@ -161,6 +163,10 @@ function createRelayPreflight({endpoint,getSessionToken,fetchImpl=root.fetch}){
     if(signal?.aborted)throw fail("cancelled");
     const now=Date.now(),normalized=normalizeLease(lease,meta,now);
     if(normalized.expiresAt-now>MAX_GRANT_LIFETIME_MS)throw fail("capture-permission");
+    if(requireAdmissionProof){
+      if(typeof lease.admissionProof!=="string"||!/^[0-9a-f]{64}$/.test(lease.admissionProof))throw fail("capture-permission");
+      return {...normalized,admissionProof:lease.admissionProof};
+    }
     return normalized;
   };
 }
