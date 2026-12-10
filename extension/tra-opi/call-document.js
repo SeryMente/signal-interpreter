@@ -74,7 +74,7 @@
     r04Integration=integration;
     r04HostPromise=(async()=>{
       const [mod,view,wire]=await Promise.all([loadController(),import(chrome.runtime.getURL("extension/tra-opi/session-view-owner.mjs")),import(chrome.runtime.getURL("extension/tra-opi/view-wire.mjs"))]);
-      const proofs=new WeakSet();let activeAttempt=null,availabilityAbort=null;
+      const proofs=new WeakSet(),grantGestures=new WeakSet();let activeAttempt=null,availabilityAbort=null;
       // Availability is an explicit local read, not grant acquisition, proof
       // of media availability, or a command to start. Never run it on heartbeat.
       const availabilityResult=(state,reasonCode=null)=>Object.freeze({state,reasonCode,captureVerified:false,providerVerified:false});
@@ -143,12 +143,21 @@
       const permitted=(b,op,proof,details)=>{if(op!=="verifyRemoval"&&!live(b))return false;try{return integration.authorizeAction(b,op,proof,details)===true}catch{return false}};
       r04RevokeHost=()=>{availabilityAbort?.abort();owner.revoke();finishAttempt(activeAttempt)};
       if(r04DocumentRetired)r04RevokeHost();
-      async function checkAvailability(event){
+      // A fresh local gesture may prepare exact non-audio metadata for an
+      // independently authorized issuer. Never publish to menu/OBS, DOM,
+      // clipboard, storage or an endpoint; the caller retains it privately.
+      async function prepareGrantRequest(event){return inspectAvailability(event,true)}
+      async function checkAvailability(event){return inspectAvailability(event,false)}
+      async function inspectAvailability(event,prepareGrant){
         if(!gesture(event))return availabilityResult("DENIED","capture-permission");
         if(r04DocumentRetired)return availabilityResult("UNAVAILABLE","identity-lost");
         if(producer.hasPendingErasure())return availabilityResult("UNAVAILABLE","view-unavailable");
         if(r04Busy)return availabilityResult("BUSY","session-active");
         if(activeView||r04Binding)return availabilityResult("SESSION_PRESENT","session-active");
+        if(prepareGrant){
+          if(grantGestures.has(event))return availabilityResult("DENIED","capture-permission");
+          grantGestures.add(event);
+        }
         r04Busy=true;
         const abort=new AbortController();availabilityAbort=abort;let client=null;
         try{
@@ -165,7 +174,24 @@
           if(typeof reply?.configured!=="boolean"||typeof reply?.grantAvailable!=="boolean"||typeof reply?.active!=="boolean")return availabilityResult("UNAVAILABLE","provider-unavailable");
           if(!reply.configured)return availabilityResult("UNAVAILABLE","provider-unconfigured");
           if(reply.active)return availabilityResult("SESSION_PRESENT","session-active");
-          if(!reply.grantAvailable)return availabilityResult("UNAVAILABLE","grant-missing");
+          if(!reply.grantAvailable){
+            if(!prepareGrant)return availabilityResult("UNAVAILABLE","grant-missing");
+            const {startMetadata}=await import(chrome.runtime.getURL("extension/tra-opi/relay-client.mjs"));
+            if(r04DocumentRetired||abort.signal.aborted)return availabilityResult("UNAVAILABLE","identity-lost");
+            const resolved=await resolveSources();
+            if(r04DocumentRetired||abort.signal.aborted)return availabilityResult("UNAVAILABLE","identity-lost");
+            if(!resolved.ok){
+              const sourceErrors=new Set(["source-topology-unresolved","source-track-changed","source-track-collision","outgoing-track-reference-unavailable","remote-track-reference-unavailable"]);
+              return availabilityResult("UNAVAILABLE",sourceErrors.has(resolved.reasonCode)?resolved.reasonCode:cleanAvailabilityError(resolved.reasonCode,"source-unavailable"));
+            }
+            if(!api.same(context,resolved.context))return availabilityResult("UNAVAILABLE","identity-lost");
+            const binding=startMetadata({...resolved.context,sources:resolved.sources.map(s=>({id:s.id,kind:s.kind,trackId:s.track.id}))});
+            // The source snapshot is not authority; the signed preflight must
+            // independently attest every source, policy and current binding.
+            for(const source of binding.sources)Object.freeze(source);
+            Object.freeze(binding.sources);Object.freeze(binding);
+            return Object.freeze({...availabilityResult("GRANT_REQUEST_PREPARED"),binding})
+          }
           // A grant is only present in worker memory: independent server
           // validation and source topology are still unverified.
           return availabilityResult("PREFLIGHT_REQUIRED");
@@ -211,7 +237,7 @@
         return false
       }
       function stop(event){return gesture(event)&&!!r04Binding&&owner.stop({binding:r04Binding,proof:issue({explicitStop:true})})}
-      return Object.freeze({start,stop,checkAvailability,connectView,action,getBinding:()=>live(r04Binding)?{...r04Binding}:null,getHealth:owner.getHealth,getCleanup:producer.getCleanup})
+      return Object.freeze({start,stop,checkAvailability,prepareGrantRequest,connectView,action,getBinding:()=>live(r04Binding)?{...r04Binding}:null,getHealth:owner.getHealth,getCleanup:producer.getCleanup})
     })();
     return r04HostPromise
   }
