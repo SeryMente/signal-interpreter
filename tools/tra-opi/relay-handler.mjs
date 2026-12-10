@@ -43,15 +43,15 @@ function bounded(signal,fn){
       error=>{signal.removeEventListener("abort",abort);reject(error);});
   });
 }
-export function createOpiRelayHandler({allowedOrigin,authorizeSession,authorizeStart,getCredential,fetchImpl=globalThis.fetch,requestTimeoutMs=25000}){
+export function createOpiRelayHandler({allowedOrigin,authorizeSession,authorizeStart,commitStart,getCredential,fetchImpl=globalThis.fetch,requestTimeoutMs=25000}){
   if(!/^chrome-extension:\/\/[a-p]{32}$/.test(allowedOrigin)||typeof authorizeSession!=="function"||typeof getCredential!=="function"||!Number.isSafeInteger(requestTimeoutMs)||requestTimeoutMs<1000||requestTimeoutMs>25000)throw Error("relay prerequisites required");
   return async function handle(request){
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(requestTimeoutMs)]);
     const origin=request.headers.get("origin"), cors=origin===allowedOrigin;
     const credential=()=>bounded(signal,()=>getCredential({signal}));
-    const authorize=(token,binding)=>bounded(signal,()=>authorizeSession({token,binding,signal}));
+    const authorize=(token,binding)=>bounded(signal,()=>authorizeSession({token,binding,signal,admissionProof:request.headers.get("x-msi-opi-admission")}));
     const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Vary":"Origin"};
-    if(cors)Object.assign(headers,{"Access-Control-Allow-Origin":allowedOrigin,"Access-Control-Allow-Methods":"POST, OPTIONS","Access-Control-Allow-Headers":"authorization, content-type, x-msi-opi","Access-Control-Expose-Headers":"retry-after"});
+    if(cors)Object.assign(headers,{"Access-Control-Allow-Origin":allowedOrigin,"Access-Control-Allow-Methods":"POST, OPTIONS","Access-Control-Allow-Headers":"authorization, content-type, x-msi-opi, x-msi-opi-admission","Access-Control-Expose-Headers":"retry-after"});
     const reply=(status,body,extra={})=>{
       cancelBody(request.body);
       return new Response(body===null?null:JSON.stringify(body),{status,headers:{...headers,...extra,...(body===null?{}:{"Content-Type":"application/json"})}});
@@ -97,7 +97,20 @@ export function createOpiRelayHandler({allowedOrigin,authorizeSession,authorizeS
       try{
         const fresh=await check();
         if(signal.aborted||!sameLeaseAuthority(first,fresh))throw Error("revoked");
-        return reply(200,{...fresh,expiresAt:Math.min(first.expiresAt,fresh.expiresAt)});
+        const lease={...fresh,expiresAt:Math.min(first.expiresAt,fresh.expiresAt)};
+        // The production composition supplies an atomic durable start claim.
+        // No positive lease is released before successful claim/readback.
+        // Direct low-level historical fixtures may omit this hook; they are
+        // not deployment entrypoints and do not prove replay protection.
+        if(commitStart!==undefined){
+          if(typeof commitStart!=="function")throw Error("start not admitted");
+          const proof=await bounded(signal,()=>commitStart({lease,signal}));
+          if(typeof proof!=="string"||!/^[0-9a-f]{64}$/.test(proof)||signal.aborted||lease.expiresAt<=Date.now())throw Error("start not admitted");
+          const final=await check();
+          if(signal.aborted||!sameLeaseAuthority(lease,final)||lease.expiresAt<=Date.now())throw Error("revoked after claim");
+          return reply(200,{...lease,expiresAt:Math.min(lease.expiresAt,final.expiresAt),admissionProof:proof});
+        }
+        return reply(200,lease);
       }catch{return reply(403,{code:"capture-permission"});}
     }
     let meta;
