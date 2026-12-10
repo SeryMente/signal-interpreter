@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import "../../extension/tra-opi/protocol.js";
 import "../../extension/tra-opi/live-broker.js";
-import {createOpiGrantAuthority} from "./grant-authority.mjs";
-import {createOpiRelayHandler} from "./relay-handler.mjs";
+import {createOpiRelayService} from "./relay-service.mjs";
 const P=globalThis.SignalOpiProtocol,B=globalThis.SignalOpiLiveBroker;
 const origin="chrome-extension://ldpbjhobnfgmhdoehehdmnbhhjckebmj",endpoint="https://relay.invalid/opi";
 const context={ok:true,callId:"call-A",tabId:17,documentId:"doc-A",callStartedAt:"2026-12-06T20:00:00Z",microphoneAllowed:true};
@@ -21,15 +20,16 @@ function mockPort(){
 }
 async function fixture(configured=true,options={}){
  let current={...context},liveTopology={...topology},allowed=true,network=0,preflights=0,uploads=0,sourceReads=0,secretReads=0;
- const authority=createOpiGrantAuthority({signingKey:randomBytes(32),readAuthority:async({binding:b})=>{
+ const rows=new Map(); // Test double only; never deployment storage.
+ const admissionStore={async claimStart(r){if(rows.has(r.id))return false;rows.set(r.id,{...r});return true},async readStarted(id){return rows.has(id)?{...rows.get(id)}:null}};
+ const authority=createOpiRelayService({endpoint,allowedOrigin:origin,admissionStore,signingKey:randomBytes(32),readAuthority:async({binding:b})=>{
    if(!allowed||!P.sameStart(b,binding))return null;
    return {binding,expiresAt:Date.now()+120000,captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,zeroDataRetention:true,quotaConfirmed:true,
      sources:binding.sources.map((s,i)=>({...s,sourceVerified:true,roleVerified:true,role:[P.ROLE.interpreter,P.ROLE.client,P.ROLE.lep][i]}))};
- }});
- const handler=createOpiRelayHandler({allowedOrigin:origin,...authority,getCredential:async()=>{secretReads++;return "fixture-secret";},
+ },getCredential:async()=>{secretReads++;return "fixture-secret";},
    fetchImpl:async()=>{network++;return new Response(JSON.stringify({text:"No.",language:"en",segments:[{start:0,end:.4,text:"No."}]}));}});
  const fetchImpl=async(url,init)=>{assert.equal(url,endpoint);if(init.headers["Content-Type"]==="application/json")preflights++;else if(init.headers["Content-Type"]==="application/octet-stream")uploads++;
-   const headers=new Headers(init.headers);headers.set("origin",origin);const response=await handler(new Request(url,{...init,headers}));
+   const headers=new Headers(init.headers);headers.set("origin",origin);const response=await authority.handle(new Request(url,{...init,headers}));
    if(options.muteOnMicPreflight&&headers.get("content-type")==="application/json"){
      const input=JSON.parse(init.body);
      if(input.schema==="msi-opi-window-preflight/v1"&&input.binding.source==="mic")current={...current,microphoneAllowed:false};
@@ -59,7 +59,7 @@ test("live broker exact document grant, preflight before capture, bounded window
  const f=await fixture(),p=mockPort();assert.equal(f.broker.installGrant(17,f.grant.token).ok,true);f.broker.attach(p.port);
  const start=await p.request("start",{explicitStart:true,binding});assert.equal(start.ok,true);
  assert.equal(start.lease.sessionId,f.grant.sessionId);assert.equal(start.lease.sources[1].role,P.ROLE.client);
- assert.ok(!JSON.stringify(start).includes(f.grant.token));assert.ok(!JSON.stringify(start).includes("fixture-secret"));
+ assert.ok(!JSON.stringify(start).includes(f.grant.token));assert.ok(!JSON.stringify(start).includes("fixture-secret"));assert.equal(Object.hasOwn(start.lease,"admissionProof"),false);
  assert.equal(f.counts().preflights,1);assert.equal(f.counts().network,0);assert.equal(f.broker.status(17).grantAvailable,false);
  const second=mockPort();f.broker.attach(second.port);assert.equal((await second.request("start",{explicitStart:true,binding})).reasonCode,"session-active");second.disconnect();
  assert.equal((await p.request("window",win(start.lease.sessionId))).data.segments[0].text,"No.");
