@@ -1,0 +1,32 @@
+name: OBS C12 paired custody cost diagnostic
+on:
+  push:
+    branches: ["ocp/obs/ci-si65-r04-c12-cost-20261210"]
+    paths: [".github/workflows/obs-si65-c12-cost.yml"]
+permissions:
+  contents: read
+jobs:
+  paired-cost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install pinned ephemeral browser dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/obs-c11-deps" --no-audit --no-fund --ignore-scripts playwright@1.57.0
+          "$RUNNER_TEMP/obs-c11-deps/node_modules/.bin/playwright" install chromium
+      - name: Six counterbalanced paired custody workloads
+        run: node tools/obs-si65-c12-cost/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: obs-c12-paired-cost-receipt
+          path: tools/obs-si65-c12-cost/RESULT-COST.json
+          if-no-files-found: warn
+          retention-days: 1
