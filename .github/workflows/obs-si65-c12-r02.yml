@@ -1,0 +1,42 @@
+name: OBS C12 R02 paired index native diagnostic
+on:
+  push:
+    branches: ["ocp/obs/ci-si65-r04-c12-r02-20261210"]
+    paths: [".github/workflows/obs-si65-c12-r02.yml"]
+permissions:
+  contents: read
+jobs:
+  paired-index:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify frozen diagnostic-only delta
+        run: |
+          test "$(git rev-parse HEAD^)" = "b183da40ce0b83bbe101064f1bd2dc567341d840"
+          test "$(sha256sum tools/obs-si65-c12-r02/obs-rpc-runtime.js | cut -d ' ' -f1)" = "d4413e5e1593b0333fc2204fa17aa2c1119636ce73b8ca579ba30e0f02132d6e"
+          git diff --name-only HEAD^ HEAD
+      - name: Install pinned browser fixture dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/obs-c11-deps" --no-audit --no-fund --ignore-scripts playwright@1.57.0
+          "$RUNNER_TEMP/obs-c11-deps/node_modules/.bin/playwright" install chromium
+      - name: Native prefix and adversarial paired-index tests
+        run: node tools/obs-si65-c12-r02/run.mjs
+      - name: Native previous index regression
+        if: always()
+        run: node tools/obs-si65-c12-r02-reg/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: obs-c12-r02-paired-index-receipt
+          path: |
+            tools/obs-si65-c12-r02/RESULT-C12-R02.json
+            tools/obs-si65-c12-r02-reg/RESULT-C12-R02-REG.json
+          if-no-files-found: warn
+          retention-days: 1
