@@ -12,15 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f54c9841c390b35adde631df26e4b16873e7320b
+          ref: 91ee44f10b4ddf1e3593e976e02d4486cc16c6bb
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Verify immutable TRA candidate
-        run: test "$(git rev-parse HEAD)" = "f54c9841c390b35adde631df26e4b16873e7320b"
-      - name: Remaining carried-forward TRA unit regressions (no real provider or browser)
+        run: test "$(git rev-parse HEAD)" = "91ee44f10b4ddf1e3593e976e02d4486cc16c6bb"
+      - name: Exact TRA admission and carried-forward unit regressions (no real provider or browser)
         shell: bash
         run: |
           unset TRA_GROQ_APPROVED_SHA TRA_GROQ_HEAD_SHA MSI_GROQ_API_KEY TRA_PLAYWRIGHT_MODULE
-          node --test --test-concurrency=1 tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/source-context.test.mjs tools/tra-opi/authority.test.mjs tools/tra-opi/live-controller.test.mjs tools/tra-opi/session-view-owner.test.mjs
+          node --test --test-concurrency=1 tools/tra-opi/relay-admission.test.mjs tools/tra-opi/live-broker.test.mjs tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/source-context.test.mjs tools/tra-opi/authority.test.mjs tools/tra-opi/live-controller.test.mjs tools/tra-opi/session-view-owner.test.mjs
