@@ -98,14 +98,14 @@ function createOpiLiveBroker({endpoint,readContext,inspectTopology,fetchImpl=roo
      try{
        const before=await inspectTopology(sender),meta=bindingFrom(before);
        if(meta.tabId!==tabId||!P.sameStart(meta,m.binding)||r.controller.signal.aborted)throw fail("identity-lost");
-       const pre=P.createRelayPreflight({endpoint:url,getSessionToken:()=>grant.token,fetchImpl});
-       const lease=await pre(meta,{signal:r.controller.signal});
+       const pre=P.createRelayPreflight({endpoint:url,getSessionToken:()=>grant.token,fetchImpl,requireAdmissionProof:true});
+       const {admissionProof,...lease}=await pre(meta,{signal:r.controller.signal});
        const issuedNow=now();
        if(lease.expiresAt<=issuedNow||lease.expiresAt-issuedNow>P.MAX_GRANT_LIFETIME_MS)throw fail("capture-permission");
        const after=await inspectTopology(sender);
        if(closed||generation!==epoch||r.controller.signal.aborted||!P.sameStart(bindingFrom(after),meta))throw fail("identity-lost");
        if(lease.expiresAt<=now())throw fail("capture-permission");
-       session={lease,token:grant.token,relay:P.createRelayClient({endpoint:url,getSessionToken:()=>grant.token,fetchImpl,checkUpload:async(meta)=>{await current({topology:true,source:meta.source});}})};
+       session={lease,token:grant.token,relay:P.createRelayClient({endpoint:url,getSessionToken:()=>grant.token,fetchImpl,admissionProof,checkUpload:async(meta)=>{await current({topology:true,source:meta.source});}})};
        lanes.clear();for(const s of lease.sources)lanes.set(s.id,{pending:false,last:null,attempts:0,success:false});
        return {lease,microphoneAllowed:after.context.microphoneAllowed===true};
      }finally{
