@@ -107,8 +107,11 @@ export function createOpiRelayHandler({allowedOrigin,authorizeSession,authorizeS
           const proof=await bounded(signal,()=>commitStart({lease,signal}));
           if(typeof proof!=="string"||!/^[0-9a-f]{64}$/.test(proof)||signal.aborted||lease.expiresAt<=Date.now())throw Error("start not admitted");
           const final=await check();
-          if(signal.aborted||!sameLeaseAuthority(lease,final)||lease.expiresAt<=Date.now())throw Error("revoked after claim");
-          return reply(200,{...lease,expiresAt:Math.min(lease.expiresAt,final.expiresAt),admissionProof:proof});
+          // The durable claim already fixed lease.expiresAt. Never release
+          // a shorter lease with a longer stored admission. If authority
+          // contracts during claim, leave it consumed and withhold proof.
+          if(signal.aborted||!sameLeaseAuthority(lease,final)||lease.expiresAt<=Date.now()||final.expiresAt<lease.expiresAt)throw Error("revoked after claim");
+          return reply(200,{...lease,admissionProof:proof});
         }
         return reply(200,lease);
       }catch{return reply(403,{code:"capture-permission"});}
