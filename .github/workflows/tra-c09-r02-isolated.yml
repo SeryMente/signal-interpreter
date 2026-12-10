@@ -1,0 +1,26 @@
+name: TRA C09-R02 isolated diagnostic
+on:
+  push:
+    branches: ["ocp/tra/ci-c09-r02-20261210"]
+    paths: [".github/workflows/tra-c09-r02-isolated.yml"]
+permissions:
+  contents: read
+jobs:
+  exact-admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f54c9841c390b35adde631df26e4b16873e7320b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify immutable TRA candidate
+        run: test "$(git rev-parse HEAD)" = "f54c9841c390b35adde631df26e4b16873e7320b"
+      - name: Synthetic admission and broker regression only
+        run: |
+          node --check extension/tra-opi/protocol.js
+          node --check extension/tra-opi/live-broker.js
+          node --test --test-concurrency=1 tools/tra-opi/relay-admission.test.mjs tools/tra-opi/live-broker.test.mjs
