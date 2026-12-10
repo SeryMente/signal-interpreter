@@ -1,0 +1,37 @@
+name: OBS C12 native prefix and custody diagnostic
+on:
+  push:
+    branches: ["ocp/obs/ci-si65-r04-c12-prefix-20261210"]
+    paths: [".github/workflows/obs-si65-c12-prefix.yml"]
+permissions:
+  contents: read
+jobs:
+  prefix-custody:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify frozen public source and diagnostic-only delta
+        run: |
+          test "$(git rev-parse HEAD^)" = "0968bd36b6f73d93860fe3a9c2632c0971e9b8c5"
+          test "$(sha256sum tools/obs-si65-c11/obs-rpc-runtime-c11.js | cut -d ' ' -f1)" = "e25a3481bb47eb56780b43d008fe23040e96d91d961deeac49016b9e0627ddce"
+          git diff --name-only HEAD^ HEAD
+      - name: Install pinned browser fixture dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/obs-c11-deps" --no-audit --no-fund --ignore-scripts playwright@1.57.0
+          "$RUNNER_TEMP/obs-c11-deps/node_modules/.bin/playwright" install chromium
+      - name: Native isolated prefix, archive and replay adversarial tests
+        run: node tools/obs-si65-c12/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: obs-c12-prefix-receipt
+          path: tools/obs-si65-c12/RESULT-C12.json
+          if-no-files-found: warn
+          retention-days: 1
