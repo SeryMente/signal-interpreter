@@ -48,15 +48,26 @@ export function createOpiGrantAuthority({signingKey,readAuthority,now=Date.now,m
   async function authorizeStart({token,binding,signal}){
     try{return await refresh(token,startMetadata(binding),"start",signal);}catch{return null;}
   }
+  function verifiedWindow({token,binding,signal}){
+    checkSignal(signal);
+    const meta=windowMetadata(binding),prior=unpack(token);
+    if(prior.sessionId!==meta.sessionId||prior.binding.callId!==meta.callId||prior.binding.tabId!==meta.tabId||
+      !prior.sources.some(s=>s.id===meta.source))throw deny();
+    return {meta,prior};
+  }
+  // Signature and binding inspection only. NOT current processing authority.
+  // Server composition uses this before its durable read, then obtains
+  // independent live policy once, after that asynchronous boundary.
+  function inspectWindowGrant(args){
+    try{const {prior}=verifiedWindow(args);return Object.freeze({sessionId:prior.sessionId,expiresAt:prior.expiresAt});}catch{return null;}
+  }
   async function authorizeSession({token,binding,signal}){
     try{
-      const meta=windowMetadata(binding),prior=unpack(token);
-      if(prior.sessionId!==meta.sessionId||prior.binding.callId!==meta.callId||prior.binding.tabId!==meta.tabId||
-        !prior.sources.some(s=>s.id===meta.source))throw deny();
+      const {meta,prior}=verifiedWindow({token,binding,signal});
       const lease=await refresh(token,prior.binding,"window",signal,meta);
       return {binding:meta,expiresAt:lease.expiresAt,captureAuthorized:true,providerAuthorized:true,processingAuthorized:true,
         zeroDataRetention:true,quotaConfirmed:true};
     }catch{return null;}
   }
-  return Object.freeze({issueGrant,authorizeStart,authorizeSession});
+  return Object.freeze({issueGrant,authorizeStart,authorizeSession,inspectWindowGrant});
 }
