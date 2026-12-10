@@ -74,7 +74,12 @@
     r04Integration=integration;
     r04HostPromise=(async()=>{
       const [mod,view,wire]=await Promise.all([loadController(),import(chrome.runtime.getURL("extension/tra-opi/session-view-owner.mjs")),import(chrome.runtime.getURL("extension/tra-opi/view-wire.mjs"))]);
-      const proofs=new WeakSet();let activeAttempt=null;
+      const proofs=new WeakSet();let activeAttempt=null,availabilityAbort=null;
+      // Availability is an explicit local read, not grant acquisition, proof
+      // of media availability, or a command to start. Never run it on heartbeat.
+      const availabilityResult=(state,reasonCode=null)=>Object.freeze({state,reasonCode,captureVerified:false,providerVerified:false});
+      const availabilityErrors=new Set(["source-route","source-sender","source-unavailable","call-not-attested","lab-active","identity-lost","timeout","provider-unavailable","capture-permission","cancelled"]);
+      const cleanAvailabilityError=(code,fallback)=>availabilityErrors.has(code)?code:fallback;
       const terminalStages=new Set(["PROVIDER_UNCONFIGURED","GRANT_MISSING","SOURCE_UNAVAILABLE","REVOKED","STOPPED","VIEW_CLEANUP_UNVERIFIED","FAILED"]);
       function finishAttempt(a){
         if(!a||a!==activeAttempt)return;
@@ -136,8 +141,37 @@
       const live=b=>!!r04Binding&&wire.equalViewBinding(b,r04Binding)&&current(b);
       const gesture=e=>typeof Event==="function"&&e instanceof Event&&e.isTrusted===true;
       const permitted=(b,op,proof,details)=>{if(op!=="verifyRemoval"&&!live(b))return false;try{return integration.authorizeAction(b,op,proof,details)===true}catch{return false}};
-      r04RevokeHost=()=>{owner.revoke();finishAttempt(activeAttempt)};
+      r04RevokeHost=()=>{availabilityAbort?.abort();owner.revoke();finishAttempt(activeAttempt)};
       if(r04DocumentRetired)r04RevokeHost();
+      async function checkAvailability(event){
+        if(!gesture(event))return availabilityResult("DENIED","capture-permission");
+        if(r04DocumentRetired)return availabilityResult("UNAVAILABLE","identity-lost");
+        if(producer.hasPendingErasure())return availabilityResult("UNAVAILABLE","view-unavailable");
+        if(r04Busy)return availabilityResult("BUSY","session-active");
+        if(activeView||r04Binding)return availabilityResult("SESSION_PRESENT","session-active");
+        r04Busy=true;
+        const abort=new AbortController();availabilityAbort=abort;let client=null;
+        try{
+          const context=await requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT");
+          if(r04DocumentRetired||abort.signal.aborted)return availabilityResult("UNAVAILABLE","identity-lost");
+          if(!context?.ok)return availabilityResult("UNAVAILABLE",cleanAvailabilityError(context?.reasonCode,"source-unavailable"));
+          client=mod.createPortClient(chrome.runtime.connect({name:mod.PORT}));
+          const reply=await client.request("availability",{}, {signal:abort.signal,timeoutMs:3000});
+          if(r04DocumentRetired||abort.signal.aborted)return availabilityResult("UNAVAILABLE","identity-lost");
+          // Recheck exact call/document after asynchronous broker read. Never
+          // reuse a status from the previous document or another session.
+          const fresh=await requestOpiSource("SIGNAL_OPI_SOURCE_CONTEXT");
+          if(r04DocumentRetired||abort.signal.aborted||!api.same(context,fresh))return availabilityResult("UNAVAILABLE","identity-lost");
+          if(typeof reply?.configured!=="boolean"||typeof reply?.grantAvailable!=="boolean"||typeof reply?.active!=="boolean")return availabilityResult("UNAVAILABLE","provider-unavailable");
+          if(!reply.configured)return availabilityResult("UNAVAILABLE","provider-unconfigured");
+          if(reply.active)return availabilityResult("SESSION_PRESENT","session-active");
+          if(!reply.grantAvailable)return availabilityResult("UNAVAILABLE","grant-missing");
+          // A grant is only present in worker memory: independent server
+          // validation and source topology are still unverified.
+          return availabilityResult("PREFLIGHT_REQUIRED");
+        }catch(e){return availabilityResult("UNAVAILABLE",r04DocumentRetired||abort.signal.aborted?"identity-lost":cleanAvailabilityError(e?.code,"provider-unavailable"))}
+        finally{try{client?.close()}catch{}if(availabilityAbort===abort)availabilityAbort=null;r04Busy=false}
+      }
       async function start(event){
         if(r04DocumentRetired)return deny("identity-lost");
         if(producer.hasPendingErasure())return deny("view-unavailable");
@@ -177,7 +211,7 @@
         return false
       }
       function stop(event){return gesture(event)&&!!r04Binding&&owner.stop({binding:r04Binding,proof:issue({explicitStop:true})})}
-      return Object.freeze({start,stop,connectView,action,getBinding:()=>live(r04Binding)?{...r04Binding}:null,getHealth:owner.getHealth,getCleanup:producer.getCleanup})
+      return Object.freeze({start,stop,checkAvailability,connectView,action,getBinding:()=>live(r04Binding)?{...r04Binding}:null,getHealth:owner.getHealth,getCleanup:producer.getCleanup})
     })();
     return r04HostPromise
   }
