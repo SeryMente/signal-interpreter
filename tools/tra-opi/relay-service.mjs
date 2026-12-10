@@ -32,17 +32,23 @@ export function createOpiRelayService({endpoint,allowedOrigin,signingKey,readAut
    return !signal?.aborted&&record.expiresAt>Date.now()&&matches(read,record)?proof:null;
  }
  async function authorizeSession(args){
-   // First verify signature, exact binding and independent fresh policy.
+   // Verify the signed grant before accessing the durable store. Inspect
+   // is NOT live authority; fresh policy must be read AFTER the store.
    if(!validProof(args.admissionProof)||args.signal?.aborted)return null;
-   const permit=await authority.authorizeSession(args);
-   if(!permit||args.signal?.aborted)return null;
-   const id=admissionId(permit.binding.sessionId);
+   const inspected=authority.inspectWindowGrant(args);
+   if(!inspected||args.signal?.aborted)return null;
+   const id=admissionId(inspected.sessionId);
    const record=await admissionStore.readStarted(id,{signal:args.signal});
    if(args.signal?.aborted||record?.id!==id||!Number.isFinite(record.expiresAt)||
       !Number.isFinite(record.retainUntil)||record.retainUntil<record.expiresAt||
       record.expiresAt<=Date.now()||record.retainUntil<=Date.now()||!validProof(record.proofDigest))return null;
    if(!timingSafeEqual(Buffer.from(record.proofDigest,"hex"),Buffer.from(proofDigest(id,args.admissionProof),"hex")))return null;
-   return {...permit,expiresAt:Math.min(permit.expiresAt,record.expiresAt)};
+   const admittedUntil=Math.min(inspected.expiresAt,record.expiresAt);
+   // One live policy lookup per authorization as before, now after the
+   // asynchronous storage read so revocation during that read cannot pass.
+   const permit=await authority.authorizeSession(args);
+   if(!permit||args.signal?.aborted||admittedUntil<=Date.now()||permit.expiresAt<=Date.now())return null;
+   return {...permit,expiresAt:Math.min(permit.expiresAt,admittedUntil)};
  }
  const relay=createOpiRelayHandler({allowedOrigin,authorizeStart:authority.authorizeStart,
    commitStart,authorizeSession,getCredential,fetchImpl,requestTimeoutMs});
