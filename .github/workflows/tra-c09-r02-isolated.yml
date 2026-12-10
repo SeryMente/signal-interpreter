@@ -19,8 +19,8 @@ jobs:
           node-version: "22"
       - name: Verify immutable TRA candidate
         run: test "$(git rev-parse HEAD)" = "f54c9841c390b35adde631df26e4b16873e7320b"
-      - name: Synthetic admission and broker regression only
+      - name: Remaining carried-forward TRA unit regressions (no real provider or browser)
+        shell: bash
         run: |
-          node --check extension/tra-opi/protocol.js
-          node --check extension/tra-opi/live-broker.js
-          node --test --test-concurrency=1 tools/tra-opi/relay-admission.test.mjs tools/tra-opi/live-broker.test.mjs
+          unset TRA_GROQ_APPROVED_SHA TRA_GROQ_HEAD_SHA MSI_GROQ_API_KEY TRA_PLAYWRIGHT_MODULE
+          node --test --test-concurrency=1 tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/source-context.test.mjs tools/tra-opi/authority.test.mjs tools/tra-opi/live-controller.test.mjs tools/tra-opi/session-view-owner.test.mjs
