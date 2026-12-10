@@ -12,15 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 52693d5a7be64934047ccdbcecf0bff05f2c957a
+          ref: a87f1f6fb30a2972f0c0ca1b393fb7b26c5201d6
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Verify immutable TRA candidate
-        run: test "$(git rev-parse HEAD)" = "52693d5a7be64934047ccdbcecf0bff05f2c957a"
-      - name: Exact C10 grant preparation and handoff (synthetic only)
+        run: test "$(git rev-parse HEAD)" = "a87f1f6fb30a2972f0c0ca1b393fb7b26c5201d6"
+      - name: Exact C11 authority order and expiry regressions (synthetic only)
         shell: bash
         run: |
           unset TRA_GROQ_APPROVED_SHA TRA_GROQ_HEAD_SHA MSI_GROQ_API_KEY TRA_PLAYWRIGHT_MODULE
-          node --test --test-concurrency=1 tools/tra-opi/popup-grant-handoff.test.mjs tools/tra-opi/grant-request.test.mjs
+          node --test --test-concurrency=1 tools/tra-opi/authority.test.mjs tools/tra-opi/relay-admission.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/live-broker.test.mjs tools/tra-opi/popup-grant-handoff.test.mjs tools/tra-opi/grant-request.test.mjs
