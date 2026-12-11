@@ -17,42 +17,71 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Verify exact TRA C02 and isolated AC C02 composition
+      - name: Reconstruct exact R81 input, add synthetic-only state write witness
         shell: bash
         run: |
           set -euo pipefail
-          BASE=70fe9c7a084607e704307916f0d8215ac406286d
           TRA=bde3ef26fe014d5ee6e3480a864b885222a28aef
           AC=f52b34caca3c115245b0033830e6d7c088d8e9ea
+          BASE=70fe9c7a084607e704307916f0d8215ac406286d
           test "$(git rev-parse HEAD)" = "$TRA"
-          git fetch --no-tags --depth=1 origin "$BASE" "$AC"
-          git diff --name-only "$BASE" "$TRA" | sort > "$RUNNER_TEMP/tra-routes"
+          git fetch --no-tags --depth=1 origin "$AC" "$BASE"
           git diff --name-only "$BASE" "$AC" | sort > "$RUNNER_TEMP/ac-routes"
-          test "$(wc -l < "$RUNNER_TEMP/tra-routes")" -eq 22
           printf '%s\n' extension/content.js extension/presence-guard.js tools/autoanswer-latency-regression-test.mjs tools/presence-connect-test.mjs tools/presence-guard-test.mjs | sort > "$RUNNER_TEMP/ac-expected"
           diff -u "$RUNNER_TEMP/ac-expected" "$RUNNER_TEMP/ac-routes"
-          test -z "$(comm -12 "$RUNNER_TEMP/ac-routes" "$RUNNER_TEMP/tra-routes")"
           while IFS= read -r p; do
             test "$(git rev-parse "$TRA:$p")" = "$(git rev-parse "$BASE:$p")"
             git restore --source="$AC" --staged --worktree -- "$p"
-            test "$(git rev-parse ":$p")" = "$(git rev-parse "$AC:$p")"
           done < "$RUNNER_TEMP/ac-routes"
-          test -z "$(git diff --name-only)"
-          echo "TRA_AC_ASSEMBLY_TREE=$(git write-tree)"
-      - name: Targeted source binding and broker regressions
-        run: |
-          unset TRA_GROQ_APPROVED_SHA TRA_GROQ_HEAD_SHA MSI_GROQ_API_KEY TRA_PLAYWRIGHT_MODULE
-          node --test --test-concurrency=1 tools/tra-opi/source-context.test.mjs tools/tra-opi/live-broker.test.mjs tools/tra-opi/live-controller.test.mjs
-      - name: Install existing pinned isolated Chromium harness
+          test "$(git write-tree)" = ff32cb4172fa496fce9af971db3a588c22bea1a8
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const f='extension/background.js';
+          const original=fs.readFileSync(f,'utf8');
+          const trace=String.raw`;(function(){
+            "use strict";
+            const ring=[], project=s=>({call:!!s?.callId,tab:Number.isSafeInteger(s?.callSourceTabId),start:!!s?.callStartedAt,ended:!!s?.pendingCallEnd,completed:s?.completedCalls?.length||0,unfinished:s?.unfinishedCalls?.length||0});
+            let seq=0;
+            const push=(x)=>{ring.push({seq:++seq,ms:Math.round(performance.now()),...x});if(ring.length>256)ring.shift();};
+            globalThis.__TRA_SYNTH_STATE_TRACE__=ring;
+            const real=chrome.storage.local.set;
+            chrome.storage.local.set=function(...args){
+              const state=args[0]?.effectifState;
+              if(state)push({op:"set",state:project(state),stack:String(new Error().stack||"").split("\n").slice(2,7).map(s=>s.replace(/chrome-extension:\/\/[^/]+\//g,"")).join("|")});
+              return Reflect.apply(real,this,args);
+            };
+            if(chrome.storage.local.set===real)throw Error("synthetic witness not installed");
+            chrome.storage.onChanged.addListener((changes,area)=>{if(area==="local"&&changes.effectifState){const a=project(changes.effectifState.oldValue),b=project(changes.effectifState.newValue);if(JSON.stringify(a)!==JSON.stringify(b))push({op:"change",before:a,after:b});}});
+          })();
+          `;
+          fs.writeFileSync(f,trace+original);
+          const p='tools/tra-opi/source-context.test.mjs';
+          let t=fs.readFileSync(p,'utf8');
+          const marker='   assert.equal(result?.ok,true,"packaged adapter: "+(result?.reasonCode||"no-response"));';
+          if(t.split(marker).length!==2)throw Error('trace anchor');
+          const insert=String.raw`   const w=ctx.serviceWorkers().find(w=>w.url()==="chrome-extension://"+id+"/extension/background.js");
+             assert.ok(w,"exact synthetic worker");
+             const witness=await w.evaluate(async()=>{
+               const ring=globalThis.__TRA_SYNTH_STATE_TRACE__;
+               if(!Array.isArray(ring))throw Error("missing witness");
+               const events=await globalThis.KhoraTelemetryDB.getEvents().catch(()=>[]);
+               const selected=events.filter(x=>/CALL_TIMER_STARTED|CALL_ROUTE_ENDED|CALL_ROUTE_ENTERED|CALL_END|STATE_MUTATION_ERROR|HOTLOAD.*RECOVER|INIT/.test(x.action||"")).map(x=>({action:x.action,reason:x.payload?.reason||x.payload?.trigger||x.payload?.endSource||x.payload?.operation||null}));
+               return {ring:ring.slice(-100),events:selected.slice(-40)};
+             });
+             console.log("TRA_SYNTH_STATE_WRITERS="+JSON.stringify(witness));
+          `;
+          t=t.replace(marker,insert+"\n"+marker);fs.writeFileSync(p,t);
+          NODE
+          node --check extension/background.js
+          node --check tools/tra-opi/source-context.test.mjs
+      - name: Install pinned isolated browser
         run: |
           npm install --prefix "$RUNNER_TEMP/tra-browser" --no-audit --no-fund --no-save playwright@1.56.1
           "$RUNNER_TEMP/tra-browser/node_modules/.bin/playwright" install chromium --with-deps
-      - name: Native same-document SPA and authorization denial
+      - name: Causal diagnostic only, no release qualification
         shell: bash
         run: |
           set -euo pipefail
           unset TRA_GROQ_APPROVED_SHA TRA_GROQ_HEAD_SHA MSI_GROQ_API_KEY
-          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-concurrency=1 --test-name-pattern='^TRN-11 Chromium source document' tools/tra-opi/source-context.test.mjs | tee "$RUNNER_TEMP/tra-spa-result.log"
-          grep -Fq 'TRA_SPA_NATIVE_SAME_DOCUMENT=PASS' "$RUNNER_TEMP/tra-spa-result.log"
-          grep -Fq 'TRA_NI_PACKAGED_DOCUMENT=PASS' "$RUNNER_TEMP/tra-spa-result.log"
-          grep -Fq 'TRA_NI_EXISTING_TAB=PASS' "$RUNNER_TEMP/tra-spa-result.log"
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-concurrency=1 --test-name-pattern='^TRN-11 Chromium source document' tools/tra-opi/source-context.test.mjs | tee "$RUNNER_TEMP/tra-state-witness.log"
+          grep -Fq 'TRA_SYNTH_STATE_WRITERS=' "$RUNNER_TEMP/tra-state-witness.log"
