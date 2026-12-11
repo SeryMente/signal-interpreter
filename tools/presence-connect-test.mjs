@@ -152,3 +152,24 @@ assert(!worker.includes('config.autoAnswerEnabled = !config.autoAnswerEnabled'))
 assert(content.includes('next === "offline"'));checks++;
 assert(content.includes('if (readinessTimer) { clearInterval(readinessTimer); readinessTimer = null; }'));checks++;
 console.log(JSON.stringify({suite:'presence-connect',environment:'Node VM / actual content function with synthetic DOM',checks,result:'PASS',windowsAccepted:false}));
+
+/* SI66: the production client emits the transition identity only after a real
+   validated click and sends a separate confirmed-route release. */
+{
+ const extract=content.slice(content.indexOf('  function detectAvailability() {'),content.indexOf('  function mediaSnapshot(reason) {'));
+ const x=harness();await run(x);
+ const messages=[];x.ctx.lastAvailability='online';x.ctx.readAvailabilityState=()=> 'offline';
+ x.ctx.emitAutoAnswerReadiness=()=>{};x.ctx.isAuthorizedProfilePage=()=>true;
+ x.ctx.chrome.runtime.sendMessage=async m=>{messages.push(m);return {ok:true};};
+ vm.runInContext(extract+'\nthis.detect=detectAvailability;',x.ctx);
+ x.ctx.detect();await new Promise(r=>setImmediate(r));
+ assert.equal(messages[0].transitionRequestId,x.ctx.answerFlow.authorizationRequestId);
+ assert.equal(messages[0].attemptId,x.ctx.answerFlow.attemptId);
+ await x.ctx.releasePresenceAuthorization(x.ctx.answerFlow.authorizationRequestId,'call-route-confirmed',x.ctx.answerFlow.attemptId);
+ assert.equal(messages[1].routeConfirmed,true);
+ x.ctx.lastAvailability='online';x.ctx.answerFlow.timedOutAt=new Date().toISOString();
+ x.ctx.detect();assert.equal(messages[2].transitionRequestId,undefined,'timeout cannot propose handoff');
+ x.ctx.lastAvailability='online';x.ctx.answerFlow={};
+ x.ctx.detect();assert.equal(messages[3].transitionRequestId,undefined,'ordinary offline stays ordinary');
+ console.log('AC_SI66_CLIENT PASS: post-click identity, separate confirmation, timeout, ordinary offline');
+}

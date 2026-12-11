@@ -545,6 +545,7 @@
     var blockedReasons = [];
     if (labSafetyLock) blockedReasons.push("LAB_SAFETY_LOCK");
     if (!presenceArmed) blockedReasons.push(String(presenceState.reason || "PRESENCE_CONFIRMATION_REQUIRED").toUpperCase().replace(/[^A-Z0-9_]+/g, "_"));
+    if (presenceState.handoffPending === true && presenceArmed) blockedReasons.push("CALL_HANDOFF_PENDING");
     if (!authorizedProfile) blockedReasons.push("PROFILE_NOT_AUTHORIZED");
     if (!configEnabled) blockedReasons.push("AUTO_ANSWER_DISABLED");
     if (availability !== "online") blockedReasons.push("AVAILABILITY_" + String(availability || "unknown").toUpperCase());
@@ -812,6 +813,7 @@
     var endMeasurement = lastCallEndMeasurement && lastCallEndMeasurement.callId === previousCallId
       ? lastCallEndMeasurement.platformSeconds : null;
     route = next;
+    if (previousRoute !== next && isAuthorizedProfilePage()) lastAvailability = "";
     callRouteId = nextCallId;
     emitAutoAnswerReadiness("route:" + reason);
     if (leavingCall) {
@@ -945,6 +947,7 @@
       request = chrome.runtime.sendMessage({
         type: "SIGNAL_PRESENCE_RELEASE",
         requestId: requestId, attemptId:releaseAttemptId,
+        ...(reason === "call-route-confirmed" ? {routeConfirmed:true} : {}),
         ...(Number.isInteger(cancelGeneration) ? {cancelBeforeClick:true,generation:cancelGeneration,armIdentity:cancelArmIdentity} : {})
       });
     } catch (_) { return Promise.resolve(reportFailure()); }
@@ -1312,6 +1315,7 @@
       if (clickedAttempts.size > 512) clickedAttempts.delete(clickedAttempts.values().next().value);
       var clickInvokeMonoMs=performance.now();
       button.click();
+      answerFlow.clickReturned = true;
       var clickReturnMonoMs=performance.now(),dispatchProof=window[ANSWER_LEASE_MARKER]&&window[ANSWER_LEASE_MARKER].obsDispatch;
       integrity.permittedConnectClicks += 1;
       emit("CONNECT_CLICKED", {
@@ -1389,8 +1393,16 @@
     if (next !== "unknown" && next !== lastAvailability) {
       var priorAvailability=lastAvailability||"unknown";
       lastAvailability = next;
-      if (next === "offline" && isAuthorizedProfilePage() && presenceState.armed && Number.isInteger(presenceState.generation))
-        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_END", generation:presenceState.generation, armIdentity:presenceState.armIdentity, availability:next, priorAvailability:priorAvailability }).catch(function () {});
+      if (next === "offline" && isAuthorizedProfilePage() && (presenceState.armed || presenceState.handoffPending === true) && Number.isInteger(presenceState.generation)) {
+        // Offline during an actual authorized Connect is not proof of logout.
+        // The worker must independently prove the same call before preserving the arm.
+        var age = Date.now() - Date.parse(answerFlow.clickAt);
+        var handoff = priorAvailability === "online" && answerFlow.clickReturned === true &&
+          answerFlow.modality === "OPI" && !answerFlow.routeConfirmed && !answerFlow.timedOutAt &&
+          Number.isFinite(age) && age >= 0 && age < 7000 && clickedAttempts.has(answerFlow.attemptId);
+        chrome.runtime.sendMessage({ type: "SIGNAL_PRESENCE_END", generation:presenceState.generation, armIdentity:presenceState.armIdentity, availability:next, priorAvailability:priorAvailability,
+          ...(handoff ? {transitionRequestId:answerFlow.authorizationRequestId, attemptId:answerFlow.attemptId} : {}) }).catch(function () {});
+      }
       emit("AVAILABILITY_STATE", { state: next });
     }
     return next;

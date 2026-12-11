@@ -4,6 +4,7 @@
   var SESSION_KEY = "signalPresenceGuardSession";
   var armed = false, generation = 0, threshold = 0, lastContinuityAt = Date.now();
   var consumed = new Set(), busy = false, activeLease = null, pendingAuthIdentity=null, armIdentity=null;
+  var deferredOffline = null;
   // A cold fallback is bounded independently of the preventative proof TTL.
   // The target is a 250ms complete path, not a 1000ms acceptance allowance.
   var COLD_AUTH_BUDGET_MS = 180, coldRawPending = 0, coldAuthTabId = null;
@@ -136,7 +137,7 @@
   var KEY = "signalPresenceGuard";
   var reason = "confirmation-required";
   var allowedSeconds = [60, 180, 300, 600];
-  function snapshot() { return { armed: armed, generation: generation, armIdentity:armIdentity, idleSeconds: threshold, reason: reason, lastPresenceCheck: Object.assign({}, lastPresenceCheck) }; }
+  function snapshot() { return { armed: armed && !deferredOffline, generation: generation, armIdentity:armIdentity, idleSeconds: threshold, reason: deferredOffline ? "call-handoff-pending" : reason, handoffPending:!!deferredOffline, lastPresenceCheck: Object.assign({}, lastPresenceCheck) }; }
   function updatePresenceCheck(result, trigger) {
     lastPresenceCheck = {
       state: result && result.state || "unavailable",
@@ -267,7 +268,7 @@
     var tick=Date.now();
     preflightStats.timerGapMs=preflightStats.lastTickAt===null||tick<preflightStats.lastTickAt?null:tick-preflightStats.lastTickAt;
     preflightStats.lastTickAt=tick;
-    if (!preparationEnabled || !armed || activeRestores || busy || prepareFlight || prepareRawPending) return;
+    if (!preparationEnabled || !armed || deferredOffline || activeRestores || busy || prepareFlight || prepareRawPending) return;
     if (activeLease && Date.now() >= activeLease.expiresAt) activeLease = null;
     if (activeLease) return;
     var epoch = generation, revision = prepareRevision, seconds = threshold, startedAt = Date.now();
@@ -316,6 +317,7 @@
     prepareFlight=work;return work;
   }
   function disarm(why) {
+    clearOfflineHandoff();
     var revoked = activeLease;
     armed = false; generation++; armIdentity=null; reason = why || "confirmation-required";
     consumed.clear(); activeLease = null;
@@ -432,7 +434,7 @@
     return !!tab&&tab.id===sender.tab.id&&isAuthorizedProfileUrl(tab.url)&&
       (!tab.pendingUrl||isAuthorizedProfileUrl(tab.pendingUrl))&&tab.discarded!==true&&tab.frozen!==true;
   }
-  async function pinnedProfileDocument(sender) {
+  async function pinnedProfileDocument(sender, callPath) {
     if(!chrome.scripting||typeof chrome.scripting.executeScript!=="function")return "SCRIPTING_UNAVAILABLE";
     var expected=new URL(PROFILE);
     var rows;try{rows=await chrome.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:"ISOLATED",
@@ -441,14 +443,14 @@
           return window===window.top&&!document.prerendering&&here.origin===origin&&!here.username&&!here.password&&
             (here.pathname===pathname||here.pathname===pathname+"/");
         }catch(_){return false;}
-      },args:[expected.origin,expected.pathname]});}catch(_){return "SCRIPT_ERROR";}
+      },args:[expected.origin,callPath || expected.pathname]});}catch(_){return "SCRIPT_ERROR";}
     if(!Array.isArray(rows)||rows.length!==1)return "DOCUMENT_RESULT_COUNT";
     if(rows[0].frameId!==0)return "DOCUMENT_FRAME_MISMATCH";
     if(rows[0].documentId!==sender.documentId)return "DOCUMENT_ID_MISMATCH";
     return rows[0].result===true?"VERIFIED":"DOCUMENT_ROUTE_MISMATCH";
   }
   // Revalidate only the exceptional snapshot mismatch. The exact prepared path adds no browser round trips.
-  async function boundedPinnedRoute(sender,budget,trace) {
+  async function boundedPinnedRoute(sender,budget,trace,callPath) {
     var mono=monotonicAuthClock(),wall=Date.now(),timer=null;
     var timing=trace||null;
     function elapsed(){return Math.max(0,monotonicAuthClock()-mono);}
@@ -464,14 +466,14 @@
       },function(e){if(timing){timing[key+"EndMs"]=elapsed();timing[key+"Status"]="API_ERROR";}throw e;}).finally(function(){coldRawPending--;});
     }
     try{
-      var raw=Promise.all([read(function(){return chrome.tabs.get(sender.tab.id);},"tab"),read(function(){return pinnedProfileDocument(sender);},"document")]);
+      var raw=Promise.all([read(function(){return chrome.tabs.get(sender.tab.id);},"tab"),read(function(){return pinnedProfileDocument(sender,callPath);},"document")]);
       var checks=await Promise.race([raw,new Promise(function(resolve){
         if(timing)timing.deadlineScheduledMs=elapsed()+budget;
         timer=setTimeout(function(){if(timing)timing.deadlineFiredMs=elapsed();resolve(null);},budget);
       })]);
       if(Date.now()<wall||monotonicAuthClock()<mono)return outcome("CLOCK_REGRESSED",false);
       if(!checks||Math.max(Date.now()-wall,monotonicAuthClock()-mono)>=budget)return outcome("DEADLINE_EXCEEDED",false);
-      if(!exactLiveTab(checks[0],sender))return outcome("TAB_UNVERIFIED",false);
+      if(!(callPath ? exactHandoffTab(checks[0],sender,callPath) : exactLiveTab(checks[0],sender)))return outcome("TAB_UNVERIFIED",false);
       if(checks[1]!=="VERIFIED")return outcome(checks[1]||"DOCUMENT_UNVERIFIED",false);
       return outcome("VERIFIED",true);
     }catch(_){return outcome("API_ERROR",false);}finally{if(timer!==null)clearTimeout(timer);}
@@ -642,12 +644,89 @@
     return allowedPage(sender.url) && allowedPage(sender.tab.url) &&
       normalizedPage(sender.url) === normalizedPage(sender.tab.url);
   }
+  // A post-Connect offline observation is provisional only for the validated,
+  // single-use reservation that owns it. No new grant while proof is pending.
+  function clearOfflineHandoff() {
+    if (deferredOffline) clearTimeout(deferredOffline.timer);
+    deferredOffline = null;
+  }
+  function currentHandoff(p) {
+    return deferredOffline === p && armed && activeLease === p.lease &&
+      generation === p.lease.generation && armIdentity === p.lease.armIdentity;
+  }
+  function endPresence() {
+    return {ok:true,reason:"session-ended-confirm-again",state:disarm("session-ended-confirm-again")};
+  }
+  async function deferOfflineHandoff(message,sender) {
+    var lease=activeLease, now=Date.now();
+    if (!lease || !lease.validated || lease.generation!==generation || lease.armIdentity!==armIdentity ||
+        lease.tabId!==sender.tab.id || lease.documentId!==sender.documentId ||
+        !lease.attemptId || lease.attemptId!==acOpaqueId(message.attemptId) ||
+        message.transitionRequestId!==lease.requestId || message.availability!=="offline" ||
+        message.priorAvailability!=="online" || !Number.isFinite(lease.validatedAt) ||
+        now<lease.validatedAt || now>=Math.min(lease.validatedAt+7000,lease.expiresAt) ||
+        !chrome.storage.session || !chrome.storage.session.remove || !chrome.storage.session.set) return endPresence();
+    if (deferredOffline) return endPresence();
+    if (lease.invalidated) return endPresence();
+    var p={lease:lease,deadline:Math.min(lease.validatedAt+7000,lease.expiresAt),mono:monotonicAuthClock(),timer:null};
+    p.budget=p.deadline-now;
+    deferredOffline=p;
+    invalidatePrepared("call-handoff-offline",false);
+    scheduleObservationPublish();
+    p.timer=setTimeout(function(){if(deferredOffline===p)endPresence();},p.budget);
+    // Do not restore a provisional arm after an interrupted MV3 handoff.
+    p.cleared=clearSessionArm().then(function(){return true;},function(){return false;});
+    var cleared=await p.cleared;
+    if(!cleared&&currentHandoff(p))return endPresence();
+    return {ok:cleared&&currentHandoff(p),reason:"call-handoff-pending",state:snapshot()};
+  }
+  function handoffCallPath(raw) {
+    try {
+      var u=new URL(raw), path=u.pathname.replace(/\/$/,"");
+      return u.origin===new URL(PROFILE).origin && !u.username && !u.password &&
+        /^\/call\/[^/]+$/.test(path) ? path : null;
+    } catch (_) { return null; }
+  }
+  function exactHandoffTab(tab,sender,path) {
+    return !!tab&&tab.id===sender.tab.id&&tab.discarded!==true&&tab.frozen!==true&&
+      handoffCallPath(tab.url)===path&&(!tab.pendingUrl||handoffCallPath(tab.pendingUrl)===path);
+  }
+  async function settleOfflineHandoff(message,sender,facts,owns) {
+    var p=deferredOffline;
+    if (!owns(p.lease)) return {ok:false,error:"lease-mismatch"};
+    if (p.settling) return {ok:false,error:"call-handoff-pending"};
+    p.settling=true;
+    var path=handoffCallPath(sender.tab.url);
+    function timely() {
+      var elapsed=monotonicAuthClock()-p.mono;
+      return currentHandoff(p)&&Date.now()<p.deadline&&elapsed>=0&&elapsed<p.budget;
+    }
+    function deny() {
+      if(currentHandoff(p))return endPresence();
+      return {ok:false,error:"call-handoff-revoked",state:snapshot()};
+    }
+    if(message.cancelBeforeClick===true||message.routeConfirmed!==true||
+       acOpaqueId(message.attemptId)!==p.lease.attemptId||!path||
+       !(facts.senderExact||handoffCallPath(sender.url)===path)||
+       !exactHandoffTab(sender.tab,sender,path)||!timely())return deny();
+    // Native tab AND pinned live top-document must agree. No event URL can grant continuity.
+    var verified=await boundedPinnedRoute(sender,Math.min(120,p.deadline-Date.now()),null,path);
+    if(!verified||!timely()||!await p.cleared||!timely())return deny();
+    // Save the SAME explicit arm, never create one. Revocation queues removal after this write.
+    try{await saveSessionArm();}catch(_){return deny();}
+    if(!timely())return deny();
+    var releasedGeneration=generation;
+    clearOfflineHandoff();
+    activeLease=null;
+    scheduleObservationPublish();
+    return {ok:true,released:true,generation:releasedGeneration,reason:"call-handoff-confirmed"};
+  }
   // Final worker-side check after the first grant crosses the IPC boundary.
   async function validateAuthorization(message, sender, rpcTrace) {
     if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable"};
     var f=answerSenderFacts(sender),lease=activeLease;
     function valid() {
-      return armed&&lease&&activeLease===lease&&lease.requestId===String(message&&message.requestId||"")&&
+      return armed&&!deferredOffline&&lease&&activeLease===lease&&lease.requestId===String(message&&message.requestId||"")&&
         lease.tabId===sender.tab.id&&lease.documentId===sender.documentId&&lease.generation===generation&&lease.armIdentity===armIdentity&&
         Number.isInteger(message.generation)&&message.generation===generation&&message.armIdentity===armIdentity&&!lease.invalidated&&!lease.validated&&Date.now()<lease.grantExpiresAt;
     }
@@ -668,7 +747,7 @@
       } finally {lease.validating=false;}
     }
     if(!valid())return {ok:false,error:"authorization-revoked-or-expired"};
-    lease.validated=true;
+    lease.validated=true; lease.validatedAt=Date.now();
     return {ok:true,generation:generation,armIdentity:armIdentity,expiresAt:lease.grantExpiresAt,proofTiming:proofTrace?Object.assign({},proofTrace):null};
   }
   async function releaseAuthorization(message, sender) {
@@ -678,6 +757,7 @@
     var facts=answerSenderFacts(sender),epoch=generation,identity=armIdentity;
     if(!facts.sameRuntime||!facts.topFrame||!facts.validTab||!facts.originMatches||!facts.documentPresent||!facts.documentActive||!facts.tabLive)return {ok:false,error:"sender-not-authorized",senderDenial:senderDenial(facts,"RELEASE_CORE")};
     function owns(reservation){return !!reservation&&facts.validTab&&facts.documentPresent&&reservation.requestId===requestId&&reservation.tabId===sender.tab.id&&reservation.documentId===sender.documentId&&reservation.generation===generation&&reservation.armIdentity===armIdentity;}
+    if (deferredOffline) return settleOfflineHandoff(message,sender,facts,owns);
     var known=owns(activeLease)||owns(pendingAuthIdentity);
     var canCancel=message.cancelBeforeClick===true&&facts.core&&(facts.exact||(facts.recoverable&&known));
     if(!releaseSender(sender)&&!canCancel){
@@ -716,6 +796,7 @@
       if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable",state:snapshot()};
     }
     if (!armed) return { ok: false, error: "presence-disarmed", state: snapshot() };
+    if (deferredOffline) return {ok:false,error:"call-handoff-pending",state:snapshot()};
     if (busy) return { ok: false, error: "authorization-busy", state: snapshot() };
     var identity=answerSenderFacts(sender);
     if(!identity.exact&&!identity.recoverable)return {ok:false,error:"sender-not-authorized",senderDenial:senderDenial(identity,"AUTHORIZE_IDENTITY"),state:snapshot()};
@@ -975,7 +1056,7 @@
         var endFacts=answerSenderFacts(sender);
         if(!endFacts.exact)return {ok:false,error:"sender-not-authorized",senderDenial:senderDenial(endFacts,"PRESENCE_END_IDENTITY"),state:snapshot()};
         if(!Number.isInteger(message.generation)||message.generation!==generation||!armIdentity||message.armIdentity!==armIdentity)return {ok:false,error:"stale-offline-observation",state:snapshot()};
-        return {ok:true,reason:"session-ended-confirm-again",state:disarm("session-ended-confirm-again")};
+        return deferOfflineHandoff(message,sender);
       }
       if (!popup(sender)) return { ok: false, error: "popup-only" };
       if (message.type === "SIGNAL_PRESENCE_ARM") return policyOperation(async function () {

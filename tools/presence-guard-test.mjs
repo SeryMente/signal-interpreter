@@ -205,3 +205,61 @@ console.log(JSON.stringify({suite:'presence-guard',environment:'Node VM / synthe
  check((await f.message(msg(f),f.sender)).ok,'grant after diagnostic failure');
  console.log('AC_C05_CI='+JSON.stringify({status:'PASS',checks,synthetic:true}));
 }
+
+
+/* SI66: replay the call-transition disarm mechanism using actual worker code. */
+{
+ const begin=async ({validate=true}={})=>{
+   const h=harness();await h.guard.arm(60);
+   const before=h.guard.snapshot();
+   const m={type:'SIGNAL_PRESENCE_AUTHORIZE',modality:'OPI',requestId:crypto.randomUUID(),attemptId:crypto.randomUUID(),generation:before.generation,armIdentity:before.armIdentity};
+   eq((await h.message(m,h.sender)).ok,true,'handoff grant');
+   if(validate)eq((await h.message({...m,type:'SIGNAL_PRESENCE_VALIDATE'},h.sender)).ok,true,'handoff validate');
+   const end={...m,type:'SIGNAL_PRESENCE_END',transitionRequestId:m.requestId,availability:'offline',priorAvailability:'online'};
+   const sender={...h.sender,url:h.sender.url,tab:{id:7,url:callUrl}};
+   h.chrome.tabs.get=async id=>({id,url:callUrl});
+   h.chrome.scripting={executeScript:async opts=>[{frameId:0,documentId:h.sender.documentId,result:true}]};
+   return {h,m,end,sender,before,release:{...m,type:'SIGNAL_PRESENCE_RELEASE',routeConfirmed:true}};
+ };
+ const x=await begin();
+ eq((await x.h.message(x.end,x.h.sender)).reason,'call-handoff-pending','offline after validated Connect is provisional');
+ eq(x.h.guard.snapshot().armed,false,'pending cannot appear ready');
+ eq(x.h.sessionData.signalPresenceGuardSession,undefined,'pending arm is not restart-restorable');
+ const restart=harness({},x.h.sessionData);
+ eq((await restart.message({type:'SIGNAL_PRESENCE_STATUS'},restart.popupSender)).state.armed,false,'interrupted handoff restarts disarmed');
+ eq((await x.h.message({...x.m,requestId:crypto.randomUUID()},x.h.sender)).error,'call-handoff-pending','pending denies every new lease');
+ eq((await x.h.message(x.release,{...x.sender,documentId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'})).ok,false,'other document cannot settle');
+ eq((await x.h.message(x.release,x.sender)).reason,'call-handoff-confirmed','SPA stale sender URL requires native pinned call proof');
+ eq(x.h.guard.snapshot().armed,true,'same explicit arm survives call transition');
+ eq(x.h.guard.snapshot().generation,x.before.generation,'generation unchanged');
+ eq(x.h.guard.snapshot().armIdentity,x.before.armIdentity,'no auto-rearm/new identity');
+ eq(x.h.sessionData.signalPresenceGuardSession.armIdentity,x.before.armIdentity,'restore existing arm only after proof');
+ x.h.chrome.tabs.get=async id=>({id,url:PROFILE});
+ for(let i=0;i<7;i++){
+  const s=x.h.guard.snapshot(),m={type:'SIGNAL_PRESENCE_AUTHORIZE',modality:'OPI',requestId:crypto.randomUUID(),attemptId:crypto.randomUUID(),generation:s.generation,armIdentity:s.armIdentity};
+  eq((await x.h.message(m,x.h.sender)).ok,true,'subsequent eligible offer '+(i+1));
+  eq((await x.h.message({...m,type:'SIGNAL_PRESENCE_VALIDATE'},x.h.sender)).ok,true,'subsequent validation '+(i+1));
+  eq((await x.h.message({...m,type:'SIGNAL_PRESENCE_RELEASE'},x.h.sender)).released,true,'subsequent exact release '+(i+1));
+ }
+ eq((await x.h.message({...x.end,transitionRequestId:undefined},x.h.sender)).reason,'session-ended-confirm-again','ordinary offline still revokes');
+ eq(x.h.guard.snapshot().armed,false,'ordinary offline disarms');
+ for(const mode of ['unvalidated','missing-request','wrong-attempt','unknown-prior','wrong-route','wrong-proof-document','timeout-release','expired','lock','pause','storage-clear','storage-save']){
+   const y=await begin({validate:mode!=='unvalidated'});
+   if(mode==='storage-clear')y.h.chrome.storage.session.remove=async()=>{throw Error('fixture');};
+   if(mode==='missing-request')delete y.end.transitionRequestId;
+   if(mode==='wrong-attempt')y.end.attemptId=crypto.randomUUID();
+   if(mode==='unknown-prior')y.end.priorAvailability='unknown';
+   await y.h.message(y.end,y.h.sender);
+   if(['wrong-route','wrong-proof-document','timeout-release','expired','lock','pause','storage-save'].includes(mode)){
+     if(mode==='wrong-proof-document')y.h.chrome.scripting.executeScript=async()=>[{frameId:0,documentId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',result:true}];
+     if(mode==='expired')y.h.setNow(107001);
+     if(mode==='lock')y.h.stateChanged.emit('locked');
+     if(mode==='pause')await y.h.message({type:'SIGNAL_PRESENCE_PAUSE'},y.h.popupSender);
+     if(mode==='storage-save')y.h.chrome.storage.session.set=async()=>{throw Error('fixture');};
+     await y.h.message(mode==='timeout-release'?{...y.release,routeConfirmed:false}:y.release,mode==='wrong-route'?y.h.sender:y.sender);
+   }
+   eq(y.h.guard.snapshot().armed,false,'fail closed: '+mode);
+   eq(y.h.guard.snapshot().handoffPending,false,'no pending grant: '+mode);
+ }
+ console.log('AC_SI66_HANDOFF PASS: 7 eligible offers, 12 fail-closed scenarios, same identity and restart safety');
+}

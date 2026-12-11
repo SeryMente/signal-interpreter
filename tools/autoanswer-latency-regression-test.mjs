@@ -167,7 +167,7 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
   isAuthorizedProfilePage:()=>true,normalized:s=>String(s).trim(),visibleElement:x=>{visibleReads++;return x.visible},PAGE_FAVICON_MARKER:'si-favicon',
   document:{querySelector:()=>link,querySelectorAll:()=>{scans++;return controls},createElement:()=>{let value='';return {setAttribute(){},getAttribute:k=>k==='href'?value:null,set href(v){writes++;value=v;},get href(){return value;},remove(){link=null;}}},head:{appendChild:x=>link=x}},
   chrome:{runtime:{sendMessage:m=>{if(m.type==='SIGNAL_PRESENCE_END')end++;return Promise.resolve({ok:true});}}},
-  incomingAttemptId:null,lastAvailability:'',routeTemplate:()=>'/profile/<ID>',location:{origin:'https://example.invalid',pathname:'/profile/fixture'},RUNTIME_VERSION:'fixture',
+  answerFlow:{},clickedAttempts:new Set(),incomingAttemptId:null,lastAvailability:'',routeTemplate:()=>'/profile/<ID>',location:{origin:'https://example.invalid',pathname:'/profile/fixture'},RUNTIME_VERSION:'fixture',
   emit:(action,payload)=>emitted.push({action,payload}),setInterval:()=>1,clearInterval(){}};
  vm.createContext(ctx);vm.runInContext(helpers+';this.detect=detectAvailability;this.readiness=autoAnswerReadiness;this.read=readAvailabilityState;',ctx);
  assert.equal(ctx.detect(),'online');assert.equal(scans,1);assert.equal(visibleReads,1,'complete online match avoids unused layout reads');assert.equal(writes,1);
@@ -731,4 +731,43 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
   rows.push({mode,terminalRows:journal.length,success:res.ok});
  }
  console.log('AC_R11_C09_TRACE='+JSON.stringify({status:'PASS',count:rows.length,rows,synthetic:true}));
+}
+
+/* SI66 end-to-end synthetic replay: same guard, genuine client functions,
+   positive call-route proof, then seven new offers. No browser or portal. */
+{
+ const g=H();g.setNow(null);await g.guard.arm(60);
+ const initial=g.guard.snapshot(),call='https://app.cloudinterpreter.com/call/synthetic-si66';
+ const extract=fs.readFileSync('extension/content.js','utf8');
+ const a=extract.indexOf('  function detectAvailability() {'),b=extract.indexOf('  function mediaSnapshot(reason) {',a);
+ assert.ok(a>=0&&b>a);
+ const sent=[];
+ function client(){
+   const h=C();h.ctx.presenceState=g.guard.snapshot();h.ctx.lastAvailability='online';
+   h.ctx.readAvailabilityState=()=>h.ctx.availability;
+   h.ctx.emitAutoAnswerReadiness=()=>{};h.ctx.isAuthorizedProfilePage=()=>true;
+   h.ctx.chrome.runtime.sendMessage=async m=>{const sender=m.routeConfirmed?{...g.sender,tab:{id:7,url:call}}:g.sender;
+     const r=await g.message(m,sender);sent.push({type:m.type,result:r});return r;};
+   vm.runInContext(extract.slice(a,b)+'\nthis.detect=detectAvailability;',h.ctx);
+   return h;
+ }
+ const first=client();await first.ctx.run();assert.equal(first.clicks(),1);
+ first.ctx.availability='offline';first.ctx.detect();await tick();await tick();
+ assert.equal(sent.find(x=>x.type==='SIGNAL_PRESENCE_END').result.reason,'call-handoff-pending');
+ assert.equal(g.guard.snapshot().armed,false);
+ g.chrome.tabs.get=async id=>({id,url:call});
+ g.chrome.scripting={executeScript:async opts=>[{frameId:0,documentId:g.sender.documentId,result:true}]};
+ const release=await first.ctx.releasePresenceAuthorization(first.ctx.answerFlow.authorizationRequestId,'call-route-confirmed',first.ctx.answerFlow.attemptId);
+ assert.equal(release.reason,'call-handoff-confirmed');
+ assert.equal(g.guard.snapshot().generation,initial.generation);
+ assert.equal(g.guard.snapshot().armIdentity,initial.armIdentity);
+ g.chrome.tabs.get=async id=>({id,url:g.sender.url});
+ for(let n=0;n<7;n++){
+   const h=client();await h.ctx.run();await h.ctx.run();
+   assert.equal(h.clicks(),1,'one click per subsequent eligible offer '+n);
+   await h.ctx.releasePresenceAuthorization(h.ctx.answerFlow.authorizationRequestId,'fixture-terminal',h.ctx.answerFlow.attemptId);
+ }
+ assert.equal(sent.filter(x=>x.type==='SIGNAL_PRESENCE_AUTHORIZE').length,8);
+ assert.equal(sent.filter(x=>x.type==='SIGNAL_PRESENCE_VALIDATE'&&x.result.ok).length,8);
+ console.log('AC_SI66_REPLAY PASS: 1 confirmed synthetic handoff + 7 subsequent eligible offers, 8 one-click attempts, no duplicate');
 }
