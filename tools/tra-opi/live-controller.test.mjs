@@ -24,7 +24,7 @@ function fixture(options={}){
      if(m.op==="availability")onMessage.fire({id:m.id,ok:true,configured:options.configured!==false,grantAvailable:options.grant!==false,active:false});
      else if(m.op==="start"){if(options.deferStart){heldStart=m;markStart();}else replyStart(m);}
      else if(m.op==="check"){if(options.deferChecks)heldChecks.push(m);else replyCheck(m);}
-     else if(m.op==="window")onMessage.fire({id:m.id,ok:true,data:{sessionId:"session-A",source:m.window.source,sequence:m.window.sequence,model:"whisper-large-v3",segments:[]}});
+     else if(m.op==="window")onMessage.fire(options.windowError?{id:m.id,ok:false,reasonCode:options.windowError}:{id:m.id,ok:true,data:{sessionId:"session-A",source:m.window.source,sequence:m.window.sequence,model:"whisper-large-v3",segments:[]}});
    });
  }};
  const args={explicitStart:true,openPort:()=>port,resolveSources:async()=>{resolved++;return {ok:true,context,sources};},sourceStillCurrent:()=>valid,
@@ -109,4 +109,73 @@ test("stale broker MIC check cannot override mute or authorize an unmute until a
    f.changeState(localMicState(false));
    assert.equal(f.opts().getPolicy().microphoneAllowed,true);
  }finally{session.stop();t.mock.timers.reset();}
+});
+
+
+test("R04 controller exposes exact ephemeral view binding, no secret, and cheap lease freshness",async()=>{
+ let time=Date.now();
+ const f=fixture();
+ const session=await startDocumentOpiSession({...f.args,now:()=>time});
+ try{
+   assert.deepEqual(session.binding,{sessionId:"session-A",callId:context.callId,tabId:context.tabId,documentId:context.documentId,callStartedAt:context.callStartedAt});
+   assert.equal(session.isViewCurrent(),true);
+   assert.equal(Object.isFrozen(session.binding),true);
+   assert.equal(Object.hasOwn(session.binding,"token"),false);
+   time+=3001;assert.equal(session.isViewCurrent(),false);
+   f.revoke();assert.equal(session.isViewCurrent(),false);assert.equal(session.snapshot(),null);
+ }finally{session.stop()}
+});
+test("R04 technical stages are explicit and omit tokens, audio, text and identity",async()=>{
+ const f=fixture(), stages=[];
+ const s=await startDocumentOpiSession({...f.args,onTechnicalState:v=>stages.push(v)});
+ try{
+   assert.deepEqual(stages.map(v=>v.stage),["AVAILABILITY","SOURCE_RESOLUTION","GRANT_PREFLIGHT","CAPTURE_START","ACTIVE"]);
+   const w={...f.opts().binding,source:"remote-1",sequence:1,startMs:0,endMs:6500,wav:audio()};
+   await f.opts().send(w);
+   assert.deepEqual(stages.slice(-2).map(v=>v.stage),["RELAY_REQUEST","RELAY_RESPONSE"]);
+   f.revoke();
+   assert.equal(stages.at(-1).stage,"STOPPED");assert.equal(stages.at(-1).reasonCode,"capture-permission");
+   for(const v of stages){assert.deepEqual(Object.keys(v).sort(),["reasonCode","stage"]);assert.doesNotMatch(JSON.stringify(v),/session-A|call-A|doc-A|token|wav|text/i)}
+ }finally{s.stop()}
+});
+test("R04 failure identifies availability/grant before source or capture",async()=>{
+ for(const [options,code] of [[{configured:false},"provider-unconfigured"],[{grant:false},"grant-missing"]]){
+  const f=fixture(options),stages=[];await assert.rejects(()=>startDocumentOpiSession({...f.args,onTechnicalState:x=>stages.push(x)}),new RegExp(code));
+  assert.deepEqual(stages.map(x=>x.stage),["AVAILABILITY","STOPPED"]);
+  assert.equal(stages.at(-1).reasonCode,code);assert.equal(f.counts().captured,0);assert.equal(f.counts().resolved,0);
+ }
+});
+test("R04 owner consumes actual live controller and repeated presentation handoff without restarting broker",async()=>{
+ const f=fixture(), {createOpiViewOwner}=await import("../../extension/tra-opi/session-view-owner.mjs");
+ let ctl;
+ const proof={isTrusted:true,explicitStart:true,explicitStop:true,allowed:true};
+ const owner=createOpiViewOwner({authorizeStart:()=>true,authorizeView:(_b,_op,p)=>p?.isTrusted&&p.allowed,authorityCurrent:()=>ctl?.isViewCurrent()===true,startController:async({signal,onSnapshot,onStop})=>{
+  ctl=await startDocumentOpiSession({...f.args,signal,onSnapshot,onStop});return ctl
+ }});
+ try{
+  const result=await owner.start({context,proof});assert.equal(result.ok,true);
+  let previous=null,purges=0;
+  for(let i=0;i<6;i++){
+   let packet;
+   const v=owner.attach({binding:result.binding,mode:i%2?"PESTANA":"EMBEBIDO",proof,deliver:p=>{packet=p;return true},purge:()=>{purges++;return true}});
+   assert.equal(v.ok,true);assert.deepEqual(packet.binding,result.binding);assert.equal(v.handle.ack(packet.sequence),true);assert.equal(v.handle.commit(proof).ok,true);previous=v;
+  }
+  assert.equal(purges,5);assert.equal(f.messages.filter(m=>m.op==="start").length,1);assert.equal(f.counts().captured,1);
+  f.revoke();assert.equal(purges,6);assert.equal(f.counts().cleared,1);assert.equal(ctl.isViewCurrent(),false);assert.equal(previous.handle.ready(),false);
+ }finally{owner.revoke();ctl?.stop()}
+});
+
+import "./session-view-owner.test.mjs";
+
+
+test("R04 provider failure surfaces exact reason without retry or extra transfer in controller",async()=>{
+ const f=fixture({windowError:"provider-rate-limit"}),stages=[];
+ const s=await startDocumentOpiSession({...f.args,onTechnicalState:x=>stages.push(x)});
+ try{
+   const w={...f.opts().binding,source:"remote-1",sequence:1,startMs:0,endMs:6500,wav:audio()};
+   await assert.rejects(()=>f.opts().send(w),/provider-rate-limit/);
+   assert.equal(stages.at(-1).stage,"RELAY_FAILED");
+   assert.equal(stages.at(-1).reasonCode,"provider-rate-limit");
+   assert.equal(f.messages.filter(m=>m.op==="window").length,1);
+ }finally{s.stop()}
 });

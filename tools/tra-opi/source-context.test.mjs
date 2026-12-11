@@ -89,7 +89,7 @@ test("resolve only the exact attested document track objects; never infer roles 
 
 test("call document adapter performs no autonomous probe and rejects route changes",async()=>{
  const code=fs.readFileSync(new URL("../../extension/tra-opi/call-document.js",import.meta.url),"utf8");
- const f=fixture(),window={},location={origin:"https://app.cloudinterpreter.com",pathname:"/call/call-A"};
+ const f=fixture(),window=new EventTarget(),location={origin:"https://app.cloudinterpreter.com",pathname:"/call/call-A"};
  window.top=window;let calls=0,resolve;
  const sandbox={window,location,SignalOpiSource:api,chrome:{runtime:{sendMessage:()=>{calls++;return new Promise(r=>resolve=r)}}}};
  vm.runInNewContext(code,sandbox);
@@ -99,6 +99,11 @@ test("call document adapter performs no autonomous probe and rejects route chang
  assert.equal((await pending).reasonCode,"identity-lost");
  location.pathname="/profile/a";
  assert.equal((await sandbox.SignalOpiCallDocument.probe()).reasonCode,"source-route");
+ assert.equal(calls,1);
+ // Reuse the actual EventTarget boundary. Retirement must reject the host
+ // before any imports, source probe, IPC or capture can run.
+ window.dispatchEvent(new Event("pagehide"));
+ await assert.rejects(sandbox.SignalOpiCallDocument.getR04Host({}),/identity-lost/);
  assert.equal(calls,1);
 });
 

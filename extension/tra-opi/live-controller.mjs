@@ -52,7 +52,7 @@ function encodeWav(wav){
  return btoa(raw);
 }
 export async function startDocumentOpiSession({explicitStart,openPort,resolveSources,sourceStillCurrent,subscribeState,
- workletUrl,signal,onSnapshot=()=>{},onStop=()=>{},captureImpl=startOpiCapture,now=Date.now}){
+ workletUrl,signal,onSnapshot=()=>{},onStop=()=>{},onTechnicalState=()=>{},captureImpl=startOpiCapture,now=Date.now}){
  if(explicitStart!==true||typeof openPort!=="function"||typeof resolveSources!=="function"||
     typeof sourceStillCurrent!=="function"||typeof subscribeState!=="function"||!workletUrl||signal?.aborted)throw fail("capture-permission");
  let closed=false,client=null,cap=null,meta=null,lease=null,sources=null,binding=null,checkedAt=0,brokerMic=false,timer=null,unsub=null,polling=false;
@@ -61,12 +61,14 @@ export async function startDocumentOpiSession({explicitStart,openPort,resolveSou
  let micEpoch=0,localMicAllowed=null;
  const listeners=new Set();
  const sessionAbort=new AbortController();
+ function technical(stage,reasonCode=null){try{onTechnicalState(Object.freeze({stage,reasonCode}));}catch{}}
  function notify(){for(const fn of [...listeners])try{fn();}catch{}}
  function close(reason="operator-stop"){
    if(closed)return;closed=true;sessionAbort.abort();clearInterval(timer);signal?.removeEventListener("abort",externalAbort);
    try{unsub?.();}catch{}notify();listeners.clear();try{cap?.clear();}catch{}
    client?.close("cancelled");
    try{onSnapshot(null,null);}catch{}
+   technical("STOPPED",codeOf({code:reason}));
    try{onStop(reason);}catch{}
  }
  const externalAbort=()=>close("cancelled");
@@ -112,10 +114,12 @@ export async function startDocumentOpiSession({explicitStart,openPort,resolveSou
  }
  try{
    client=createPortClient(openPort(),reason=>close(reason));
+   technical("AVAILABILITY");
    const ready=await client.request("availability",{}, {signal:sessionAbort.signal,timeoutMs:3000});
    if(ready.configured!==true)throw fail("provider-unconfigured");
    if(ready.active===true)throw fail("session-active");
    if(ready.grantAvailable!==true)throw fail("grant-missing");
+   technical("SOURCE_RESOLUTION");
    const resolved=await resolveSources();
    if(closed||!resolved?.ok)throw fail(closed?"cancelled":codes.has(resolved?.reasonCode)?resolved.reasonCode:"source-unavailable");
    meta=startMetadata({...resolved.context,sources:resolved.sources.map(s=>({id:s.id,kind:s.kind,trackId:s.track?.id}))});
@@ -126,6 +130,7 @@ export async function startDocumentOpiSession({explicitStart,openPort,resolveSou
    if(closed){try{unsub?.();}catch{}throw fail("identity-lost");}
    if(typeof unsub!=="function")throw fail("capture-permission");
    const startEpoch=micEpoch;
+   technical("GRANT_PREFLIGHT");
    const granted=await client.request("start",{explicitStart:true,binding:meta},{signal:sessionAbort.signal,timeoutMs:12000});
    if(closed)throw fail("identity-lost");
    lease=normalizeLease(granted.lease,meta,now());
@@ -137,10 +142,15 @@ export async function startDocumentOpiSession({explicitStart,openPort,resolveSou
    const send=async(w,{signal:windowSignal}={})=>{
      const current=policy();
      if(!current||windowSignal?.aborted||w.source==="mic"&&!current.microphoneAllowed)throw fail("capture-permission");
-     const r=await client.request("window",{window:windowMetadata(w),wav:encodeWav(w.wav)},{signal:windowSignal,timeoutMs:26000});
+     technical("RELAY_REQUEST");
+     let r;
+     try{r=await client.request("window",{window:windowMetadata(w),wav:encodeWav(w.wav)},{signal:windowSignal,timeoutMs:26000});}
+     catch(e){if(!closed)technical("RELAY_FAILED",codeOf(e));throw e;}
      if(!policy()||windowSignal?.aborted)throw fail("cancelled");
+     technical("RELAY_RESPONSE");
      return r.data;
    };
+   technical("CAPTURE_START");
    cap=await captureImpl({binding,sources,getPolicy:policy,subscribePolicy:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},
      send,workletUrl,onChange:snapshot=>{
        if(closed)return;
@@ -149,6 +159,10 @@ export async function startDocumentOpiSession({explicitStart,openPort,resolveSou
      }});
    if(closed||!policy()){cap?.clear();throw fail("identity-lost");}
    try{onSnapshot(cap.snapshot(),(id,role)=>!closed&&cap?.assignRole(id,role)===true);}catch{}
-   return Object.freeze({stop:close,snapshot:()=>closed?null:cap.snapshot(),assignRole:(id,role)=>!closed&&cap.assignRole(id,role)});
+   technical("ACTIVE");
+   const viewBinding=Object.freeze({sessionId:binding.sessionId,callId:binding.callId,tabId:binding.tabId,documentId:binding.documentId,callStartedAt:meta.callStartedAt});
+   // Presentation freshness only: the existing poll, storage revocation, and source checks remain authoritative.
+   const isViewCurrent=()=>!closed&&!!lease&&now()<lease.expiresAt&&now()-checkedAt<=3000;
+   return Object.freeze({binding:viewBinding,isViewCurrent,stop:close,snapshot:()=>closed?null:cap.snapshot(),assignRole:(id,role)=>!closed&&cap.assignRole(id,role)});
  }catch(e){const code=codeOf(e);close(code);throw fail(code);}
 }
