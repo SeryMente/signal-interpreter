@@ -10,7 +10,7 @@ const core=read("extension/tra-opi/engine.mjs"),capture=read("extension/tra-opi/
 // Retain independent privacy, MIC, origin, payload and no-interference guards.
 // Source and behavior coverage: old core/bridge/reader/hotload regression entry
 // points now exercise the actual successor modules, not a restored native host.
-assert.equal(manifest.version,"0.10.64");
+assert.equal(manifest.version,"0.10.65");
 assert.ok(manifest.key&&manifest.key.length>300);
 const extensionId=[...crypto.createHash("sha256").update(Buffer.from(manifest.key,"base64")).digest().subarray(0,16)].map(n=>String.fromCharCode(97+(n>>4),97+(n&15))).join("");
 assert.equal(extensionId,"ldpbjhobnfgmhdoehehdmnbhhjckebmj");
