@@ -966,16 +966,17 @@
   }
   // Bound each message wait, not the duration of an offer or server adjudication.
   // A late reply cannot continue the click path. Raw messages are not cancellable.
-  function boundedAnswerRpc(message, attemptId, generationAtSend) {
+  function boundedAnswerRpc(message, attemptId, generationAtSend, timing) {
     var limit=400, count=Number(runtimeMarker.answerRpcPending||0);
-    if(count>=2)return Promise.resolve({ok:false,error:"authorization-ipc-quarantined"});
     var started=performance.now(), authorizing=message.type==="SIGNAL_PRESENCE_AUTHORIZE";
+    var trace=timing||{};trace.startedMonoMs=started;trace.budgetMs=limit;trace.deadlineMonoMs=started+limit;trace.pendingAtStart=count;
+    if(count>=2){trace.outcome="authorization-ipc-quarantined";trace.finishedMonoMs=performance.now();return Promise.resolve({ok:false,error:"authorization-ipc-quarantined"});}
     runtimeMarker.answerRpcPending=count+1;
     return new Promise(function(resolve){
       var finished=false,timer=null,raw;
-      function finish(value){if(finished)return;finished=true;if(timer!==null)clearTimeout(timer);resolve(value);}
+      function finish(value){if(finished)return;finished=true;trace.finishedMonoMs=performance.now();trace.outcome=value&&value.ok===true?"OK":value&&value.error||"NO_RESULT";if(timer!==null)clearTimeout(timer);resolve(value);}
       function expire(){
-        if(finished)return;
+        if(finished)return;trace.expiredMonoMs=performance.now();
         finish({ok:false,error:"authorization-ipc-timeout"});
         // Cancel only this exact never-clicked request. If the reply arrives late,
         // also release any orphan grant; neither callback can click.
@@ -985,11 +986,18 @@
       try{raw=chrome.runtime.sendMessage(message);}catch(_){
         decrement();finish({ok:false,error:"authorization-message-failed"});return;
       }
-      timer=setTimeout(expire,limit);
+      trace.sendReturnedMonoMs=performance.now();
+      var remaining=limit-(trace.sendReturnedMonoMs-started);
+      if(remaining<=0)expire();else timer=setTimeout(function(){trace.timerFiredMonoMs=performance.now();expire();},remaining);
       Promise.resolve(raw).then(function(result){
-        decrement();
+        decrement();trace.callbackMonoMs=performance.now();
         if(!finished&&performance.now()-started>=limit)expire();
-        if(finished){if(authorizing&&result&&result.ok===true)releasePresenceAuthorization(message.requestId,"authorization-ipc-late-grant",attemptId);return;}
+        if(finished){
+          var journal=runtimeMarker.acLateRpcTrace||(runtimeMarker.acLateRpcTrace=[]);
+          if(journal.length>=16){journal.shift();runtimeMarker.acLateRpcDropped=(runtimeMarker.acLateRpcDropped||0)+1;}
+          journal.push({hop:authorizing?"AUTHORIZE":"VALIDATE",attemptId:typeof attemptId==="string"&&/^[a-f0-9-]{16,64}$/i.test(attemptId)?attemptId:null,requestId:typeof message.requestId==="string"&&/^[a-f0-9-]{16,64}$/i.test(message.requestId)?message.requestId:null,clientOriginMs:Number.isFinite(performance.timeOrigin)?performance.timeOrigin:null,startedMonoMs:started,deadlineMonoMs:trace.deadlineMonoMs,callbackMonoMs:trace.callbackMonoMs,terminal:result&&result.ok===true?"OK":"DENIED"});
+          if(authorizing&&result&&result.ok===true)releasePresenceAuthorization(message.requestId,"authorization-ipc-late-grant",attemptId);return;
+        }
         finish(result);
       },function(){
         decrement();
@@ -1154,29 +1162,35 @@
       blockedObservations:obsTiming?obsTiming.blockedObservations:null,previousAuthorizationAttempts:obsTiming?obsTiming.authorizationRequests++:null
     });
     var grant, rpc={}, rpcSendAt=performance.now();
+    var authTrace={},validateTrace={};
     rpc.rpcBeforeSendMs=rpcSendAt-authorizationStartedAt;
     try {
       grant = await boundedAnswerRpc({
         type: "SIGNAL_PRESENCE_AUTHORIZE",
         modality: modality,
         requestId: authorizationRequestId, attemptId:attemptIdForAuthorization, generation:readiness.presenceGeneration, armIdentity:presenceState.armIdentity
-      }, attemptIdForAuthorization, readiness.presenceGeneration);
+      }, attemptIdForAuthorization, readiness.presenceGeneration, authTrace);
     } catch (error) {
       grant = { ok: false, error: "authorization-message-failed" };
     }
     var rpcAuthReturned=performance.now();rpc.rpcAuthorizeRttMs=rpcAuthReturned-rpcSendAt;
     if(grant&&grant.obsRpc){for(var k of ["handlerMs","startupMs","workerOriginMs"]){var v=grant.obsRpc[k];if(typeof v==="number"&&Number.isFinite(v)&&v>=0)rpc["rpcAuthorize"+k[0].toUpperCase()+k.slice(1)]=v;}}
+    if(grant&&grant.obsRpc)rpc.rpcAuthorizeWorkerTiming=grant.obsRpc;
     if(grant&&["prepared","live"].includes(grant.verificationSource))rpc.rpcVerificationSource=grant.verificationSource;
     if(grant&&typeof grant.preparedAgeMs==="number"&&Number.isFinite(grant.preparedAgeMs)&&grant.preparedAgeMs>=0)rpc.rpcPreparedAgeMs=grant.preparedAgeMs;
-    var leaseGranted = !!(grant && grant.ok === true);
+    var leaseGranted = !!(grant && grant.ok === true), retryTabRemoval=false,retryProofTimeout=false;
     if (leaseGranted) {
       var rpcValidateSent=performance.now();rpc.rpcBetweenMs=rpcValidateSent-rpcAuthReturned;
       try {
         var validated = await boundedAnswerRpc({
           type: "SIGNAL_PRESENCE_VALIDATE", requestId: authorizationRequestId, attemptId:attemptIdForAuthorization, generation: grant.generation, armIdentity:grant.armIdentity
-        }, attemptIdForAuthorization, grant.generation);
+        }, attemptIdForAuthorization, grant.generation, validateTrace);
         rpc.rpcValidateRttMs=performance.now()-rpcValidateSent;
         if(validated&&validated.obsRpc){for(var k of ["handlerMs","startupMs","workerOriginMs"]){var v=validated.obsRpc[k];if(typeof v==="number"&&Number.isFinite(v)&&v>=0)rpc["rpcValidate"+k[0].toUpperCase()+k.slice(1)]=v;}}
+        retryProofTimeout=!!(validated&&validated.ok===false&&(validated.error==="authorization-ipc-timeout"||(validated.error==="authorization-document-revalidation-failed"&&validated.proofTiming&&validated.proofTiming.outcome==="DEADLINE_EXCEEDED")));
+        if(validated&&validated.obsRpc)rpc.rpcValidateWorkerTiming=validated.obsRpc;
+        if(validated&&validated.proofTiming)rpc.rpcValidateProofTiming=validated.proofTiming;
+        retryTabRemoval=!!(validated&&validated.ok===false&&validated.error==="authorization-revoked-or-expired"&&validated.retryBeforeClick==="TAB_REMOVED"&&validated.retryRequestId===authorizationRequestId);
         if (!validated || validated.ok !== true || validated.generation !== grant.generation ||
             validated.armIdentity !== grant.armIdentity || validated.expiresAt !== grant.expiresAt) {
           grant = Object.assign({}, grant, { ok: false, authorizationDiagnostic:validated&&validated.authorizationDiagnostic||null, error: validated && ["authorization-ipc-timeout","authorization-ipc-quarantined","authorization-message-failed","authorization-document-revalidation-failed"].includes(validated.error) ? validated.error : "authorization-revoked-before-click" });
@@ -1186,6 +1200,7 @@
         grant = Object.assign({}, grant, { ok: false, error: "authorization-validation-unavailable" });
       }
     }
+    rpc.rpcAuthorizeTrace=Object.assign({},authTrace);rpc.rpcValidateTrace=leaseGranted?Object.assign({},validateTrace):null;
     var rpcEnd=performance.now();
     var authorizationLatencyMs = Math.max(0, Math.round((rpcEnd - authorizationStartedAt) * 1000) / 1000);
     rpc.rpcMeasurementComplete=Number.isFinite(rpc.rpcAuthorizeHandlerMs)&&Number.isFinite(rpc.rpcAuthorizeStartupMs)&&(!leaseGranted||(Number.isFinite(rpc.rpcValidateHandlerMs)&&Number.isFinite(rpc.rpcValidateStartupMs)));
@@ -1209,9 +1224,12 @@
     if (revokedAuthorizationRequestId === authorizationRequestId) revalidationFailureCodes.push("AUTHORIZATION_REVOKED_IN_TRANSIT");
     if (revalidationFailureCodes.length > 0) {
       var attemptReplaced = incomingAttemptId !== attemptIdForAuthorization;
-      if (leaseGranted) releasePresenceAuthorization(authorizationRequestId,
+      var retryHere=leaseGranted&&(retryTabRemoval||retryProofTimeout)&&runtimeMarker.tabRemovalRetryAttempt!==attemptIdForAuthorization&&!attemptReplaced&&!clickedAttempts.has(attemptIdForAuthorization)&&grant.generation===presenceState.generation&&grant.armIdentity===presenceState.armIdentity&&(retryProofTimeout||Date.now()<grant.expiresAt)&&revalidationFailureCodes.every(function(code){return code==="GRANT_NOT_GRANTED"||code==="AUTHORIZATION_REVOKED_IN_TRANSIT";});
+      if(retryHere){runtimeMarker.tabRemovalRetryAttempt=attemptIdForAuthorization;pendingAttempts.add(attemptIdForAuthorization);pendingConnect.add(button);}
+      var releaseStart=retryHere?performance.now():null;
+      var releasedPromise=leaseGranted?releasePresenceAuthorization(authorizationRequestId,
         attemptReplaced ? "incoming-attempt-replaced-before-click" : "post-authorization-revalidation-failed",
-        attemptIdForAuthorization);
+        attemptIdForAuthorization,retryProofTimeout?grant.generation:undefined,retryProofTimeout?grant.armIdentity:undefined):null;
       var authorizationError = grant && grant.error || "post-authorization-revalidation-failed";
       emit("AUTO_ANSWER_AUTHORIZATION_BLOCKED", {
         attemptId: attemptIdForAuthorization,
@@ -1230,6 +1248,15 @@
         authorizationVerificationSource: grant && grant.verificationSource || null,
         preparedAgeMs: grant && grant.preparedAgeMs != null ? Number(grant.preparedAgeMs) : null
       }, "warn");
+      if(retryHere){
+        var releaseTimer=null,released=null;
+        try{released=await Promise.race([releasedPromise,new Promise(function(resolve){releaseTimer=setTimeout(function(){resolve(null);},Math.max(0,120-(performance.now()-releaseStart)));})]);}catch(_){}finally{if(releaseTimer!==null)clearTimeout(releaseTimer);pendingAttempts.delete(attemptIdForAuthorization);pendingConnect.delete(button);}
+        if(released&&released.ok===true&&released.released===true&&released.generation===grant.generation&&performance.now()-releaseStart<120&&(retryProofTimeout||Date.now()<grant.expiresAt)&&runtimeMarker.active&&!currentCallId()&&!labSafetyLock&&incomingAttemptId===attemptIdForAuthorization&&!clickedAttempts.has(attemptIdForAuthorization)&&presenceState.armed&&presenceState.generation===grant.generation&&presenceState.armIdentity===grant.armIdentity&&isAutoAnswerReady()&&incomingDialog===lastIncomingDialogElement&&Array.from(document.querySelectorAll(DIALOG)).includes(incomingDialog)&&button.isConnected&&!button.disabled&&incomingDialog.contains(button)&&visibleElement(button)&&safe(normalized(incomingDialog.innerText||incomingDialog.textContent))+"|OPI"===fingerprint){
+          emit("AUTO_ANSWER_RETRY_SCHEDULED",{attemptId:attemptIdForAuthorization,reasonCode:retryProofTimeout?"validation-timeout-before-click":"tab-removal-before-validation",retry:1,delayMs:0});
+          await autoAnswer(retryProofTimeout?"validation-timeout-retry":"tab-removal-retry");
+        }
+        return;
+      }
       if (attemptReplaced && runtimeMarker.active && !currentCallId()) {
         Promise.resolve().then(function () { if (runtimeMarker.active && !currentCallId()) autoAnswer("attempt-replaced"); });
       } else if (!grant || grant.ok !== true) {

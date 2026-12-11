@@ -1,5 +1,7 @@
 # Signal Interpreter
 
+> **0.10.65 (candidato mínimo):** recuperación segura ante timeout de VALIDATE mediante una nueva autorización solo después de confirmar la cancelación exacta. Conserva límites, guardias y funcionalidades de .64. No garantiza recuperar toda llamada ni acredita causa histórica. Aceptación operativa separada.
+>
 > 0.10.64: corrección integral de overlays de inicio, menú y llamada; prioridad de los controles nativos y del dial pad, compactación y ocultamiento adaptativos. Aceptación operativa separada.
 
 > **Frente de trabajo — núcleo operativo único:** [Objeto canónico de Signal Interpreter](docs/frentes/signal-interpreter/OBJETO-CANONICO.md). Gobierno, estado, pendientes y prompts vigentes en esa carpeta; [historia íntegra del sprint](docs/frentes/signal-interpreter/antecedentes/TRANSCRIPTION-SPRINT-CANONICAL.pre-1.9.md). La ruta documental anterior es solo una remisión compatible, no otro estado.
@@ -7,27 +9,27 @@
 
 Asistente independiente para interpretación médica en tiempo real sobre Cloud Interpreter.
 
-> **Candidato acumulativo 0.10.64 (no liberado):** la sección Transcripción informa que la captura está desactivada temporalmente. Se retiraron Live Caption, su host Native Messaging, el puente Windows UI Automation, el laboratorio y el overlay de subtítulos. El visor Historial de transcripción conserva sesiones ya almacenadas y notas manuales, pero no captura audio.
+> **Candidato acumulativo 0.10.65 (pendiente de certificación):** la sección Transcripción informa que la captura está desactivada temporalmente. Se retiraron Live Caption, su host Native Messaging, el puente Windows UI Automation, el laboratorio y el overlay de subtítulos. El visor Historial de transcripción conserva sesiones ya almacenadas y notas manuales, pero no captura audio.
 >
 > El overlay Auto-Answer se muestra en My Profile, Appointments y Statistics únicamente cuando no hay una llamada activa. Tiene un switch dentro del propio panel. El menú Overlays controla el panel Auto-Answer y el overlay de ingresos; Mostrar ambos overlays restaura ambos. El overlay de ingresos sigue limitado a llamadas.
 >
-> Las notas de versiones anteriores que aparecen más abajo son archivo histórico; no describen el runtime activo 0.10.64.
+> Las notas de versiones anteriores que aparecen más abajo son archivo histórico; no describen el candidato actual 0.10.65.
 
-## Uso portable — Windows + Chrome · versión 0.10.64
+## Uso portable — Windows + Chrome · versión 0.10.65
 
-El ZIP de `main` contiene la extensión cargable: `manifest.json` está en la **raíz** de la carpeta extraída, no dentro de `extension/`.
+El ZIP certificado para el SHA exacto contiene la extensión cargable: `manifest.json` está en la **raíz** de la carpeta extraída, no dentro de `extension/`.
 
-1. Descarga el ZIP de `main` y extráelo en una carpeta estable y escribible. No lo extraigas encima de una versión anterior ni mezcles carpetas.
-2. Fuera de una llamada activa y con la misma cuenta de Windows que ejecuta Chrome, ejecuta **`PREPARAR-Y-CARGAR.cmd`**. Este ejecuta `INSTALAR.ps1`, valida la identidad y los SHA-256, prepara y prueba el ejecutable Native Messaging, lo instala en `%LOCALAPPDATA%\SignalInterpreter\NativeMessagingHost` y registra el manifiesto en HKCU. No requiere una instalación separada del puente, Node.js, Python, compilador ni privilegios de administrador. No reinicia Chrome.
+1. Descarga el ZIP de la versión certificada, comprueba su SHA-256 y extráelo en una carpeta estable y escribible. No lo extraigas encima de una versión anterior ni mezcles carpetas; conserva .64 para reversión.
+2. Fuera de una llamada activa y con la misma cuenta de Windows que ejecuta Chrome, ejecuta **`INSTALAR.ps1`** para validar versión, identidad e inventario SHA-256. No instala un puente nativo de captions ni reinicia Chrome. `PREPARAR-Y-CARGAR.cmd` añade la apertura de la página de extensiones; no equivale a carga efectiva.
 3. En `chrome://extensions`, activa el modo desarrollador y elige **Cargar descomprimida**. Selecciona la **raíz extraída** que contiene `manifest.json`; no selecciones `extension/` ni muevas la carpeta después de cargarla. Desactiva una copia anterior de Signal Interpreter para evitar duplicados.
-4. Comprueba que Chrome muestra la versión `0.10.53`. El atajo global del micrófono es `Ctrl+Shift+.` (`Ctrl+Shift+Period`); el control del popup funciona también desde la pantalla de espera.
-5. La prueba en vivo corresponde al operador: confirma que Live Caption nativo de Windows/Chrome está activo y verifica los segmentos inglés/español, la continuidad del overlay y el comportamiento de presencia en una sesión controlada. La prueba del protocolo Native Messaging y el recibo `INSTALACION-RESULTADO.json` **no prueban** captions reales ni aceptación de una llamada.
+4. Comprueba que Chrome muestra la versión `0.10.65`. El atajo global del micrófono es `Ctrl+Shift+.` (`Ctrl+Shift+Period`); el control del popup funciona también desde la pantalla de espera.
+5. Ejecuta `PROBAR.ps1` para comprobar inventario y perfil Chrome. La confirmación de carga y la aceptación operativa son independientes; no se provoca una llamada ni se activa el micrófono durante la instalación. Transcripción permanece desactivada.
 
-### Prueba local del micrófono · 0.10.64
+### Prueba local del micrófono · 0.10.65
 
 La captura local mediante `getUserMedia()` permanece habilitada para comprobar el dispositivo y su nivel de señal. El mute fail-closed se aplica cuando una pista entra en un emisor WebRTC; la prueba local no se añade a la llamada ni envía audio.
 
-### Protección de micrófono y recuperación de emergencia · 0.10.64
+### Protección de micrófono y recuperación de emergencia · 0.10.65
 
 - El guardián comparte el estado de mute entre reinyecciones y enruta las órdenes a todos los frames de la pestaña.
 - Al entrar en llamada, la activación exige encontrar y verificar una pista WebRTC saliente real; un frame sin pista no invalida otro frame que sí la tenga.
@@ -49,7 +51,7 @@ En My Profile o en la pantalla de espera, abre el popup y pulsa **Probar salida*
 
 ### Transcripción
 
-La captura automática de transcripción permanece desactivada temporalmente en 0.10.64. No se carga Live Caption ni un host Native Messaging de captions y no se adquiere audio para transcribir. El historial almacenado de sesiones y las notas manuales continúan accesibles mediante Historial de transcripción y notas.
+La captura automática de transcripción permanece desactivada temporalmente en 0.10.65. No se carga Live Caption ni un host Native Messaging de captions y no se adquiere audio para transcribir. El historial almacenado de sesiones y las notas manuales continúan accesibles mediante Historial de transcripción y notas.
 
 El relay de observabilidad utiliza su endpoint HTTPS de Vercel y no depende de un host Native Messaging de captions. Las pruebas locales de micrófono, mute y salida acústica son herramientas distintas y permanecen separadas de la transcripción.
 

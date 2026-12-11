@@ -534,3 +534,201 @@ console.log(JSON.stringify({result:'PASS',synthetic:true,cases,leaseValidation:'
  }
  console.log('AC_POST063_C03=PASS (final arm identity, stale validation, OBS disabled/stalled)');
 }
+
+/* AC R11 C04: only a fresh, fully checked authorization after exact release. */
+{
+ const loadHarness=async(f,marker)=>{const s=fs.readFileSync(f,'utf8'),i=s.indexOf(marker);assert.ok(i>=0);return (await import('data:text/javascript;base64,'+Buffer.from(s.slice(0,i)+'\nexport {harness};').toString('base64'))).harness;};
+ const W=await loadHarness('tools/presence-guard-test.mjs','const h=harness();'),D=await loadHarness('tools/presence-connect-test.mjs','let h=harness();');
+ const tick=()=>new Promise(r=>setImmediate(r));let count=0;
+ const create=async()=>{const g=W({}, {}, undefined,true);g.setNow(null);await g.guard.arm(60);await g.intervals[1]();return g;};
+ const removed=(g,id=88)=>g.chrome.tabs.onRemoved.emit(id,{windowId:12,isWindowClosing:false});
+ const req=g=>({type:'SIGNAL_PRESENCE_AUTHORIZE',modality:'OPI',requestId:crypto.randomUUID(),attemptId:crypto.randomUUID(),generation:g.guard.snapshot().generation,armIdentity:g.guard.snapshot().armIdentity});
+ for(const mode of ['eligible','own-tab','created','second-invalidation','wrong-document','wrong-attempt','wrong-request','validated','expired','rearmed','stale-generation','stale-arm','nonexact-sender','subframe','locked']){
+  const g=await create(),m=req(g),grant=await g.message(m,g.sender);assert.ok(grant.ok,mode);
+  const v={...m,type:'SIGNAL_PRESENCE_VALIDATE'};let sender=g.sender;
+  if(mode==='validated')assert.equal((await g.message(v,sender)).ok,true);
+  if(mode==='own-tab')removed(g,g.sender.tab.id);else if(mode==='created')g.chrome.tabs.onCreated.emit({id:88});else removed(g);
+  if(mode==='second-invalidation')g.chrome.tabs.onReplaced.emit(77,76);
+  if(mode==='wrong-document')sender={...sender,documentId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'};
+  if(mode==='wrong-attempt')v.attemptId=crypto.randomUUID();
+  if(mode==='wrong-request')v.requestId=crypto.randomUUID();
+  if(mode==='expired')g.setNow(grant.expiresAt+1);
+  if(mode==='rearmed')await g.guard.arm(60);
+  if(mode==='stale-generation')v.generation--;
+  if(mode==='stale-arm')v.armIdentity=crypto.randomUUID();
+  if(mode==='nonexact-sender')sender={...sender,url:sender.url+'/statistics'};
+  if(mode==='subframe')sender={...sender,frameId:1};
+  if(mode==='locked')g.stateChanged.emit('locked');
+  const rr=await g.message(v,sender);assert.equal(rr.ok,false,mode);assert.equal(rr.retryBeforeClick==='TAB_REMOVED',mode==='eligible',mode+' hint');
+  if(mode==='eligible'){assert.equal(rr.retryRequestId,m.requestId);assert.equal(rr.authorizationDiagnostic.retryBeforeClick,'TAB_REMOVED');assert.equal((await g.message(req(g),sender)).error,'authorization-lease-active','old lease never reused');}
+  count++;
+ }
+ const cases=[['eligible',1,2],['already-validated',0,1],['release-denied',0,1],['release-timeout',0,1],['release-late',0,1],['dialog-removed',0,1],['button-detached',0,1],['button-disabled',0,1],['button-invisible',0,1],['VRI',0,1],['active-call',0,1],['rearm',0,1],['lock',0,1],['second-removal',0,2],['duplicate-trigger',1,2],['fresh-call-in-other-tab',0,2],['wrong-doc-second',0,2],['expired-grant',0,1],['normal',1,1]];
+ const results=[];
+ for(const [mode,wantClick,wantAuth] of cases){
+  const g=await create(),h=D();h.ctx.presenceState=g.guard.snapshot();h.ctx.chrome.runtime.id='id';let auths=0,vals=0,releases=0,requestIds=[],releaseUnblock,started=performance.now(),mono=0;
+  h.ctx.performance={now:()=>mono};
+  g.chrome.tabs.sendMessage=async(_,m)=>{h.ctx.revokedAuthorizationRequestId=m.requestId;};
+  h.ctx.chrome.runtime.sendMessage=async m=>{
+   if(m.type==='SIGNAL_PRESENCE_AUTHORIZE'){
+    auths++;requestIds.push(m.requestId);
+    const sender=mode==='wrong-doc-second'&&auths===2?{...g.sender,frameId:1}:g.sender;
+    const grant=await g.message(m,sender);
+    if(grant.ok&&mode!=='normal'&&mode!=='already-validated'&&(auths===1||mode==='second-removal'))removed(g);
+    return grant;
+   }
+   if(m.type==='SIGNAL_PRESENCE_VALIDATE'){
+    vals++;const rr=await g.message(m,g.sender);
+    if(mode==='already-validated'){assert.ok(rr.ok);removed(g);}
+    if(mode==='expired-grant')h.ctx.Date=class extends Date{static now(){return Date.now()+100000;}};
+    return rr;
+   }
+   if(m.type==='SIGNAL_PRESENCE_RELEASE'){
+    releases++;
+    if(releases!==1||mode==='normal')return g.message(m,g.sender);
+    if(mode==='release-denied')return {ok:false,released:false};
+    if(mode==='release-timeout')return new Promise(r=>releaseUnblock=r);
+    if(mode==='release-late')mono+=121;
+    if(mode==='dialog-removed')h.dialogVisible(false);
+    if(mode==='button-detached')h.button.isConnected=false;
+    if(mode==='button-disabled')h.button.disabled=true;
+    if(mode==='button-invisible')h.visible(false);
+    if(mode==='VRI')h.dialog.innerText='Caller is requesting interpretation Video interpreting';
+    if(mode==='active-call')h.route(true);
+    if(mode==='rearm'){await g.guard.arm(60);h.ctx.presenceState=g.guard.snapshot();}
+    if(mode==='lock'){g.stateChanged.emit('locked');h.ctx.presenceState=g.guard.snapshot();h.ctx.labSafetyLock=true;}
+    if(mode==='duplicate-trigger')await h.ctx.run();
+    if(mode==='fresh-call-in-other-tab')g.chrome.tabs.query=async opts=>opts.url?[{id:99,url:'https://app.cloudinterpreter.com/call/fixture'}]:[{id:7,url:g.sender.url}];
+    return g.message(m,g.sender);
+   }
+   throw Error('unexpected RPC '+m.type);
+  };
+  const run=h.ctx.run();
+  if(mode==='release-timeout'){
+   for(let i=0;i<20&&!releaseUnblock;i++)await tick();
+   assert.equal(typeof releaseUnblock,'function');const t=h.timers().find(x=>!x.cleared&&x.ms===120);assert.ok(t);t.fn();await run;releaseUnblock({ok:true,released:true,generation:g.guard.snapshot().generation});
+  }else await run;
+  await tick();assert.equal(h.clicks(),wantClick,mode+' clicks');assert.equal(auths,wantAuth,mode+' auths');assert.equal(new Set(requestIds).size,requestIds.length,mode+' fresh IDs');
+  assert.equal(h.events().filter(x=>x.action==='CONNECT_CLICKED').length,wantClick,mode+' event/click');
+  if(mode==='eligible'||mode==='duplicate-trigger')assert.equal(h.events().filter(x=>x.action==='AUTO_ANSWER_RETRY_SCHEDULED'&&x.payload.reasonCode==='tab-removal-before-validation').length,1);
+  results.push({mode,clicks:h.clicks(),auths,vals,releases,fixtureMs:Number((performance.now()-started).toFixed(2))});count++;
+ }
+ console.log('AC_R11_C04='+JSON.stringify({status:'PASS',count,results,synthetic:true}));
+}
+
+/* AC R11 C09: incident 09:31, typed proof and bounded fresh recovery. */
+{
+ const rows=[],tick=()=>new Promise(r=>setImmediate(r));
+ const stale=g=>({...g.sender,url:g.sender.url+'/statistics'});
+ async function guardCase(mode){
+  const g=H({}, {}, undefined,true);const wall=Date.now();g.setNow(wall);await g.guard.arm(60);await g.intervals[1]();
+  const req={type:'SIGNAL_PRESENCE_AUTHORIZE',modality:'OPI',attemptId:crypto.randomUUID(),requestId:crypto.randomUUID(),generation:g.guard.snapshot().generation,armIdentity:g.guard.snapshot().armIdentity};
+  g.chrome.scripting={executeScript:async()=>[{documentId:g.sender.documentId,frameId:0,result:true}]};
+  const grant=await g.message(req,stale(g));assert.equal(grant.ok,true,mode+' grant');
+  const modes={'no-script':'SCRIPTING_UNAVAILABLE','script-error':'SCRIPT_ERROR','wrong-frame':'DOCUMENT_FRAME_MISMATCH','wrong-doc':'DOCUMENT_ID_MISMATCH','wrong-route':'DOCUMENT_ROUTE_MISMATCH','empty-result':'DOCUMENT_RESULT_COUNT','tab-mismatch':'TAB_UNVERIFIED','deadline':'DEADLINE_EXCEEDED','api-error':'API_ERROR','clock-regressed':'CLOCK_REGRESSED'};
+  if(mode==='no-script')delete g.chrome.scripting;
+  if(mode==='script-error')g.chrome.scripting.executeScript=async()=>{throw Error('fixture')};
+  if(mode==='wrong-frame')g.chrome.scripting.executeScript=async()=>[{documentId:g.sender.documentId,frameId:1,result:true}];
+  if(mode==='wrong-doc')g.chrome.scripting.executeScript=async()=>[{documentId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',frameId:0,result:true}];
+  if(mode==='wrong-route')g.chrome.scripting.executeScript=async()=>[{documentId:g.sender.documentId,frameId:0,result:false}];
+  if(mode==='empty-result')g.chrome.scripting.executeScript=async()=>[];
+  if(mode==='tab-mismatch')g.chrome.tabs.get=async id=>({id,url:g.sender.url+'/statistics'});
+  if(mode==='api-error')g.chrome.tabs.get=async()=>{throw Error('fixture')};
+  if(mode==='deadline')g.chrome.scripting.executeScript=async()=>{g.setNow(wall+121);return [{documentId:g.sender.documentId,frameId:0,result:true}]};
+  if(mode==='clock-regressed')g.chrome.scripting.executeScript=async()=>{g.setNow(wall-1);return [{documentId:g.sender.documentId,frameId:0,result:true}]};
+  const v=await g.message({...req,type:'SIGNAL_PRESENCE_VALIDATE'},stale(g));
+  assert.equal(v.ok,mode==='verified',mode);
+  if(mode!=='verified'){assert.equal(v.error,'authorization-document-revalidation-failed',mode);assert.equal(v.proofTiming.outcome,modes[mode],mode);assert.equal(v.authorizationDiagnostic.proofTiming.outcome,modes[mode],mode);assert.equal(v.proofTiming.budgetMs,120);}
+  return {mode,ok:v.ok,outcome:v.proofTiming?.outcome||'VERIFIED'};
+ }
+ for(const mode of ['verified','no-script','script-error','wrong-frame','wrong-doc','wrong-route','empty-result','tab-mismatch','deadline','api-error','clock-regressed'])rows.push(await guardCase(mode));
+ async function clientCase(mode){
+  const wall=Date.now();let mono=0;
+  const g=H({}, {}, undefined,true);g.setNow(wall);await g.guard.arm(60);await g.intervals[1]();
+  const h=C();h.ctx.presenceState=g.guard.snapshot();h.ctx.chrome.runtime.id='id';h.ctx.performance={now:()=>mono};h.ctx.Date=class extends Date{static now(){return wall+mono;}};
+  const advance=x=>{mono+=x;g.setNow(wall+mono)};
+  let auths=0,validates=0,releases=0,firstResponse,releaseArgs=[],requestIds=[];
+  g.chrome.scripting={executeScript:async()=>[{documentId:g.sender.documentId,frameId:0,result:true}]};
+  h.ctx.chrome.runtime.sendMessage=async m=>{
+   if(m.type==='SIGNAL_PRESENCE_AUTHORIZE'){auths++;requestIds.push(m.requestId);const x=await g.message(m,stale(g));advance(auths===1?141:20);return x;}
+   if(m.type==='SIGNAL_PRESENCE_VALIDATE'){
+    validates++;
+    if(validates===1){
+     if(mode==='late-valid'){const x=await g.message(m,stale(g));assert.ok(x.ok);advance(551);return x;}
+     if(mode==='permanent'){g.chrome.scripting.executeScript=async()=>[{documentId:g.sender.documentId,frameId:0,result:false}];return g.message(m,stale(g));}
+     if(mode==='withdrawn'){h.dialogVisible(false);h.button.isConnected=false;}
+     if(mode==='timeout-no-reply'){return new Promise(r=>firstResponse=r);}
+     if(mode==='deadline'||mode==='repeat'||mode==='withdrawn'||mode==='release-denied'||mode==='rearm'||mode==='late-release'||mode==='duplicate'){
+      g.chrome.scripting.executeScript=async()=>{advance(121);return [{documentId:g.sender.documentId,frameId:0,result:true}]};
+      const x=await g.message(m,stale(g));assert.equal(x.proofTiming.outcome,'DEADLINE_EXCEEDED');return x;
+     }
+     if(mode==='scheduler-delayed'){advance(551);h.dialogVisible(false);h.button.isConnected=false;return {ok:false,error:'authorization-document-revalidation-failed'};}
+    }
+    if(mode==='repeat'){g.chrome.scripting.executeScript=async()=>{advance(121);return [{documentId:g.sender.documentId,frameId:0,result:true}]};return g.message(m,stale(g));}
+    g.chrome.scripting.executeScript=async()=>[{documentId:g.sender.documentId,frameId:0,result:true}];advance(20);return g.message(m,stale(g));
+   }
+   if(m.type==='SIGNAL_PRESENCE_RELEASE'){
+    releases++;releaseArgs.push(m);
+    if(mode==='release-denied')return {ok:false,released:false};
+    if(mode==='late-release')advance(121);
+    if(mode==='rearm'){await g.guard.arm(60);h.ctx.presenceState=g.guard.snapshot();}
+    if(mode==='duplicate')await h.ctx.run();
+    g.chrome.scripting.executeScript=async()=>[{documentId:g.sender.documentId,frameId:0,result:true}];
+    return g.message(m,stale(g));
+   }
+   throw Error('unexpected RPC '+m.type);
+  };
+  const run=h.ctx.run();
+  if(mode==='timeout-no-reply'){
+   for(let i=0;i<40&&!firstResponse;i++)await tick();
+   assert.equal(typeof firstResponse,'function');advance(400);
+   const timer=h.timers().find(x=>!x.cleared&&x.ms===400);assert.ok(timer);timer.fn();await run;
+   firstResponse({ok:true,generation:g.guard.snapshot().generation,armIdentity:g.guard.snapshot().armIdentity,expiresAt:wall+600});await tick();
+   assert.equal(h.ctx.runtimeMarker.acLateRpcTrace?.length,1);
+  }else await run;
+  await tick();
+  const clicks=['deadline','duplicate','timeout-no-reply'].includes(mode)?1:0;
+  const wantAuth=['deadline','duplicate','timeout-no-reply','repeat'].includes(mode)?2:1;
+  assert.equal(h.clicks(),clicks,mode+' clicks');assert.equal(auths,wantAuth,mode+' auths');assert.equal(new Set(requestIds).size,requestIds.length,mode+' request IDs');
+  assert.equal(h.events().filter(x=>x.action==='CONNECT_CLICKED').length,clicks);
+  if(mode==='deadline'||mode==='timeout-no-reply'||mode==='duplicate')assert.equal(releaseArgs[0].cancelBeforeClick,true,mode+' cancellation');
+  return {mode,clicks,auths,validates,releases,mono,late:h.ctx.runtimeMarker.acLateRpcTrace?.length||0};
+ }
+ for(const mode of ['deadline','timeout-no-reply','late-valid','permanent','withdrawn','release-denied','rearm','late-release','duplicate','repeat','scheduler-delayed'])rows.push(await clientCase(mode));
+ console.log('AC_R11_C09='+JSON.stringify({status:'PASS',count:rows.length,rows,synthetic:true}));
+}
+
+
+/* C09-R02 independent worker journal and split clocks. */
+{
+ const text=fs.readFileSync('tools/presence-guard-test.mjs','utf8'),header=text.slice(0,text.indexOf('const h=harness();'));
+ const anchor='const ctx={chrome,crypto,Date:';
+ assert.equal(header.split(anchor).length,2);
+ const W=(await load(header.replace(anchor,'const ctx={chrome,crypto,performance:globalThis.performance,Date:')+'\nexport {harness};')).harness;
+ const rows=[];
+ for(const mode of ['success','failed-proof','cold','quarantine']){
+  const g=W({}, {}, undefined,true);g.setNow(null);await g.guard.arm(60);
+  if(mode!=='cold')await g.intervals[1]();
+  const m={type:'SIGNAL_PRESENCE_AUTHORIZE',modality:'OPI',requestId:crypto.randomUUID(),attemptId:crypto.randomUUID(),generation:g.guard.snapshot().generation,armIdentity:g.guard.snapshot().armIdentity};
+  const s=mode==='cold'?{...g.sender,url:g.sender.url+'/statistics'}:g.sender;
+  g.chrome.scripting={executeScript:async()=>[{documentId:g.sender.documentId,frameId:0,result:true}]};
+  const grant=await g.message(m,s);assert.equal(grant.ok,true,mode);assert.ok(grant.obsRpc.handlerMs>=grant.obsRpc.startupMs);assert.ok(grant.obsRpc.responseReadyMs>=grant.obsRpc.handlerMs);
+  if(mode==='cold'){assert.equal(grant.obsRpc.verificationSource,'COLD');assert.equal(grant.obsRpc.coldChecks.documentStatus,'VERIFIED');for(const k of ['storage','idle','activeCalls','tab','document'])assert.ok(grant.obsRpc.coldChecks[k+'EndMs']>=grant.obsRpc.coldChecks[k+'StartMs'],k);}
+  let sender=g.sender;
+  if(mode==='failed-proof'){sender={...g.sender,url:g.sender.url+'/statistics'};g.chrome.scripting.executeScript=async()=>[{documentId:g.sender.documentId,frameId:0,result:false}];}
+  if(mode==='quarantine'){
+   sender={...g.sender,url:g.sender.url+'/statistics'};let unblock;g.chrome.scripting.executeScript=()=>new Promise(r=>unblock=r);
+   const first=await g.message({...m,type:'SIGNAL_PRESENCE_VALIDATE'},sender);assert.equal(first.proofTiming.outcome,'DEADLINE_EXCEEDED');
+   const q=await g.message({...m,type:'SIGNAL_PRESENCE_VALIDATE'},sender);assert.equal(q.proofTiming.outcome,'DEPENDENCY_QUARANTINED');assert.ok(q.proofTiming.pendingAtStart>0);unblock([{documentId:g.sender.documentId,frameId:0,result:true}]);await tick();g.chrome.scripting.executeScript=async()=>[{documentId:g.sender.documentId,frameId:0,result:true}];
+  }
+  const res=await g.message({...m,type:'SIGNAL_PRESENCE_VALIDATE'},sender);
+  assert.equal(res.ok,mode!=='failed-proof',mode);assert.ok(res.obsRpc.responseReadyMs>=res.obsRpc.handlerMs);
+  if(mode==='failed-proof')assert.equal(res.obsRpc.pinnedProof.outcome,'DOCUMENT_ROUTE_MISMATCH');
+  for(let i=0;i<10;i++)await tick();
+  const journal=g.data.signalAutoAnswerDiagnosticsV1.entries.filter(x=>x.requestId===m.requestId);
+  assert.ok(journal.some(x=>x.stage==='SIGNAL_PRESENCE_AUTHORIZE'&&x.kind==='RPC_TERMINAL'&&x.reason==='OK'&&x.obsRpc.workerOriginMs===grant.obsRpc.workerOriginMs));
+  assert.ok(journal.some(x=>x.stage==='SIGNAL_PRESENCE_VALIDATE'&&x.obsRpc&&x.obsRpc.responseReadyMs>=x.obsRpc.handlerMs));
+  rows.push({mode,terminalRows:journal.length,success:res.ok});
+ }
+ console.log('AC_R11_C09_TRACE='+JSON.stringify({status:'PASS',count:rows.length,rows,synthetic:true}));
+}

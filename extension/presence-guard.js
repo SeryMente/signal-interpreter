@@ -19,22 +19,23 @@
       });}catch(_){resolve({state:"unavailable",error:"query-exception"});}
     });
   }
-  function boundedColdChecks(sender, seconds, started, monoStarted, repairSender) {
+  function boundedColdChecks(sender, seconds, started, monoStarted, repairSender, trace) {
     var timer=null;
-    function read(fn) {
+    function read(fn,key) {
       coldRawPending++;
-      return Promise.resolve().then(fn).finally(function(){coldRawPending--;});
+      return Promise.resolve().then(function(){if(trace)trace[key+"StartMs"]=Math.max(0,monotonicAuthClock()-monoStarted);return fn();}).then(function(v){if(trace){trace[key+"EndMs"]=Math.max(0,monotonicAuthClock()-monoStarted);trace[key+"Status"]=key==="document"?v:"RETURNED";}return v;},function(e){if(trace){trace[key+"EndMs"]=Math.max(0,monotonicAuthClock()-monoStarted);trace[key+"Status"]="API_ERROR";}throw e;}).finally(function(){coldRawPending--;});
     }
+    if(trace){trace.budgetMs=COLD_AUTH_BUDGET_MS;trace.pendingAtStart=coldRawPending;}
     var raw=Promise.all([
-      read(function(){return chrome.storage.local.get(["signalLabLock","effectifConfig"]);}),
-      read(function(){return coldIdleState(seconds);}),
-      read(function(){return chrome.tabs.query({url:"https://app.cloudinterpreter.com/call/*"});}),
-      read(function(){return chrome.tabs.get(sender.tab.id);}),
-      ...(repairSender ? [read(function(){return pinnedProfileDocument(sender);})] : [])
+      read(function(){return chrome.storage.local.get(["signalLabLock","effectifConfig"]);},"storage"),
+      read(function(){return coldIdleState(seconds);},"idle"),
+      read(function(){return chrome.tabs.query({url:"https://app.cloudinterpreter.com/call/*"});},"activeCalls"),
+      read(function(){return chrome.tabs.get(sender.tab.id);},"tab"),
+      ...(repairSender ? [read(function(){return pinnedProfileDocument(sender);},"document")] : [])
     ]);
     var remaining=COLD_AUTH_BUDGET_MS-Math.max(0,Date.now()-started,monotonicAuthClock()-monoStarted);
-    var deadline=new Promise(function(resolve){timer=setTimeout(function(){resolve(null);},Math.max(0,remaining));});
-    return Promise.race([raw,deadline]).finally(function(){clearTimeout(timer);});
+    var deadline=new Promise(function(resolve){if(trace)trace.deadlineScheduledMs=Math.max(0,monotonicAuthClock()-monoStarted)+Math.max(0,remaining);timer=setTimeout(function(){if(trace)trace.deadlineFiredMs=Math.max(0,monotonicAuthClock()-monoStarted);resolve(null);},Math.max(0,remaining));});
+    return Promise.race([raw,deadline]).then(function(v){if(trace){trace.outcome=v?"RETURNED":"DEADLINE_EXCEEDED";trace.pendingAtDecision=coldRawPending;}return v;},function(e){if(trace){trace.outcome="API_ERROR";trace.pendingAtDecision=coldRawPending;}throw e;}).finally(function(){clearTimeout(timer);});
   }
   var sessionWriteQueue = Promise.resolve(), startupReady = Promise.resolve();
   var configWriteQueue = Promise.resolve(), policyQueue = Promise.resolve();
@@ -223,12 +224,14 @@
       }, { frameId: 0 })).catch(function () {});
     } catch (_) {}
   }
-  function invalidatePrepared(why, revoke) {
+  function invalidatePrepared(why, revoke, removedTabId) {
     preparedProof = null;
     prepareRevision++;
     preflightStats.invalidations++;preflightStats.invalidation=why||"unknown";
     // Do not free an outstanding reservation: a prior click may already be in transit.
+    if (revoke && activeLease && activeLease.invalidated) activeLease.retryTabRemoval=false;
     if (revoke && activeLease && !activeLease.invalidated) {
+      activeLease.retryTabRemoval=why==="tab-removed"&&Number.isSafeInteger(removedTabId)&&removedTabId>=0&&removedTabId!==activeLease.tabId&&!activeLease.validated&&!activeLease.validating;
       activeLease.invalidated = true;
       notifyLeaseRevoked(activeLease, why || "prepared-state-invalidated", false);
     }
@@ -445,15 +448,33 @@
     return rows[0].result===true?"VERIFIED":"DOCUMENT_ROUTE_MISMATCH";
   }
   // Revalidate only the exceptional snapshot mismatch. The exact prepared path adds no browser round trips.
-  async function boundedPinnedRoute(sender,budget) {
-    if(coldRawPending||!Number.isFinite(budget)||budget<=0)return false;
-    var timer=null,mono=monotonicAuthClock(),wall=Date.now();
-    function read(fn){coldRawPending++;return Promise.resolve().then(fn).finally(function(){coldRawPending--;});}
+  async function boundedPinnedRoute(sender,budget,trace) {
+    var mono=monotonicAuthClock(),wall=Date.now(),timer=null;
+    var timing=trace||null;
+    function elapsed(){return Math.max(0,monotonicAuthClock()-mono);}
+    function outcome(code,ok){if(timing){timing.outcome=code;timing.elapsedMs=elapsed();timing.pendingAtDecision=coldRawPending;}return ok;}
+    if(timing){timing.budgetMs=Number.isFinite(budget)?Math.max(0,budget):null;timing.pendingAtStart=coldRawPending;}
+    if(coldRawPending)return outcome("DEPENDENCY_QUARANTINED",false);
+    if(!Number.isFinite(budget)||budget<=0)return outcome("BUDGET_EXHAUSTED",false);
+    function read(fn,key){
+      coldRawPending++;
+      return Promise.resolve().then(function(){if(timing)timing[key+"StartMs"]=elapsed();return fn();}).then(function(v){
+        if(timing){timing[key+"EndMs"]=elapsed();timing[key+"Status"]=key==="document"?v:"RETURNED";}
+        return v;
+      },function(e){if(timing){timing[key+"EndMs"]=elapsed();timing[key+"Status"]="API_ERROR";}throw e;}).finally(function(){coldRawPending--;});
+    }
     try{
-      var raw=Promise.all([read(function(){return chrome.tabs.get(sender.tab.id);}),read(function(){return pinnedProfileDocument(sender);})]);
-      var checks=await Promise.race([raw,new Promise(function(resolve){timer=setTimeout(function(){resolve(null);},budget);})]);
-      return !!checks&&Date.now()>=wall&&Math.max(Date.now()-wall,monotonicAuthClock()-mono)<budget&&exactLiveTab(checks[0],sender)&&checks[1]==="VERIFIED";
-    }catch(_){return false;}finally{if(timer!==null)clearTimeout(timer);}
+      var raw=Promise.all([read(function(){return chrome.tabs.get(sender.tab.id);},"tab"),read(function(){return pinnedProfileDocument(sender);},"document")]);
+      var checks=await Promise.race([raw,new Promise(function(resolve){
+        if(timing)timing.deadlineScheduledMs=elapsed()+budget;
+        timer=setTimeout(function(){if(timing)timing.deadlineFiredMs=elapsed();resolve(null);},budget);
+      })]);
+      if(Date.now()<wall||monotonicAuthClock()<mono)return outcome("CLOCK_REGRESSED",false);
+      if(!checks||Math.max(Date.now()-wall,monotonicAuthClock()-mono)>=budget)return outcome("DEADLINE_EXCEEDED",false);
+      if(!exactLiveTab(checks[0],sender))return outcome("TAB_UNVERIFIED",false);
+      if(checks[1]!=="VERIFIED")return outcome(checks[1]||"DOCUMENT_UNVERIFIED",false);
+      return outcome("VERIFIED",true);
+    }catch(_){return outcome("API_ERROR",false);}finally{if(timer!==null)clearTimeout(timer);}
   }
   // AC diagnostic history: bounded and asynchronous; independent of the OBS ring and remote publishing.
   var acDiagQueue=[],acDiagWriting=false,acDiagDropped=0,acDiagFailures=0;
@@ -488,7 +509,8 @@
       sameLeaseTab:lease?f.validTab&&lease.tabId===sender.tab.id:null,
       sameLeaseGeneration:lease?lease.generation===generation:null,leaseInvalidated:lease?!!lease.invalidated:null,
       leaseValidated:lease?!!lease.validated:null,leaseExpired:lease?Date.now()>=lease.grantExpiresAt:null,
-      documentProof:result.documentProof||null,routeFacts:f};
+      retryBeforeClick:result.retryBeforeClick==="TAB_REMOVED"?"TAB_REMOVED":null,
+      documentProof:result.documentProof||null,proofTiming:result.proofTiming||null,obsRpc:result.obsRpc||null,routeFacts:f};
   }
   function queueAcDiagnostic(row) {
     if(acDiagQueue.length>=32){acDiagQueue.shift();acDiagDropped++;}
@@ -621,7 +643,7 @@
       normalizedPage(sender.url) === normalizedPage(sender.tab.url);
   }
   // Final worker-side check after the first grant crosses the IPC boundary.
-  async function validateAuthorization(message, sender) {
+  async function validateAuthorization(message, sender, rpcTrace) {
     if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable"};
     var f=answerSenderFacts(sender),lease=activeLease;
     function valid() {
@@ -629,18 +651,25 @@
         lease.tabId===sender.tab.id&&lease.documentId===sender.documentId&&lease.generation===generation&&lease.armIdentity===armIdentity&&
         Number.isInteger(message.generation)&&message.generation===generation&&message.armIdentity===armIdentity&&!lease.invalidated&&!lease.validated&&Date.now()<lease.grantExpiresAt;
     }
+    if(f.core&&f.exact&&armed&&lease&&activeLease===lease&&lease.invalidated&&lease.retryTabRemoval===true&&!lease.validated&&!lease.validating&&lease.requestId===String(message.requestId||"")&&lease.attemptId&&lease.attemptId===acOpaqueId(message.attemptId)&&lease.tabId===sender.tab.id&&lease.documentId===sender.documentId&&lease.generation===generation&&message.generation===generation&&lease.armIdentity===armIdentity&&message.armIdentity===armIdentity&&Date.now()<lease.grantExpiresAt)
+      return {ok:false,error:"authorization-revoked-or-expired",retryBeforeClick:"TAB_REMOVED",retryRequestId:lease.requestId};
     if(!f.core||(!f.exact&&!f.recoverable)||!valid()||lease.validating)return {ok:false,error:"authorization-revoked-or-expired"};
+    if(rpcTrace)rpcTrace.verificationSource=f.exact?"EXACT":"PINNED";
+    var proofTrace=null;
     if(!f.exact){
       var epoch=generation,revision=prepareRevision;lease.validating=true;
       try {
-        var verified=await boundedPinnedRoute(sender,Math.min(120,lease.grantExpiresAt-Date.now()));
-        if(!verified||epoch!==generation||revision!==prepareRevision||!valid())
-          return {ok:false,error:"authorization-document-revalidation-failed",documentProof:verified?"INVALIDATED":"UNVERIFIED"};
+        proofTrace={};if(rpcTrace)rpcTrace.pinnedProof=proofTrace;
+        var verified=await boundedPinnedRoute(sender,Math.min(120,lease.grantExpiresAt-Date.now()),proofTrace);
+        if(!verified||epoch!==generation||revision!==prepareRevision||!valid()){
+          if(verified)proofTrace.outcome="PROOF_INVALIDATED";
+          return {ok:false,error:"authorization-document-revalidation-failed",documentProof:verified?"INVALIDATED":"UNVERIFIED",proofTiming:Object.assign({},proofTrace)};
+        }
       } finally {lease.validating=false;}
     }
     if(!valid())return {ok:false,error:"authorization-revoked-or-expired"};
     lease.validated=true;
-    return {ok:true,generation:generation,armIdentity:armIdentity,expiresAt:lease.grantExpiresAt};
+    return {ok:true,generation:generation,armIdentity:armIdentity,expiresAt:lease.grantExpiresAt,proofTiming:proofTrace?Object.assign({},proofTrace):null};
   }
   async function releaseAuthorization(message, sender) {
     if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable"};
@@ -679,7 +708,7 @@
     activeLease = null;
     return { ok: true, released: true, generation: releasedGeneration };
   }
-  async function authorize(message, sender) {
+  async function authorize(message, sender, rpcTrace) {
     if (!(await waitAuthStartup())) return {ok:false,error:"authorization-startup-unavailable",state:snapshot()};
     continuity();
     if (!armed && reason === "presence-verification-pending") {
@@ -701,9 +730,11 @@
       var epoch = generation, revision = prepareRevision, started = Date.now();
       if(consumed.has(sender.tab.id+":"+requestId))return {ok:false,error:"stale-or-used",state:snapshot()};
       var prepared = identity.exact ? preparedFor(sender) : null;
+      if(rpcTrace)rpcTrace.verificationSource=prepared?"PREPARED":"COLD";
       if(prepared)preflightStats.hits++;else preflightStats.misses++;
       if (!prepared) {
       if (coldRawPending) {
+        if(rpcTrace)rpcTrace.coldChecks={outcome:"DEPENDENCY_QUARANTINED",pendingAtStart:coldRawPending};
         coldAuthStats.quarantined++;
         return {ok:false,error:"authorization-dependency-quarantined",state:snapshot()};
       }
@@ -712,7 +743,8 @@
       // then apply the same authorization gates before granting the one-use lease.
       var coldMonoStarted=monotonicAuthClock();
       coldAuthStats.starts++;
-      var checks=await boundedColdChecks(sender,threshold,started,coldMonoStarted,!identity.exact);
+      var coldTrace=rpcTrace?(rpcTrace.coldChecks={}):null;
+      var checks=await boundedColdChecks(sender,threshold,started,coldMonoStarted,!identity.exact,coldTrace);
       var elapsed=Math.max(0,Date.now()-started,monotonicAuthClock()-coldMonoStarted);
       coldAuthStats.lastElapsedMs=elapsed;
       // A late completion (even if the scheduler delayed the timer) cannot grant,
@@ -754,7 +786,7 @@
       if (consumed.size > 1000) { disarm("confirmation-required"); return { ok: false, error: reason }; }
       var grantExpiresAt = Math.min(Date.now() + 500, prepared ? prepared.expiresAt : Infinity);
       activeLease = {
-        requestId: requestId, tabId: sender.tab.id, documentId:sender.documentId, generation: generation, armIdentity:armIdentity,
+        requestId: requestId, attemptId:acOpaqueId(message.attemptId), tabId: sender.tab.id, documentId:sender.documentId, generation: generation, armIdentity:armIdentity,
         expiresAt: Date.now() + 15000, grantExpiresAt: grantExpiresAt, validated: false, invalidated: false
       };
       return { ok: true, generation: generation, armIdentity:armIdentity, expiresAt: grantExpiresAt, verificationMs: Date.now() - started,
@@ -894,7 +926,7 @@
         return chrome.tabs[name] && typeof chrome.tabs[name].addListener === "function";
       })) {
     chrome.tabs.onCreated.addListener(function () { invalidatePrepared("tab-created", true); });
-    chrome.tabs.onRemoved.addListener(function () { invalidatePrepared("tab-removed", true); });
+    chrome.tabs.onRemoved.addListener(function (tabId) { invalidatePrepared("tab-removed", true, tabId); });
     chrome.tabs.onReplaced.addListener(function () { invalidatePrepared("tab-replaced", true); });
     chrome.tabs.onUpdated.addListener(function (tabId, change, tab) {
       if (!change) return;
@@ -925,7 +957,7 @@
     if (!message || (!/^SIGNAL_PRESENCE_/.test(message.type || "") &&
         !/^SIGNAL_PROFILE_WIDGET_/.test(message.type || ""))) return false;
     var traceRpc = /^(SIGNAL_PRESENCE_AUTHORIZE|SIGNAL_PRESENCE_VALIDATE)$/.test(message.type) && sender && sender.id === chrome.runtime.id && sender.frameId === 0 && sender.tab && typeof performance !== "undefined" && typeof performance.now === "function";
-    var rpcStart = traceRpc ? performance.now() : null, rpcReady = null;
+    var rpcStart = traceRpc ? performance.now() : null, rpcReady = null, rpcTrace=traceRpc?{}:null;
     var answerRpc=/^(SIGNAL_PRESENCE_AUTHORIZE|SIGNAL_PRESENCE_VALIDATE|SIGNAL_PRESENCE_RELEASE)$/.test(message.type);
     var leaseAtReceive=activeLease, presenceAtReceive=snapshot();
     var work = (answerRpc?waitAuthStartup():startupReady.then(function(){return true;})).then(function (startupOk) {
@@ -936,9 +968,9 @@
         return message.type === "SIGNAL_PROFILE_WIDGET_STATUS" ? handleQuickWidgetMessage(message, sender) :
           policyOperation(function () { return handleQuickWidgetMessage(message, sender); });
       }
-      if (message.type === "SIGNAL_PRESENCE_VALIDATE") return validateAuthorization(message, sender);
+      if (message.type === "SIGNAL_PRESENCE_VALIDATE") return validateAuthorization(message, sender, rpcTrace);
       if (message.type === "SIGNAL_PRESENCE_RELEASE") return releaseAuthorization(message, sender);
-      if (message.type === "SIGNAL_PRESENCE_AUTHORIZE") return authorize(message, sender);
+      if (message.type === "SIGNAL_PRESENCE_AUTHORIZE") return authorize(message, sender, rpcTrace);
       if (message.type === "SIGNAL_PRESENCE_END") {
         var endFacts=answerSenderFacts(sender);
         if(!endFacts.exact)return {ok:false,error:"sender-not-authorized",senderDenial:senderDenial(endFacts,"PRESENCE_END_IDENTITY"),state:snapshot()};
@@ -957,14 +989,15 @@
       return { ok: true, state: snapshot() };
     });
     work.then(function(result){
-      if(traceRpc&&result&&typeof result==="object"){try{var end=performance.now();result=Object.assign({},result,{obsRpc:{handlerMs:end-rpcStart,startupMs:rpcReady===null?null:rpcReady-rpcStart,workerOriginMs:performance.timeOrigin}});}catch(_){} }
+      if(traceRpc&&result&&typeof result==="object"){try{var end=performance.now();result=Object.assign({},result,{obsRpc:{handlerMs:end-rpcStart,startupMs:rpcReady===null?null:rpcReady-rpcStart,workerOriginMs:performance.timeOrigin,verificationSource:rpcTrace.verificationSource||null,coldChecks:rpcTrace.coldChecks?Object.assign({},rpcTrace.coldChecks):null,pinnedProof:rpcTrace.pinnedProof?Object.assign({},rpcTrace.pinnedProof):null}});}catch(_){} }
       var diagnostic=null;
       try{if((answerRpc&&result&&result.ok===false)||message.type==="SIGNAL_PRESENCE_END"){
         diagnostic=acDecisionDiagnostic(message,sender,result||{},leaseAtReceive,presenceAtReceive);
         if(result&&result.ok===false)result=Object.assign({},result,{authorizationDiagnostic:diagnostic});
       }}catch(_){}
+      if(traceRpc&&result&&result.obsRpc){try{result.obsRpc.responseReadyMs=performance.now()-rpcStart;}catch(_){} }
       respond(result);
-      try{if(diagnostic)queueAcDiagnostic(diagnostic);}catch(_){}
+      try{if(diagnostic)queueAcDiagnostic(diagnostic);else if(traceRpc&&result&&result.obsRpc)queueAcDiagnostic({schema:1,kind:"RPC_TERMINAL",at:new Date().toISOString(),stage:message.type,reason:result.ok===true?"OK":"UNKNOWN",attemptId:acOpaqueId(message.attemptId),requestId:acOpaqueId(message.requestId),obsRpc:result.obsRpc});}catch(_){}
     }).catch(function () {
       if (["SIGNAL_PRESENCE_CONFIG_PATCH", "SIGNAL_PRESENCE_STATUS", "SIGNAL_PROFILE_WIDGET_STATUS", "SIGNAL_PROFILE_WIDGET_HIDE"].includes(message.type)) {
         respond({ ok: false, error: "preference-or-status-unavailable" }); return;
