@@ -35,9 +35,11 @@ importScripts("tra-opi/source-context.js","tra-opi/protocol.js","tra-opi/live-br
   async function readOpiSourceContext(sender){
     if(!sender||sender.id!==chrome.runtime.id||sender.frameId!==0||!Number.isSafeInteger(sender.tab?.id))return {ok:false,reasonCode:"source-sender"};
     if(!globalThis.SignalOpiSource)return {ok:false,reasonCode:"source-unavailable"};
-    const tab=await chrome.tabs.get(sender.tab.id);
-    const stored=await chrome.storage.local.get(["effectifState","signalLabLock"]);
-    return SignalOpiSource.bind({sender,tab,state:stored.effectifState,extensionId:chrome.runtime.id,labLocked:stored.signalLabLock===true||SignalCaptionLab.active()});
+    return SignalOpiSource.readBoundContext({sender,extensionId:chrome.runtime.id,profilePath:AUTHORIZED_PROFILE_PATH,
+      readTab:tabId=>chrome.tabs.get(tabId),
+      readState:async()=>{const stored=await chrome.storage.local.get(["effectifState","signalLabLock"]);
+        return {state:stored.effectifState,labLocked:stored.signalLabLock===true||SignalCaptionLab.active()};},
+      executeScript:spec=>chrome.scripting.executeScript(spec)});
   }
   async function inspectOpiSourceTopology(sender){
     const before=await readOpiSourceContext(sender);

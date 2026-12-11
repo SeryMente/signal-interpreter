@@ -26,6 +26,48 @@ test("deny URL-only, wrong frame, sender, document, tab, route, pending call end
  ];
  for(const mutate of mutations){const f=fixture();mutate(f);assert.equal(api.bind(f).ok,false);}
 });
+function spaFixture(){
+ const f=fixture(),profilePath="/profile/fixture-A",profileUrl="https://app.cloudinterpreter.com"+profilePath;
+ f.sender.url=profileUrl;f.sender.tab.url=profileUrl;
+ let calls=0,reads=0,states=0,rows=[{frameId:0,documentId:f.sender.documentId,result:true}],after=null,afterTab=null,afterLocked=false;
+ const opts={sender:f.sender,extensionId:f.extensionId,profilePath,
+   readTab:async id=>{assert.equal(id,f.tab.id);return {...(++reads>1&&afterTab?afterTab:f.tab)}},
+   readState:async()=>({state:{...f.state,...(++states>1?after:null)},labLocked:states>1?afterLocked||f.labLocked:f.labLocked}),
+   executeScript:async spec=>{calls++;assert.deepEqual(spec.target,{tabId:17,documentIds:["doc-A"]});
+     assert.equal(spec.world,"ISOLATED");assert.deepEqual(spec.args,["call-A"]);return rows}};
+ return {f,opts,count:()=>({calls,reads,states}),rows:v=>{rows=v},after:v=>{after=v},afterTab:v=>{afterTab=v},lock:()=>{afterLocked=true}};
+}
+test("SPA exact profile document is recovered with one isolated proof and fresh state, no capture authority",async()=>{
+ const x=spaFixture();assert.equal(api.bind(x.f).ok,false);
+ const r=await api.readBoundContext(x.opts);assert.equal(r.ok,true);
+ assert.equal(r.callId,"call-A");assert.equal(r.documentId,"doc-A");assert.equal(r.captureAuthorized,false);assert.equal(r.rolesVerified,false);
+ assert.deepEqual(x.count(),{calls:1,reads:2,states:2});
+ const y=spaFixture();y.f.sender.url=url;y.f.sender.tab.url=url;
+ assert.equal((await api.readBoundContext(y.opts)).ok,true);assert.deepEqual(y.count(),{calls:0,reads:1,states:1});
+});
+test("SPA stale other call, foreign profile, foreign origin, inactive document and unsafe live state deny without probe",async()=>{
+ const mutations=[x=>{x.f.sender.url="https://app.cloudinterpreter.com/call/old"},x=>{x.f.sender.tab.url="https://evil.invalid/profile/fixture-A"},
+  x=>{x.f.sender.url="https://app.cloudinterpreter.com/profile/other"},x=>{x.f.sender.frameId=1},
+  x=>{x.f.sender.documentLifecycle="cached"},x=>{delete x.f.sender.documentId},x=>{x.f.sender.id="foreign"},
+  x=>{x.f.tab.pendingUrl="https://app.cloudinterpreter.com/call/next"},x=>{x.f.tab.frozen=true},
+  x=>{x.f.state.pendingCallEnd=true},x=>{x.f.state.callId="other"},x=>{x.f.labLocked=true}];
+ for(const mutate of mutations){const x=spaFixture();mutate(x);assert.equal((await api.readBoundContext(x.opts)).ok,false);assert.equal(x.count().calls,0);}
+});
+test("SPA mismatched native document proof, route/frame/result or scripting failure deny",async()=>{
+ for(const rows of [[],[{frameId:1,documentId:"doc-A",result:true}],[{frameId:0,documentId:"doc-B",result:true}],
+   [{frameId:0,documentId:"doc-A",result:false}],[{frameId:0,documentId:"doc-A",result:true},{frameId:0,documentId:"doc-A",result:true}]]){
+  const x=spaFixture();x.rows(rows);assert.equal((await api.readBoundContext(x.opts)).ok,false);
+ }
+ const x=spaFixture();x.opts.executeScript=async()=>{throw Error("navigation")};assert.equal((await api.readBoundContext(x.opts)).ok,false);
+});
+test("SPA recheck denies call replacement, route change, lock and end; MIC follows freshest state",async()=>{
+ for(const after of [{callId:"other"},{callStartedAt:"2026-12-06T20:01:00Z"},{pendingCallEnd:true},{callSourceTabId:99}]){
+  const x=spaFixture();x.after(after);assert.equal((await api.readBoundContext(x.opts)).ok,false);
+ }
+ const y=spaFixture();y.afterTab({...y.f.tab,url:"https://app.cloudinterpreter.com/profile/fixture-A"});assert.equal((await api.readBoundContext(y.opts)).ok,false);
+ const z=spaFixture();z.lock();assert.equal((await api.readBoundContext(z.opts)).reasonCode,"lab-active");
+ const m=spaFixture();m.after({microphoneMuted:true});const r=await api.readBoundContext(m.opts);assert.equal(r.ok,true);assert.equal(r.microphoneAllowed,false);
+});
 test("MIC permission fails closed independently of read-only source identity",()=>{
  for(const [k,v] of Object.entries({microphoneMuted:true,microphoneOutputMuted:true,microphoneMuteStatus:"pending",microphoneOutputStatus:"error",microphoneOutputSenderCount:0,microphoneOutputTrackCount:0})){
   const f=fixture();f.state[k]=v;const r=api.bind(f);assert.equal(r.ok,true);assert.equal(r.microphoneAllowed,false);
@@ -121,10 +163,14 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
  const id=[...createHash("sha256").update(Buffer.from(manifest.key,"base64")).digest().subarray(0,16)].map(x=>String.fromCharCode(97+(x>>4),97+(x&15))).join("");
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"tra-source-fixture-"));
  const fixtureUrl="https://app.cloudinterpreter.com/call/tra-r37-fixture";
+ const bg=fs.readFileSync(path.join(root,"extension/background.js"),"utf8");
+ const profilePath=/var AUTHORIZED_PROFILE_PATH = "([^"]+)"/.exec(bg)?.[1];
+ assert.ok(profilePath,"existing authorized profile route");
+ const profileUrl=new URL(profilePath,fixtureUrl).href;
  let ctx;
  try{
    ctx=await chromium.launchPersistentContext(profile,{channel:"chromium",headless:true,args:["--disable-extensions-except="+root,"--load-extension="+root,"--disable-background-networking","--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost","--autoplay-policy=no-user-gesture-required"]});
-   await ctx.route(/^https?:\/\//,r=>r.request().url()===fixtureUrl?
+   await ctx.route(/^https?:\/\//,r=>(r.request().url()===fixtureUrl||r.request().url()===profileUrl)?
      r.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>TRA synthetic isolated fixture</title><main>Controlled fixture <button type='button'>End call</button><span>00:01</span></main>"}):r.abort("blockedbyclient"));
    // Use a positively identified packaged extension document for privileged
    // fixture administration. An arbitrary serviceworker event can refer to a
@@ -147,7 +193,13 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
      return !!s&&s.callId==null&&s.callStartedAt==null&&c?.autoAnswerEnabled===false&&c?.transcriptionEnabled===false;
    },{},{timeout:20000});
    await control.evaluate(()=>chrome.storage.local.set({signalLabLock:false}));
-   const page=await ctx.newPage();await page.goto(fixtureUrl);
+   const page=await ctx.newPage();await page.goto(profileUrl);
+   const profileTabId=await control.evaluate(async u=>(await chrome.tabs.query({})).find(t=>t.url===u)?.id,profileUrl);
+   assert.ok(Number.isSafeInteger(profileTabId));
+   const [initialDoc]=await control.evaluate(async tabId=>chrome.scripting.executeScript({target:{tabId},world:"ISOLATED",func:()=>location.pathname}),profileTabId);
+   assert.ok(initialDoc.documentId);assert.equal(initialDoc.result,profilePath);
+   await page.evaluate(u=>history.pushState({},"",u),fixtureUrl);
+   await page.waitForURL(fixtureUrl);
    await page.waitForFunction(()=>window.__SIGNAL_INTERPRETER_MAIN_MIC_GUARD_V1__?.active===true,{},{timeout:15000});
    const ids=await page.evaluate(async()=>{
      const audioContext=new AudioContext({sampleRate:16000,sinkId:{type:"none"}});
@@ -191,7 +243,8 @@ if(process.env.TRA_PLAYWRIGHT_MODULE)test("TRN-11 Chromium source document bindi
      console.log("TRA_FIXTURE_ATTESTATION_FLAGS="+JSON.stringify(flags));
    }
    assert.equal(result?.ok,true,"packaged adapter: "+(result?.reasonCode||"no-response"));
-   assert.equal(result.callId,"tra-r37-fixture");assert.equal(result.tabId,tabId);assert.ok(result.documentId);
+   assert.equal(result.callId,"tra-r37-fixture");assert.equal(result.tabId,tabId);assert.equal(result.documentId,initialDoc.documentId,"SPA retains native document");
+   console.log("TRA_SPA_NATIVE_SAME_DOCUMENT=PASS");
    assert.equal(result.captureAuthorized,false);assert.equal(result.rolesVerified,false);assert.equal(result.micAllowed,false);
    assert.deepEqual(result.kinds,["microphone","remote","remote"]);
    assert.equal(result.ids[0],ids[0]);assert.deepEqual(result.ids.slice(1).sort(),ids.slice(1).sort());

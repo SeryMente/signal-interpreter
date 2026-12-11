@@ -9,14 +9,15 @@
      const m=/^\/call\/([^/?#]+)\/?$/.exec(u.pathname);return m&&validId(m[1])?m[1]:null;
    }catch{return null;}
  }
- function bind({sender,tab,state,extensionId,labLocked}){
+ function trustedSender(sender,extensionId){
+   return !!sender&&sender.id===extensionId&&sender.frameId===0&&sender.documentLifecycle==="active"&&
+     sender.origin===origin&&validId(sender.documentId)&&Number.isSafeInteger(sender.tab?.id)&&sender.tab.id>=0;
+ }
+ function bindRoute({sender,tab,state,extensionId,labLocked},id){
    if(labLocked===true)return deny("lab-active");
-   if(!sender||sender.id!==extensionId||sender.frameId!==0||sender.documentLifecycle!=="active"||
-     sender.origin!==origin||!validId(sender.documentId)||!Number.isSafeInteger(sender.tab?.id)||sender.tab.id<0)
-     return deny("source-sender");
-   const id=callId(sender.url);
-   if(!id||!tab||tab.id!==sender.tab.id||callId(sender.tab.url)!==id||callId(tab.url)!==id||
-      (tab.pendingUrl&&callId(tab.pendingUrl)!==id)||tab.discarded===true)return deny("source-route");
+   if(!trustedSender(sender,extensionId))return deny("source-sender");
+   if(!id||!tab||tab.id!==sender.tab.id||callId(tab.url)!==id||
+      (tab.pendingUrl&&callId(tab.pendingUrl)!==id)||tab.discarded===true||tab.frozen===true)return deny("source-route");
    if(!state||state.callId!==id||state.callSourceTabId!==tab.id||typeof state.callStartedAt!=="string"||
       !Number.isFinite(Date.parse(state.callStartedAt))||state.pendingCallEnd)return deny("call-not-attested");
    const mic=state.microphoneMuted===false&&state.microphoneOutputMuted===false&&
@@ -25,6 +26,49 @@
      Number.isSafeInteger(state.microphoneOutputTrackCount)&&state.microphoneOutputTrackCount>0;
    return {ok:true,callId:id,tabId:tab.id,documentId:sender.documentId,callStartedAt:state.callStartedAt,
      microphoneAllowed:mic,captureAuthorized:false,rolesVerified:false};
+ }
+ // Exact route fast path; a stale profile snapshot is never permission.
+ function bind(input){
+   const id=callId(input.sender?.url);
+   return bindRoute(input,id&&callId(input.sender?.tab?.url)===id?id:null);
+ }
+ function profileOrCall(url,id,profilePath){
+   if(callId(url)===id)return true;
+   if(typeof profilePath!=="string"||!/^\/profile\/[A-Za-z0-9._~-]{1,160}$/.test(profilePath))return false;
+   try{const u=new URL(url);return u.origin===origin&&!u.username&&!u.password&&
+     (u.pathname===profilePath||u.pathname===profilePath+"/");}catch{return false;}
+ }
+ // Only a native proof from the original isolated document resolves stale SPA
+ // metadata. No page-world probe, new timer, media access or grant.
+ function documentRoute(expectedCallId){
+   try{const u=new URL(location.href);
+     return window===window.top&&!document.prerendering&&u.origin==="https://app.cloudinterpreter.com"&&
+       !u.username&&!u.password&&u.pathname.replace(/\/$/,"")==="/call/"+expectedCallId;
+   }catch{return false;}
+ }
+ async function readBoundContext({sender,extensionId,profilePath,readTab,readState,executeScript}){
+   if(!trustedSender(sender,extensionId))return deny("source-sender");
+   const snapshot=async()=>{
+     const [tab,stored]=await Promise.all([readTab(sender.tab.id),readState()]);
+     return {sender,tab,state:stored.state,extensionId,labLocked:stored.labLocked};
+   };
+   try{
+     const first=await snapshot(),direct=bind(first);
+     if(direct.ok||direct.reasonCode!=="source-route")return direct;
+     const id=callId(first.tab?.url);
+     // Reject an older call, unrelated profile or foreign origin, even if
+     // the tab's current URL and the current call state coincide.
+     if(!id||!profileOrCall(sender.url,id,profilePath)||!profileOrCall(sender.tab.url,id,profilePath))return direct;
+     const before=bindRoute(first,id);
+     if(!before.ok)return before;
+     const rows=await executeScript({target:{tabId:before.tabId,documentIds:[before.documentId]},
+       world:"ISOLATED",func:documentRoute,args:[before.callId]});
+     if(!Array.isArray(rows)||rows.length!==1||rows[0].frameId!==0||
+        rows[0].documentId!==before.documentId||rows[0].result!==true)return deny("identity-lost");
+     const after=bindRoute(await snapshot(),id);
+     if(!same(before,after))return deny(after.reasonCode==="lab-active"?"lab-active":"identity-lost");
+     return after;
+   }catch{return deny("source-unavailable");}
  }
  function same(a,b){return !!(a?.ok&&b?.ok&&a.callId===b.callId&&a.tabId===b.tabId&&
    a.documentId===b.documentId&&a.callStartedAt===b.callStartedAt);}
@@ -85,5 +129,5 @@
      ...remotes.map((id,i)=>({id:"remote-"+(i+1),kind:"remote",track:objects.get(id)}))
    ]};
  }
- root.SignalOpiSource=Object.freeze({bind,same,probe,topology,resolveDocumentTracks});
+ root.SignalOpiSource=Object.freeze({bind,readBoundContext,same,probe,topology,resolveDocumentTracks});
 })(globalThis);
