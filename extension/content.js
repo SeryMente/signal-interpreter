@@ -895,6 +895,7 @@
     var timer = authorizationRetryTimers.get(attemptId);
     if (timer) clearTimeout(timer);
     authorizationRetryTimers.delete(attemptId);
+    if (runtimeMarker.leaseRetryAttempt === attemptId) runtimeMarker.leaseRetryAttempt = null;
     authorizationRetryCounts.delete(attemptId);
     authorizationRetryExhausted.delete(attemptId);
   }
@@ -918,6 +919,7 @@
     authorizationRetryCounts.set(attemptId, count);
     var timer = setTimeout(function () {
       authorizationRetryTimers.delete(attemptId);
+      if (runtimeMarker.leaseRetryAttempt === attemptId) runtimeMarker.leaseRetryAttempt = null;
       if (!runtimeMarker.active || currentCallId() || incomingAttemptId !== attemptId ||
           !presenceState.armed || !isAutoAnswerReady()) {
         clearAuthorizationRetry(attemptId);
@@ -926,6 +928,7 @@
       autoAnswer("authorization-retry");
     }, delayMs);
     authorizationRetryTimers.set(attemptId, timer);
+    runtimeMarker.leaseRetryAttempt = reasonCode === "authorization-lease-active" ? attemptId : null;
     emit("AUTO_ANSWER_RETRY_SCHEDULED", {
       attemptId: attemptId, reasonCode: reasonCode, retry: count, delayMs: delayMs
     });
@@ -934,6 +937,7 @@
   function releasePresenceAuthorization(requestId, reason, attemptId, cancelGeneration, cancelArmIdentity) {
     if (!requestId) return Promise.resolve({ ok: false, error: "missing-request-id" });
     var releaseAttemptId = attemptId || incomingAttemptId || null;
+    var releaseGeneration = presenceState.generation, releaseArmIdentity = presenceState.armIdentity;
     var reportFailure = function () {
       emit("AUTO_ANSWER_AUTHORIZATION_RELEASE_ERROR", {
         attemptId: releaseAttemptId,
@@ -958,10 +962,27 @@
         released: !!(result && result.released),
         releaseResult: result && result.error || null
       });
-      if (result && result.released && reason === "connect-route-timeout" &&
+      if (result && result.ok === true && result.released === true && reason === "connect-route-timeout" &&
           runtimeMarker.active && !currentCallId()) {
         Promise.resolve().then(function () {
-          if (runtimeMarker.active && !currentCallId()) autoAnswer("release-retry");
+          if (!runtimeMarker.active || currentCallId()) return;
+          var nextAttempt = incomingAttemptId;
+          // Reuse the already-confirmed exact release. Do not cancel a different
+          // backoff, reset the retry budget, or shorten the prior call watchdog.
+          if (nextAttempt && nextAttempt !== releaseAttemptId &&
+              presenceState.armed === true && Number.isInteger(releaseGeneration) &&
+              result.generation === releaseGeneration && presenceState.generation === releaseGeneration &&
+              typeof releaseArmIdentity === "string" && presenceState.armIdentity === releaseArmIdentity &&
+              runtimeMarker.leaseRetryAttempt === nextAttempt &&
+              authorizationRetryTimers.has(nextAttempt) && !authorizationRetryExhausted.has(nextAttempt) &&
+              !clickedAttempts.has(nextAttempt)) {
+            clearTimeout(authorizationRetryTimers.get(nextAttempt));
+            authorizationRetryTimers.delete(nextAttempt);
+            runtimeMarker.leaseRetryAttempt = null;
+            emit("AUTO_ANSWER_LEASE_RELEASE_WAKE", {attemptId:nextAttempt,priorAttemptId:releaseAttemptId,
+              reason:"exact-lease-release",retryCount:Number(authorizationRetryCounts.get(nextAttempt)||0)});
+          }
+          autoAnswer("release-retry");
         });
       }
       return result;

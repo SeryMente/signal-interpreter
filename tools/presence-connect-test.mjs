@@ -173,3 +173,49 @@ console.log(JSON.stringify({suite:'presence-connect',environment:'Node VM / actu
  x.ctx.detect();assert.equal(messages[3].transitionRequestId,undefined,'ordinary offline stays ordinary');
  console.log('AC_SI66_CLIENT PASS: post-click identity, separate confirmation, timeout, ordinary offline');
 }
+
+
+/* SI66 C02: wait for an exact positive lease release, then wake only the
+   distinct current offer whose backoff was caused by that contention. */
+{
+ const turn=()=>new Promise(r=>setImmediate(r));
+ const results=[];
+ for(const mode of ['exact','stale-generation','missing-generation','denied','not-released','same-attempt','other-backoff','active-call','offline','withdrawn','rearmed-in-flight','retired-runtime','unarmed']){
+   const h=harness();await run(h);
+   const prior=h.ctx.answerFlow,priorId=h.ctx.incomingAttemptId;
+   assert.equal(h.clicks(),1);
+   h.dialogVisible(false);await h.ctx.run();h.dialogVisible(true);
+   h.setGrant(false,mode==='other-backoff'?'authorization-busy':'authorization-lease-active');await run(h);
+   const next=h.ctx.incomingAttemptId,requests=h.authorizationRequests(),timer=h.ctx.authorizationRetryTimers.get(next);
+   assert.notEqual(next,priorId);assert.ok(timer);assert.equal(h.clicks(),1);
+   const oldSend=h.ctx.chrome.runtime.sendMessage;
+   let ack;h.ctx.chrome.runtime.sendMessage=m=>m.type==='SIGNAL_PRESENCE_RELEASE'?new Promise(r=>{ack=r}):oldSend(m);
+   h.setGrant(true);
+   const release=h.ctx.releasePresenceAuthorization(prior.authorizationRequestId,'connect-route-timeout',mode==='same-attempt'?next:priorId);
+   if(mode==='active-call')h.route(true);
+   if(mode==='offline')h.ctx.availability='offline';
+   if(mode==='withdrawn')h.dialogVisible(false);
+   if(mode==='retired-runtime')h.ctx.runtimeMarker.active=false;
+   if(mode==='unarmed')h.ctx.presenceState={...h.ctx.presenceState,armed:false};
+   if(mode==='rearmed-in-flight')h.ctx.presenceState={...h.ctx.presenceState,generation:3,armIdentity:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'};
+   ack({ok:mode!=='denied',released:mode!=='not-released',...(mode==='missing-generation'?{}:{generation:mode==='stale-generation'?1:2})});
+   await release;await turn();
+   const wake=h.events().filter(e=>e.action==='AUTO_ANSWER_LEASE_RELEASE_WAKE');
+   if(mode==='exact'){
+     assert.equal(wake.length,1);assert.equal(wake[0].payload.attemptId,next);
+     assert.equal(h.ctx.authorizationRetryCounts.get(next),1,'budget preserved before new grant');
+     assert.equal(h.ctx.authorizationRetryTimers.has(next),false);
+     assert.equal(h.timers()[timer-1].cleared,true);
+     assert.equal(h.authorizationRequests(),requests+1,'fresh AUTH before timer');
+     h.release();await turn();await h.ctx.run();assert.equal(h.clicks(),2,'one click per eligible attempt');
+   }else{
+     // In offline/withdrawn, the existing readiness/DOM gate may retire a
+     // timer; neither can request or click. No other mode may wake a grant.
+     assert.equal(h.authorizationRequests(),requests,mode);
+     assert.equal(h.clicks(),1,mode);
+     if(!['offline','withdrawn'].includes(mode))assert.equal(wake.length,0,mode);
+   }
+   results.push(mode);
+ }
+ console.log('AC_SI66_C02_RELEASE_WAKE='+JSON.stringify({status:'PASS',checks:results.length,cases:results,synthetic:true}));
+}
