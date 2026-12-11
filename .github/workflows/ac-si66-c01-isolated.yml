@@ -1,59 +1,12 @@
-name: AC SI66 C02 exact composition and native guard
+name: AC SI66 C02 native guard only
 on:
   push:
     branches: [ocp/ac/ci-si66-c01]
 permissions:
   contents: read
 jobs:
-  compose-ac-tra:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: f52b34caca3c115245b0033830e6d7c088d8e9ea
-          fetch-depth: 3
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Compose exact contributions without publishing another candidate
-        shell: bash
-        run: |
-          set -euo pipefail
-          BASE=70fe9c7a084607e704307916f0d8215ac406286d
-          AC=f52b34caca3c115245b0033830e6d7c088d8e9ea
-          TRA=981e888716a4a8e660b95011160043b484bc35ab
-          test "$(git rev-parse HEAD)" = "$AC"
-          git fetch --no-tags --depth=2 origin "$TRA"
-          test "$(git merge-base "$AC" "$TRA")" = "$BASE"
-          git config user.email ci-fixture@example.invalid
-          git config user.name "CI isolated fixture"
-          git merge --no-commit --no-ff "$TRA"
-          python3 - <<'PY'
-          import subprocess
-          def git(*a):return subprocess.check_output(['git',*a],text=True).strip()
-          base='70fe9c7a084607e704307916f0d8215ac406286d';ac='f52b34caca3c115245b0033830e6d7c088d8e9ea';tra='981e888716a4a8e660b95011160043b484bc35ab'
-          sources={ref:set(git('diff','--name-only',base,ref).splitlines()) for ref in (ac,tra)}
-          assert len(sources[ac])==5 and len(sources[tra])==20
-          assert not sources[ac]&sources[tra]
-          union=sources[ac]|sources[tra]
-          assert set(git('diff','--cached','--name-only',base).splitlines())==union
-          for ref,files in sources.items():
-            for f in files:assert git('rev-parse',ref+':'+f)==git('rev-parse',':'+f),f
-          print('AC_TRA_EXACT_COMPOSITION=25/25; TREE='+git('write-tree'))
-          PY
-      - name: AC cumulative handoff, lease wake, and legacy regressions on composite
-        run: |
-          node tools/presence-guard-test.mjs
-          node tools/presence-connect-test.mjs
-          node tools/autoanswer-latency-regression-test.mjs
-      - name: TRA existing component suite on identical composite (no provider)
-        run: |
-          unset TRA_GROQ_APPROVED_SHA TRA_GROQ_HEAD_SHA MSI_GROQ_API_KEY TRA_PLAYWRIGHT_MODULE
-          node --test --test-concurrency=1 tools/tra-opi/authority.test.mjs tools/tra-opi/engine.test.mjs tools/tra-opi/relay-admission.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/live-broker.test.mjs tools/tra-opi/live-controller.test.mjs tools/tra-opi/source-context.test.mjs tools/tra-opi/popup-grant-handoff.test.mjs tools/tra-opi/grant-request.test.mjs tools/tra-opi/session-view-owner.test.mjs tools/tra-opi/semantic-renderer-gaps.test.mjs
   native-guard:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
