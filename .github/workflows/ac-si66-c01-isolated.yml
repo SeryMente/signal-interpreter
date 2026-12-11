@@ -1,0 +1,26 @@
+name: AC SI66 C01 isolated regressions
+on:
+  push:
+    branches: [ocp/ac/ci-si66-c01]
+permissions:
+  contents: read
+jobs:
+  exact-ac:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1cad2b39358a8f6330748bd793f422c697e6f368
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify immutable AC contribution
+        run: test "$(git rev-parse HEAD)" = "1cad2b39358a8f6330748bd793f422c697e6f368"
+      - name: Actual guard and Connect regressions (synthetic only)
+        run: |
+          node tools/presence-guard-test.mjs
+          node tools/presence-connect-test.mjs
+      - name: Existing latency and SI66 handoff replay regressions
+        run: node tools/autoanswer-latency-regression-test.mjs
