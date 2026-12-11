@@ -6,6 +6,7 @@ on:
       - "INSTALAR.ps1"
       - "payload-sha256.json"
       - "extension/**"
+      - "tools/tra-opi/**"
       - "tools/verify-release-package.mjs"
       - "tools/microphone-preflight-test.mjs"
       - "tools/microphone-local-preflight-guard-test.mjs"
@@ -28,6 +29,7 @@ on:
       - "INSTALAR.ps1"
       - "payload-sha256.json"
       - "extension/**"
+      - "tools/tra-opi/**"
       - "tools/verify-release-package.mjs"
       - "tools/microphone-preflight-test.mjs"
       - "tools/microphone-legacy-hotload-test.mjs"
@@ -37,7 +39,7 @@ permissions:
   contents: read
 jobs:
   package:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,6 +47,8 @@ jobs:
           node-version: "22"
       - name: Test observability data-branch fail-closed policy
         run: node tools/observability-branch-config-test.mjs
+      - name: Verify carried-forward TRA R33 independent contracts (synthetic only)
+        run: node --test tools/tra-opi/engine.test.mjs tools/tra-opi/relay.test.mjs tools/tra-opi/source-context.test.mjs tools/tra-opi/authority.test.mjs tools/tra-opi/live-broker.test.mjs tools/tra-opi/live-controller.test.mjs
       - name: Verify installer inventory and package identity
         run: node tools/verify-release-package.mjs
       - name: Test local microphone preflight lifecycle
@@ -63,6 +67,20 @@ jobs:
         run: node tools/microphone-legacy-hotload-test.mjs
       - name: Test longitudinal call and microphone safety contract
         run: node tools/signal-interpreter-longitudinal-regression-test.mjs
+      - name: Install previously certified isolated Chromium harness
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tra-browser" --no-audit --no-fund --no-save playwright@1.56.1
+          "$RUNNER_TEMP/tra-browser/node_modules/.bin/playwright" install chromium --with-deps
+      - name: Verify bilateral browser loopback and packaged document gate (synthetic only)
+        run: |
+          set -o pipefail
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node --test --test-concurrency=1 --test-name-pattern='^TRN-11 Chromium' tools/tra-opi/engine.test.mjs tools/tra-opi/source-context.test.mjs | tee "$RUNNER_TEMP/tra-bilateral-result.log"
+          grep -Fq '# TRA_NI_BROWSER_LOOPBACK=' "$RUNNER_TEMP/tra-bilateral-result.log"
+          grep -Fq '# TRA_NI_PACKAGED_DOCUMENT=PASS' "$RUNNER_TEMP/tra-bilateral-result.log"
+          grep -Fq '# TRA_NI_EXISTING_TAB=PASS' "$RUNNER_TEMP/tra-bilateral-result.log"
+      - name: Verify integral overlay behavior in isolated Chromium (synthetic only)
+        run: |
+          TRA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/tra-browser/node_modules/playwright/index.mjs" node tools/ove-integral-overlay-regression.mjs
       - name: Build complete operator-root ZIP
         shell: bash
         run: |
@@ -73,11 +91,21 @@ jobs:
           import path from 'node:path';
           const dest = 'dist/SignalInterpreter';
           const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
-          if (manifest.version !== '0.10.53') throw new Error('Unexpected package version');
+          if (manifest.version !== '0.10.65') throw new Error('Unexpected package version');
           const inventory = JSON.parse(fs.readFileSync('payload-sha256.json', 'utf8'));
           const entries = inventory.files || inventory;
-          if (!Array.isArray(entries) || entries.length !== 64) throw new Error('Expected 64 inventoried payload files');
-          fs.cpSync('extension', path.join(dest, 'extension'), { recursive: true });
+          if (!Array.isArray(entries) || entries.length !== 70) throw new Error('Expected 70 inventoried payload files');
+          // Materialize exactly the declared payload, not unlisted historical files.
+          const { createHash } = await import('node:crypto');
+          const seen = new Set();
+          for (const entry of entries) {
+            if (!entry || typeof entry.path !== 'string' || path.isAbsolute(entry.path) ||
+                entry.path.split(/[\\/]/).includes('..') || seen.has(entry.path.toLowerCase()) ||
+                !/^[a-f0-9]{64}$/i.test(entry.sha256 || '')) throw new Error('Invalid inventory entry');
+            seen.add(entry.path.toLowerCase());
+            const actual = createHash('sha256').update(fs.readFileSync(entry.path)).digest('hex');
+            if (actual !== entry.sha256.toLowerCase()) throw new Error('Payload digest mismatch: ' + entry.path);
+          }
           for (const entry of entries) {
             if (!entry || typeof entry.path !== 'string' || !fs.existsSync(entry.path)) {
               throw new Error('Missing inventory payload: ' + (entry?.path || '(invalid entry)'));
@@ -106,3 +134,80 @@ jobs:
             dist/SignalInterpreter-*.zip.sha256
           if-no-files-found: error
           retention-days: 14
+
+  # Restore the previously approved two-window diagnostic on the consolidated
+  # candidate only. Do not use the synthetic/package PASS as real ASR evidence.
+  provider-acceptance:
+    name: TRA approved synthetic Groq acceptance
+    needs: package
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'ocp/consolidacion/si-0.10.62-tra-r33-20261207' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: tra-provider-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Declare exact-SHA approval required
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA != github.event.pull_request.head.sha }}
+        run: echo 'TRA_GROQ_SYNTHETIC_ACCEPTANCE=NOT_RUN_EXACT_SHA_APPROVAL_REQUIRED'
+      - name: Checkout only the approved PR head (never the synthetic merge ref)
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and approval before provider access
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        env:
+          TRA_GROQ_APPROVED_SHA: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA }}
+          TRA_GROQ_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$TRA_GROQ_APPROVED_SHA" = "$TRA_GROQ_HEAD_SHA"
+          test "$(git rev-parse HEAD)" = "$TRA_GROQ_HEAD_SHA"
+      - name: Use the certified Node version for the approved diagnostic
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # Credential-free preflight on this consolidation branch, including when
+      # provider approval is absent. Keep the identical generator and PCM profile.
+      - name: Verify synthetic fixture preparation without provider access
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+          for tool in espeak-ng ffmpeg; do
+            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+          done
+          if (( ${#missing[@]} )); then
+            test "$(lsb_release -cs)" = noble
+            sources="$(mktemp --suffix=.list)"
+            trap 'rm -f "$sources"' EXIT
+            # Use signed official Ubuntu archives rather than the slow EC2 mirror.
+            keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+            test -r "$keyring"
+            printf '%s\n' \
+              "deb [signed-by=$keyring] https://archive.ubuntu.com/ubuntu noble main universe" \
+              "deb [signed-by=$keyring] https://archive.ubuntu.com/ubuntu noble-updates main universe" \
+              "deb [signed-by=$keyring] https://security.ubuntu.com/ubuntu noble-security main universe" > "$sources"
+            opts=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o Acquire::https::Timeout=15)
+            sudo timeout 120s apt-get "${opts[@]}" -o APT::Update::Error-Mode=any update -qq
+            sudo timeout 300s apt-get "${opts[@]}" install -y --no-install-recommends "${missing[@]}"
+          fi
+          espeak-ng --version
+          ffmpeg -version
+          verify_fixture() {
+            espeak-ng -v "$1" -s 140 --stdout "$2" |
+              ffmpeg -hide_banner -loglevel error -i pipe:0 -ac 1 -ar 16000 -f s16le -t 6.5 -af apad pipe:1 |
+              python3 -c 'import sys; pcm=sys.stdin.buffer.read(); assert len(pcm)==208000 and any(pcm)'
+          }
+          verify_fixture en-us 'No. Five milligrams.'
+          verify_fixture es 'No. Cinco miligramos.'
+          echo 'TRA_FIXTURE_PREPARATION=PASS; CALL_AUDIO_SENT=0'
+      - name: Real Groq bilingual acceptance (two synthetic windows only)
+        if: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA == github.event.pull_request.head.sha }}
+        env:
+          MSI_GROQ_API_KEY: ${{ secrets.MSI_GROQ_API_KEY }}
+          TRA_GROQ_APPROVED_SHA: ${{ vars.MSI_TRA_GROQ_APPROVED_SHA }}
+          TRA_GROQ_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node --test --test-name-pattern='^real Groq synthetic functional' tools/tra-opi/relay.test.mjs
